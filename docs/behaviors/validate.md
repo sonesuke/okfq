@@ -2,7 +2,12 @@
 type: Behavior
 title: validate
 description: Expected behavior of okfq validate for checking OKF v0.3 bundle conformance and optional per-type JSON Schema frontmatter validation via bundle-root .schema/, reporting errors and warnings under the bundle root specified with --bundle or the current working directory when --bundle is omitted.
-tags: [okfq, behavior, validate, conformance, json-schema]
+tags:
+  - okfq
+  - behavior
+  - validate
+  - conformance
+  - json-schema
 ---
 
 # validate
@@ -11,50 +16,50 @@ tags: [okfq, behavior, validate, conformance, json-schema]
 
 ## Factors and Levels
 
-| Factor | Level | Guard |
-| --- | --- | --- |
-| `--bundle path` | `existing directory` | Always valid |
-| `--bundle path` | `omitted` | Always valid |
-| `--bundle path` | `omitted (unresolvable current working directory)` | Always valid |
-| `--bundle path` | `missing path` | Always valid |
-| `--bundle path` | `non-directory path` | Always valid |
-| `Bundle content` | `not applicable` | `--bundle path` is neither `existing directory` nor `omitted` |
-| `Bundle content` | `conformant` | `--bundle path` is `existing directory` or `omitted` |
-| `Bundle content` | `conformant with unknown type` | `--bundle path` is `existing directory` or `omitted` |
-| `Bundle content` | `conformant with extension keys` | `--bundle path` is `existing directory` or `omitted` |
-| `Bundle content` | `conformant with broken links` | `--bundle path` is `existing directory` or `omitted` |
-| `Bundle content` | `conformant with dot-path` | `--bundle path` is `existing directory` or `omitted` |
-| `Bundle content` | `conformant with external-target symbolic link` | `--bundle path` is `existing directory` or `omitted` |
-| `Bundle content` | `conformant with matching schema` | `--bundle path` is `existing directory` or `omitted` |
-| `Bundle content` | `conformant with unmatched type under .schema/` | `--bundle path` is `existing directory` or `omitted` |
-| `Bundle content` | `conformant with subdirectory .schema/` | `--bundle path` is `existing directory` or `omitted` |
-| `Bundle content` | `conformant with non-JSON file in .schema/` | `--bundle path` is `existing directory` or `omitted` |
-| `Bundle content` | `non-concept .md file` | `--bundle path` is `existing directory` or `omitted` |
-| `Bundle content` | `missing required entry key` | `--bundle path` is `existing directory` or `omitted` |
-| `Bundle content` | `malformed timestamp or field shape` | `--bundle path` is `existing directory` or `omitted` |
-| `Bundle content` | `unknown vocabulary value` | `--bundle path` is `existing directory` or `omitted` |
-| `Bundle content` | `invalid YAML frontmatter` | `--bundle path` is `existing directory` or `omitted` |
-| `Bundle content` | `duplicate frontmatter keys` | `--bundle path` is `existing directory` or `omitted` |
-| `Bundle content` | `invalid subdirectory index.md` | `--bundle path` is `existing directory` or `omitted` |
-| `Bundle content` | `invalid log.md` | `--bundle path` is `existing directory` or `omitted` |
-| `Bundle content` | `frontmatter schema violation` | `--bundle path` is `existing directory` or `omitted` |
-| `Bundle content` | `unrepresentable YAML frontmatter value` | `--bundle path` is `existing directory` or `omitted` |
-| `Bundle content` | `invalid JSON schema file` | `--bundle path` is `existing directory` or `omitted` |
-| `Bundle content` | `invalid Draft 2020-12 schema` | `--bundle path` is `existing directory` or `omitted` |
-| `Bundle content` | `schema missing or invalid x-okf-type` | `--bundle path` is `existing directory` or `omitted` |
-| `Bundle content` | `duplicate schema x-okf-type` | `--bundle path` is `existing directory` or `omitted` |
-| `Bundle content` | `schema with external or out-of-bundle $ref` | `--bundle path` is `existing directory` or `omitted` |
-| `Bundle content` | `conformance error and warning` | `--bundle path` is `existing directory` or `omitted` |
-| `Exit status` | `not run` | Initial state before invocation |
-| `Exit status` | `0` | Output state after invocation |
-| `Exit status` | `1` | Output state after invocation |
-| `Exit status` | `2` | Output state after invocation |
-| `Findings` | `not run` | Initial state before invocation |
-| `Findings` | `no findings` | Output state after invocation |
-| `Findings` | `warnings only` | Output state after invocation |
-| `Findings` | `conformance errors` | Output state after invocation |
-| `Findings` | `conformance errors and warnings` | Output state after invocation |
-| `Findings` | `operational error` | Output state after invocation |
+| Factor           | Level                                              | Guard                                                         |
+| ---------------- | -------------------------------------------------- | ------------------------------------------------------------- |
+| `--bundle path`  | `existing directory`                               | Always valid                                                  |
+| `--bundle path`  | `omitted`                                          | Always valid                                                  |
+| `--bundle path`  | `omitted (unresolvable current working directory)` | Always valid                                                  |
+| `--bundle path`  | `missing path`                                     | Always valid                                                  |
+| `--bundle path`  | `non-directory path`                               | Always valid                                                  |
+| `Bundle content` | `not applicable`                                   | `--bundle path` is neither `existing directory` nor `omitted` |
+| `Bundle content` | `conformant`                                       | `--bundle path` is `existing directory` or `omitted`          |
+| `Bundle content` | `conformant with unknown type`                     | `--bundle path` is `existing directory` or `omitted`          |
+| `Bundle content` | `conformant with extension keys`                   | `--bundle path` is `existing directory` or `omitted`          |
+| `Bundle content` | `conformant with broken links`                     | `--bundle path` is `existing directory` or `omitted`          |
+| `Bundle content` | `conformant with dot-path`                         | `--bundle path` is `existing directory` or `omitted`          |
+| `Bundle content` | `conformant with external-target symbolic link`    | `--bundle path` is `existing directory` or `omitted`          |
+| `Bundle content` | `conformant with matching schema`                  | `--bundle path` is `existing directory` or `omitted`          |
+| `Bundle content` | `conformant with unmatched type under .schema/`    | `--bundle path` is `existing directory` or `omitted`          |
+| `Bundle content` | `conformant with subdirectory .schema/`            | `--bundle path` is `existing directory` or `omitted`          |
+| `Bundle content` | `conformant with non-JSON file in .schema/`        | `--bundle path` is `existing directory` or `omitted`          |
+| `Bundle content` | `non-concept .md file`                             | `--bundle path` is `existing directory` or `omitted`          |
+| `Bundle content` | `missing required entry key`                       | `--bundle path` is `existing directory` or `omitted`          |
+| `Bundle content` | `malformed timestamp or field shape`               | `--bundle path` is `existing directory` or `omitted`          |
+| `Bundle content` | `unknown vocabulary value`                         | `--bundle path` is `existing directory` or `omitted`          |
+| `Bundle content` | `invalid YAML frontmatter`                         | `--bundle path` is `existing directory` or `omitted`          |
+| `Bundle content` | `duplicate frontmatter keys`                       | `--bundle path` is `existing directory` or `omitted`          |
+| `Bundle content` | `invalid subdirectory index.md`                    | `--bundle path` is `existing directory` or `omitted`          |
+| `Bundle content` | `invalid log.md`                                   | `--bundle path` is `existing directory` or `omitted`          |
+| `Bundle content` | `frontmatter schema violation`                     | `--bundle path` is `existing directory` or `omitted`          |
+| `Bundle content` | `unrepresentable YAML frontmatter value`           | `--bundle path` is `existing directory` or `omitted`          |
+| `Bundle content` | `invalid JSON schema file`                         | `--bundle path` is `existing directory` or `omitted`          |
+| `Bundle content` | `invalid Draft 2020-12 schema`                     | `--bundle path` is `existing directory` or `omitted`          |
+| `Bundle content` | `schema missing or invalid x-okf-type`             | `--bundle path` is `existing directory` or `omitted`          |
+| `Bundle content` | `duplicate schema x-okf-type`                      | `--bundle path` is `existing directory` or `omitted`          |
+| `Bundle content` | `schema with external or out-of-bundle $ref`       | `--bundle path` is `existing directory` or `omitted`          |
+| `Bundle content` | `conformance error and warning`                    | `--bundle path` is `existing directory` or `omitted`          |
+| `Exit status`    | `not run`                                          | Initial state before invocation                               |
+| `Exit status`    | `0`                                                | Output state after invocation                                 |
+| `Exit status`    | `1`                                                | Output state after invocation                                 |
+| `Exit status`    | `2`                                                | Output state after invocation                                 |
+| `Findings`       | `not run`                                          | Initial state before invocation                               |
+| `Findings`       | `no findings`                                      | Output state after invocation                                 |
+| `Findings`       | `warnings only`                                    | Output state after invocation                                 |
+| `Findings`       | `conformance errors`                               | Output state after invocation                                 |
+| `Findings`       | `conformance errors and warnings`                  | Output state after invocation                                 |
+| `Findings`       | `operational error`                                | Output state after invocation                                 |
 
 - `--bundle path`: `existing directory` specifies `--bundle <path>` where `<path>` resolves to a directory used as the bundle root; `omitted` omits `--bundle` and resolves the current working directory (`.`) to an existing directory used as the bundle root (equivalent to `--bundle .`); `omitted (unresolvable current working directory)` omits `--bundle` when the current working directory cannot be resolved (for example, a removed or inaccessible current working directory); `missing path` specifies `--bundle <path>` where `<path>` does not exist; `non-directory path` specifies `--bundle <path>` where `<path>` exists and is not a directory (such as a regular file).
 - Traversal boundary: dot-paths (files or directories whose names start with `.`, OKF v0.3 §3.2) are excluded from the bundle (never treated as concepts, assets, reserved files, or link/path-field targets) and are not read, with the sole exception that `validate` reads direct `.json` files under a bundle-root `.schema/` directory for optional per-`type` JSON Schema validation; symbolic links pointing outside the bundle root (OKF v0.3 §3.2), including `.schema` or any entry inside `.schema/`, are not followed and not read.
@@ -98,42 +103,42 @@ tags: [okfq, behavior, validate, conformance, json-schema]
 
 ## Expected Values
 
-| Input: `--bundle path` | Input: `Bundle content` | Expected: `Exit status` | Expected: `Findings` |
-| --- | --- | --- | --- |
-| `missing path` | `not applicable` | `2` | `operational error` |
-| `non-directory path` | `not applicable` | `2` | `operational error` |
-| `omitted (unresolvable current working directory)` | `not applicable` | `2` | `operational error` |
-| `existing directory` | `conformant` | `0` | `no findings` |
-| `existing directory` | `conformant with unknown type` | `0` | `no findings` |
-| `existing directory` | `conformant with extension keys` | `0` | `no findings` |
-| `existing directory` | `conformant with broken links` | `0` | `no findings` |
-| `existing directory` | `conformant with dot-path` | `0` | `no findings` |
-| `existing directory` | `conformant with external-target symbolic link` | `0` | `no findings` |
-| `existing directory` | `conformant with matching schema` | `0` | `no findings` |
-| `existing directory` | `conformant with unmatched type under .schema/` | `0` | `no findings` |
-| `existing directory` | `conformant with subdirectory .schema/` | `0` | `no findings` |
-| `existing directory` | `conformant with non-JSON file in .schema/` | `0` | `no findings` |
-| `existing directory` | `non-concept .md file` | `0` | `warnings only` |
-| `existing directory` | `missing required entry key` | `0` | `warnings only` |
-| `existing directory` | `malformed timestamp or field shape` | `0` | `warnings only` |
-| `existing directory` | `unknown vocabulary value` | `0` | `warnings only` |
-| `existing directory` | `invalid YAML frontmatter` | `1` | `conformance errors` |
-| `existing directory` | `duplicate frontmatter keys` | `1` | `conformance errors` |
-| `existing directory` | `invalid subdirectory index.md` | `1` | `conformance errors` |
-| `existing directory` | `invalid log.md` | `1` | `conformance errors` |
-| `existing directory` | `frontmatter schema violation` | `1` | `conformance errors` |
-| `existing directory` | `unrepresentable YAML frontmatter value` | `1` | `conformance errors` |
-| `existing directory` | `invalid JSON schema file` | `1` | `conformance errors` |
-| `existing directory` | `invalid Draft 2020-12 schema` | `1` | `conformance errors` |
-| `existing directory` | `schema missing or invalid x-okf-type` | `1` | `conformance errors` |
-| `existing directory` | `duplicate schema x-okf-type` | `1` | `conformance errors` |
-| `existing directory` | `schema with external or out-of-bundle $ref` | `1` | `conformance errors` |
-| `existing directory` | `conformance error and warning` | `1` | `conformance errors and warnings` |
-| `omitted` | `conformant` | `0` | `no findings` |
-| `omitted` | `conformant with matching schema` | `0` | `no findings` |
-| `omitted` | `non-concept .md file` | `0` | `warnings only` |
-| `omitted` | `invalid YAML frontmatter` | `1` | `conformance errors` |
-| `omitted` | `frontmatter schema violation` | `1` | `conformance errors` |
+| Input: `--bundle path`                             | Input: `Bundle content`                         | Expected: `Exit status` | Expected: `Findings`              |
+| -------------------------------------------------- | ----------------------------------------------- | ----------------------- | --------------------------------- |
+| `missing path`                                     | `not applicable`                                | `2`                     | `operational error`               |
+| `non-directory path`                               | `not applicable`                                | `2`                     | `operational error`               |
+| `omitted (unresolvable current working directory)` | `not applicable`                                | `2`                     | `operational error`               |
+| `existing directory`                               | `conformant`                                    | `0`                     | `no findings`                     |
+| `existing directory`                               | `conformant with unknown type`                  | `0`                     | `no findings`                     |
+| `existing directory`                               | `conformant with extension keys`                | `0`                     | `no findings`                     |
+| `existing directory`                               | `conformant with broken links`                  | `0`                     | `no findings`                     |
+| `existing directory`                               | `conformant with dot-path`                      | `0`                     | `no findings`                     |
+| `existing directory`                               | `conformant with external-target symbolic link` | `0`                     | `no findings`                     |
+| `existing directory`                               | `conformant with matching schema`               | `0`                     | `no findings`                     |
+| `existing directory`                               | `conformant with unmatched type under .schema/` | `0`                     | `no findings`                     |
+| `existing directory`                               | `conformant with subdirectory .schema/`         | `0`                     | `no findings`                     |
+| `existing directory`                               | `conformant with non-JSON file in .schema/`     | `0`                     | `no findings`                     |
+| `existing directory`                               | `non-concept .md file`                          | `0`                     | `warnings only`                   |
+| `existing directory`                               | `missing required entry key`                    | `0`                     | `warnings only`                   |
+| `existing directory`                               | `malformed timestamp or field shape`            | `0`                     | `warnings only`                   |
+| `existing directory`                               | `unknown vocabulary value`                      | `0`                     | `warnings only`                   |
+| `existing directory`                               | `invalid YAML frontmatter`                      | `1`                     | `conformance errors`              |
+| `existing directory`                               | `duplicate frontmatter keys`                    | `1`                     | `conformance errors`              |
+| `existing directory`                               | `invalid subdirectory index.md`                 | `1`                     | `conformance errors`              |
+| `existing directory`                               | `invalid log.md`                                | `1`                     | `conformance errors`              |
+| `existing directory`                               | `frontmatter schema violation`                  | `1`                     | `conformance errors`              |
+| `existing directory`                               | `unrepresentable YAML frontmatter value`        | `1`                     | `conformance errors`              |
+| `existing directory`                               | `invalid JSON schema file`                      | `1`                     | `conformance errors`              |
+| `existing directory`                               | `invalid Draft 2020-12 schema`                  | `1`                     | `conformance errors`              |
+| `existing directory`                               | `schema missing or invalid x-okf-type`          | `1`                     | `conformance errors`              |
+| `existing directory`                               | `duplicate schema x-okf-type`                   | `1`                     | `conformance errors`              |
+| `existing directory`                               | `schema with external or out-of-bundle $ref`    | `1`                     | `conformance errors`              |
+| `existing directory`                               | `conformance error and warning`                 | `1`                     | `conformance errors and warnings` |
+| `omitted`                                          | `conformant`                                    | `0`                     | `no findings`                     |
+| `omitted`                                          | `conformant with matching schema`               | `0`                     | `no findings`                     |
+| `omitted`                                          | `non-concept .md file`                          | `0`                     | `warnings only`                   |
+| `omitted`                                          | `invalid YAML frontmatter`                      | `1`                     | `conformance errors`              |
+| `omitted`                                          | `frontmatter schema violation`                  | `1`                     | `conformance errors`              |
 
 - Every row starts from `Exit status` = `not run` and `Findings` = `not run`; in the expected state, `--bundle path` and `Bundle content` remain unchanged.
 - For every in-bundle level of `Bundle content` (not only the representative `omitted` rows shown above), `omitted` uses the current working directory (`.`) as the bundle root (equivalent to `--bundle .`) and yields the same `Exit status` and `Findings` as `existing directory`.

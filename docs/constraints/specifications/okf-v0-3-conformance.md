@@ -2,7 +2,12 @@
 type: Constraint
 title: OKF v0.3 Conformance
 description: Fixed external specification constraint requiring okfq to obey Open Knowledge Format (OKF) v0.3 for bundle structure, syntax, resolution, semantics, and consumer conformance.
-tags: [constraint, specification, okf, okf-v0-3, conformance]
+tags:
+  - constraint
+  - specification
+  - okf
+  - okf-v0-3
+  - conformance
 sources:
   - resource: https://github.com/open-knowledge-format/open-knowledge-format/blob/main/SPEC.md
     title: Open Knowledge Format (OKF) v0.3 Specification

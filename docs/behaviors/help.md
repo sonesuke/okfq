@@ -2,7 +2,11 @@
 type: Behavior
 title: help
 description: Expected behavior of okfq help, --help, and -h for displaying global CLI usage and subcommand-specific help for all supported okfq subcommands on standard output without accessing the filesystem, and reporting usage diagnostics on standard error for invalid invocations and bare okfq.
-tags: [okfq, behavior, help, cli]
+tags:
+  - okfq
+  - behavior
+  - help
+  - cli
 ---
 
 # help
@@ -11,39 +15,39 @@ tags: [okfq, behavior, help, cli]
 
 ## Factors and Levels
 
-| Factor | Level | Guard |
-| --- | --- | --- |
-| `Invocation form` | `okfq help` | Always valid |
-| `Invocation form` | `okfq --help` | Always valid |
-| `Invocation form` | `okfq -h` | Always valid |
-| `Invocation form` | `okfq help <subcommand>` | Always valid |
-| `Invocation form` | `okfq <subcommand> --help` | Always valid |
-| `Invocation form` | `okfq <subcommand> -h` | Always valid |
-| `Invocation form` | `bare okfq` | Always valid |
-| `Invocation form` | `invalid arguments` | Always valid |
-| `Topic` | `not applicable` | `Invocation form` is `okfq help`, `okfq --help`, `okfq -h`, `bare okfq`, or `invalid arguments` |
-| `Topic` | `deadlinks` | `Invocation form` is `okfq help <subcommand>`, `okfq <subcommand> --help`, or `okfq <subcommand> -h` |
-| `Topic` | `validate` | `Invocation form` is `okfq help <subcommand>`, `okfq <subcommand> --help`, or `okfq <subcommand> -h` |
-| `Topic` | `format` | `Invocation form` is `okfq help <subcommand>`, `okfq <subcommand> --help`, or `okfq <subcommand> -h` |
-| `Topic` | `find` | `Invocation form` is `okfq help <subcommand>`, `okfq <subcommand> --help`, or `okfq <subcommand> -h` |
-| `Topic` | `links` | `Invocation form` is `okfq help <subcommand>`, `okfq <subcommand> --help`, or `okfq <subcommand> -h` |
-| `Topic` | `toc` | `Invocation form` is `okfq help <subcommand>`, `okfq <subcommand> --help`, or `okfq <subcommand> -h` |
-| `Topic` | `help` | `Invocation form` is `okfq help <subcommand>`, `okfq <subcommand> --help`, or `okfq <subcommand> -h` |
-| `Topic` | `version` | `Invocation form` is `okfq help <subcommand>`, `okfq <subcommand> --help`, or `okfq <subcommand> -h` |
-| `Topic` | `unknown topic` | `Invocation form` is `okfq help <subcommand>`, `okfq <subcommand> --help`, or `okfq <subcommand> -h` |
-| `Working directory` | `existing directory` | Always valid |
-| `Working directory` | `unresolvable current working directory` | Always valid |
-| `Exit status` | `not run` | Initial state before invocation |
-| `Exit status` | `0` | Output state after invocation |
-| `Exit status` | `2` | Output state after invocation |
-| `Standard output` | `not run` | Initial state before invocation |
-| `Standard output` | `global help` | Output state after invocation |
-| `Standard output` | `subcommand help` | Output state after invocation |
-| `Standard output` | `empty` | Output state after invocation |
-| `Standard error` | `not run` | Initial state before invocation |
-| `Standard error` | `empty` | Output state after invocation |
-| `Standard error` | `invalid invocation diagnostic` | Output state after invocation |
-| `Standard error` | `bare usage diagnostic` | Output state after invocation |
+| Factor              | Level                                    | Guard                                                                                                |
+| ------------------- | ---------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `Invocation form`   | `okfq help`                              | Always valid                                                                                         |
+| `Invocation form`   | `okfq --help`                            | Always valid                                                                                         |
+| `Invocation form`   | `okfq -h`                                | Always valid                                                                                         |
+| `Invocation form`   | `okfq help <subcommand>`                 | Always valid                                                                                         |
+| `Invocation form`   | `okfq <subcommand> --help`               | Always valid                                                                                         |
+| `Invocation form`   | `okfq <subcommand> -h`                   | Always valid                                                                                         |
+| `Invocation form`   | `bare okfq`                              | Always valid                                                                                         |
+| `Invocation form`   | `invalid arguments`                      | Always valid                                                                                         |
+| `Topic`             | `not applicable`                         | `Invocation form` is `okfq help`, `okfq --help`, `okfq -h`, `bare okfq`, or `invalid arguments`      |
+| `Topic`             | `deadlinks`                              | `Invocation form` is `okfq help <subcommand>`, `okfq <subcommand> --help`, or `okfq <subcommand> -h` |
+| `Topic`             | `validate`                               | `Invocation form` is `okfq help <subcommand>`, `okfq <subcommand> --help`, or `okfq <subcommand> -h` |
+| `Topic`             | `format`                                 | `Invocation form` is `okfq help <subcommand>`, `okfq <subcommand> --help`, or `okfq <subcommand> -h` |
+| `Topic`             | `find`                                   | `Invocation form` is `okfq help <subcommand>`, `okfq <subcommand> --help`, or `okfq <subcommand> -h` |
+| `Topic`             | `links`                                  | `Invocation form` is `okfq help <subcommand>`, `okfq <subcommand> --help`, or `okfq <subcommand> -h` |
+| `Topic`             | `toc`                                    | `Invocation form` is `okfq help <subcommand>`, `okfq <subcommand> --help`, or `okfq <subcommand> -h` |
+| `Topic`             | `help`                                   | `Invocation form` is `okfq help <subcommand>`, `okfq <subcommand> --help`, or `okfq <subcommand> -h` |
+| `Topic`             | `version`                                | `Invocation form` is `okfq help <subcommand>`, `okfq <subcommand> --help`, or `okfq <subcommand> -h` |
+| `Topic`             | `unknown topic`                          | `Invocation form` is `okfq help <subcommand>`, `okfq <subcommand> --help`, or `okfq <subcommand> -h` |
+| `Working directory` | `existing directory`                     | Always valid                                                                                         |
+| `Working directory` | `unresolvable current working directory` | Always valid                                                                                         |
+| `Exit status`       | `not run`                                | Initial state before invocation                                                                      |
+| `Exit status`       | `0`                                      | Output state after invocation                                                                        |
+| `Exit status`       | `2`                                      | Output state after invocation                                                                        |
+| `Standard output`   | `not run`                                | Initial state before invocation                                                                      |
+| `Standard output`   | `global help`                            | Output state after invocation                                                                        |
+| `Standard output`   | `subcommand help`                        | Output state after invocation                                                                        |
+| `Standard output`   | `empty`                                  | Output state after invocation                                                                        |
+| `Standard error`    | `not run`                                | Initial state before invocation                                                                      |
+| `Standard error`    | `empty`                                  | Output state after invocation                                                                        |
+| `Standard error`    | `invalid invocation diagnostic`          | Output state after invocation                                                                        |
+| `Standard error`    | `bare usage diagnostic`                  | Output state after invocation                                                                        |
 
 - `Invocation form` levels:
   - `okfq help`, `okfq --help`, and `okfq -h` request global CLI help with no additional arguments or flags.
@@ -60,49 +64,49 @@ tags: [okfq, behavior, help, cli]
 
 ## Expected Values
 
-| Input: `Invocation form` | Input: `Topic` | Input: `Working directory` | Expected: `Exit status` | Expected: `Standard output` | Expected: `Standard error` |
-| --- | --- | --- | --- | --- | --- |
-| `okfq help` | `not applicable` | `existing directory` | `0` | `global help` | `empty` |
-| `okfq --help` | `not applicable` | `existing directory` | `0` | `global help` | `empty` |
-| `okfq -h` | `not applicable` | `existing directory` | `0` | `global help` | `empty` |
-| `okfq help <subcommand>` | `deadlinks` | `existing directory` | `0` | `subcommand help` | `empty` |
-| `okfq <subcommand> --help` | `deadlinks` | `existing directory` | `0` | `subcommand help` | `empty` |
-| `okfq <subcommand> -h` | `deadlinks` | `existing directory` | `0` | `subcommand help` | `empty` |
-| `okfq help <subcommand>` | `validate` | `existing directory` | `0` | `subcommand help` | `empty` |
-| `okfq <subcommand> --help` | `validate` | `existing directory` | `0` | `subcommand help` | `empty` |
-| `okfq <subcommand> -h` | `validate` | `existing directory` | `0` | `subcommand help` | `empty` |
-| `okfq help <subcommand>` | `format` | `existing directory` | `0` | `subcommand help` | `empty` |
-| `okfq <subcommand> --help` | `format` | `existing directory` | `0` | `subcommand help` | `empty` |
-| `okfq <subcommand> -h` | `format` | `existing directory` | `0` | `subcommand help` | `empty` |
-| `okfq help <subcommand>` | `find` | `existing directory` | `0` | `subcommand help` | `empty` |
-| `okfq <subcommand> --help` | `find` | `existing directory` | `0` | `subcommand help` | `empty` |
-| `okfq <subcommand> -h` | `find` | `existing directory` | `0` | `subcommand help` | `empty` |
-| `okfq help <subcommand>` | `links` | `existing directory` | `0` | `subcommand help` | `empty` |
-| `okfq <subcommand> --help` | `links` | `existing directory` | `0` | `subcommand help` | `empty` |
-| `okfq <subcommand> -h` | `links` | `existing directory` | `0` | `subcommand help` | `empty` |
-| `okfq help <subcommand>` | `toc` | `existing directory` | `0` | `subcommand help` | `empty` |
-| `okfq <subcommand> --help` | `toc` | `existing directory` | `0` | `subcommand help` | `empty` |
-| `okfq <subcommand> -h` | `toc` | `existing directory` | `0` | `subcommand help` | `empty` |
-| `okfq help <subcommand>` | `help` | `existing directory` | `0` | `subcommand help` | `empty` |
-| `okfq <subcommand> --help` | `help` | `existing directory` | `0` | `subcommand help` | `empty` |
-| `okfq <subcommand> -h` | `help` | `existing directory` | `0` | `subcommand help` | `empty` |
-| `okfq help <subcommand>` | `version` | `existing directory` | `0` | `subcommand help` | `empty` |
-| `okfq <subcommand> --help` | `version` | `existing directory` | `0` | `subcommand help` | `empty` |
-| `okfq <subcommand> -h` | `version` | `existing directory` | `0` | `subcommand help` | `empty` |
-| `okfq help <subcommand>` | `unknown topic` | `existing directory` | `2` | `empty` | `invalid invocation diagnostic` |
-| `okfq <subcommand> --help` | `unknown topic` | `existing directory` | `2` | `empty` | `invalid invocation diagnostic` |
-| `okfq <subcommand> -h` | `unknown topic` | `existing directory` | `2` | `empty` | `invalid invocation diagnostic` |
-| `invalid arguments` | `not applicable` | `existing directory` | `2` | `empty` | `invalid invocation diagnostic` |
-| `bare okfq` | `not applicable` | `existing directory` | `2` | `empty` | `bare usage diagnostic` |
-| `okfq help` | `not applicable` | `unresolvable current working directory` | `0` | `global help` | `empty` |
-| `okfq --help` | `not applicable` | `unresolvable current working directory` | `0` | `global help` | `empty` |
-| `okfq -h` | `not applicable` | `unresolvable current working directory` | `0` | `global help` | `empty` |
-| `okfq help <subcommand>` | `deadlinks` | `unresolvable current working directory` | `0` | `subcommand help` | `empty` |
-| `okfq <subcommand> --help` | `validate` | `unresolvable current working directory` | `0` | `subcommand help` | `empty` |
-| `okfq <subcommand> -h` | `find` | `unresolvable current working directory` | `0` | `subcommand help` | `empty` |
-| `okfq help <subcommand>` | `unknown topic` | `unresolvable current working directory` | `2` | `empty` | `invalid invocation diagnostic` |
-| `invalid arguments` | `not applicable` | `unresolvable current working directory` | `2` | `empty` | `invalid invocation diagnostic` |
-| `bare okfq` | `not applicable` | `unresolvable current working directory` | `2` | `empty` | `bare usage diagnostic` |
+| Input: `Invocation form`   | Input: `Topic`   | Input: `Working directory`               | Expected: `Exit status` | Expected: `Standard output` | Expected: `Standard error`      |
+| -------------------------- | ---------------- | ---------------------------------------- | ----------------------- | --------------------------- | ------------------------------- |
+| `okfq help`                | `not applicable` | `existing directory`                     | `0`                     | `global help`               | `empty`                         |
+| `okfq --help`              | `not applicable` | `existing directory`                     | `0`                     | `global help`               | `empty`                         |
+| `okfq -h`                  | `not applicable` | `existing directory`                     | `0`                     | `global help`               | `empty`                         |
+| `okfq help <subcommand>`   | `deadlinks`      | `existing directory`                     | `0`                     | `subcommand help`           | `empty`                         |
+| `okfq <subcommand> --help` | `deadlinks`      | `existing directory`                     | `0`                     | `subcommand help`           | `empty`                         |
+| `okfq <subcommand> -h`     | `deadlinks`      | `existing directory`                     | `0`                     | `subcommand help`           | `empty`                         |
+| `okfq help <subcommand>`   | `validate`       | `existing directory`                     | `0`                     | `subcommand help`           | `empty`                         |
+| `okfq <subcommand> --help` | `validate`       | `existing directory`                     | `0`                     | `subcommand help`           | `empty`                         |
+| `okfq <subcommand> -h`     | `validate`       | `existing directory`                     | `0`                     | `subcommand help`           | `empty`                         |
+| `okfq help <subcommand>`   | `format`         | `existing directory`                     | `0`                     | `subcommand help`           | `empty`                         |
+| `okfq <subcommand> --help` | `format`         | `existing directory`                     | `0`                     | `subcommand help`           | `empty`                         |
+| `okfq <subcommand> -h`     | `format`         | `existing directory`                     | `0`                     | `subcommand help`           | `empty`                         |
+| `okfq help <subcommand>`   | `find`           | `existing directory`                     | `0`                     | `subcommand help`           | `empty`                         |
+| `okfq <subcommand> --help` | `find`           | `existing directory`                     | `0`                     | `subcommand help`           | `empty`                         |
+| `okfq <subcommand> -h`     | `find`           | `existing directory`                     | `0`                     | `subcommand help`           | `empty`                         |
+| `okfq help <subcommand>`   | `links`          | `existing directory`                     | `0`                     | `subcommand help`           | `empty`                         |
+| `okfq <subcommand> --help` | `links`          | `existing directory`                     | `0`                     | `subcommand help`           | `empty`                         |
+| `okfq <subcommand> -h`     | `links`          | `existing directory`                     | `0`                     | `subcommand help`           | `empty`                         |
+| `okfq help <subcommand>`   | `toc`            | `existing directory`                     | `0`                     | `subcommand help`           | `empty`                         |
+| `okfq <subcommand> --help` | `toc`            | `existing directory`                     | `0`                     | `subcommand help`           | `empty`                         |
+| `okfq <subcommand> -h`     | `toc`            | `existing directory`                     | `0`                     | `subcommand help`           | `empty`                         |
+| `okfq help <subcommand>`   | `help`           | `existing directory`                     | `0`                     | `subcommand help`           | `empty`                         |
+| `okfq <subcommand> --help` | `help`           | `existing directory`                     | `0`                     | `subcommand help`           | `empty`                         |
+| `okfq <subcommand> -h`     | `help`           | `existing directory`                     | `0`                     | `subcommand help`           | `empty`                         |
+| `okfq help <subcommand>`   | `version`        | `existing directory`                     | `0`                     | `subcommand help`           | `empty`                         |
+| `okfq <subcommand> --help` | `version`        | `existing directory`                     | `0`                     | `subcommand help`           | `empty`                         |
+| `okfq <subcommand> -h`     | `version`        | `existing directory`                     | `0`                     | `subcommand help`           | `empty`                         |
+| `okfq help <subcommand>`   | `unknown topic`  | `existing directory`                     | `2`                     | `empty`                     | `invalid invocation diagnostic` |
+| `okfq <subcommand> --help` | `unknown topic`  | `existing directory`                     | `2`                     | `empty`                     | `invalid invocation diagnostic` |
+| `okfq <subcommand> -h`     | `unknown topic`  | `existing directory`                     | `2`                     | `empty`                     | `invalid invocation diagnostic` |
+| `invalid arguments`        | `not applicable` | `existing directory`                     | `2`                     | `empty`                     | `invalid invocation diagnostic` |
+| `bare okfq`                | `not applicable` | `existing directory`                     | `2`                     | `empty`                     | `bare usage diagnostic`         |
+| `okfq help`                | `not applicable` | `unresolvable current working directory` | `0`                     | `global help`               | `empty`                         |
+| `okfq --help`              | `not applicable` | `unresolvable current working directory` | `0`                     | `global help`               | `empty`                         |
+| `okfq -h`                  | `not applicable` | `unresolvable current working directory` | `0`                     | `global help`               | `empty`                         |
+| `okfq help <subcommand>`   | `deadlinks`      | `unresolvable current working directory` | `0`                     | `subcommand help`           | `empty`                         |
+| `okfq <subcommand> --help` | `validate`       | `unresolvable current working directory` | `0`                     | `subcommand help`           | `empty`                         |
+| `okfq <subcommand> -h`     | `find`           | `unresolvable current working directory` | `0`                     | `subcommand help`           | `empty`                         |
+| `okfq help <subcommand>`   | `unknown topic`  | `unresolvable current working directory` | `2`                     | `empty`                     | `invalid invocation diagnostic` |
+| `invalid arguments`        | `not applicable` | `unresolvable current working directory` | `2`                     | `empty`                     | `invalid invocation diagnostic` |
+| `bare okfq`                | `not applicable` | `unresolvable current working directory` | `2`                     | `empty`                     | `bare usage diagnostic`         |
 
 - Every row starts from `Exit status` = `not run`, `Standard output` = `not run`, and `Standard error` = `not run`; in the expected state, `Invocation form`, `Topic`, and `Working directory` remain unchanged.
 - For every `Invocation form` and `Topic` level (not only the representative `unresolvable current working directory` rows shown above), `unresolvable current working directory` yields the exact same `Exit status`, `Standard output`, and `Standard error` as `existing directory`, because `help` never resolves the current working directory or accesses the filesystem.

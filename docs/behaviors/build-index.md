@@ -2,7 +2,12 @@
 type: Behavior
 title: index
 description: Expected behavior of okfq index for building or updating a per-bundle Japanese and English BM25 full-text search index of OKF v0.3 concepts under the platform cache directory with optional --force rebuilds, under the bundle root specified with --bundle or the current working directory when --bundle is omitted, without modifying the bundle root.
-tags: [okfq, behavior, index, search, bm25]
+tags:
+  - okfq
+  - behavior
+  - index
+  - search
+  - bm25
 ---
 
 # index
@@ -11,42 +16,42 @@ tags: [okfq, behavior, index, search, bm25]
 
 ## Factors and Levels
 
-| Factor | Level | Guard |
-| --- | --- | --- |
-| `--bundle path` | `existing directory` | Always valid |
-| `--bundle path` | `omitted` | Always valid |
-| `--bundle path` | `omitted (unresolvable current working directory)` | Always valid |
-| `--bundle path` | `missing path` | Always valid |
-| `--bundle path` | `non-directory path` | Always valid |
-| `Index options` | `not applicable` | `--bundle path` is neither `existing directory` nor `omitted` |
-| `Index options` | `default` | `--bundle path` is `existing directory` or `omitted` |
-| `Index options` | `--force` | `--bundle path` is `existing directory` or `omitted` |
-| `Index options` | `invalid usage` | `--bundle path` is `existing directory` or `omitted` |
-| `Bundle content` | `not applicable` | `--bundle path` is neither `existing directory` nor `omitted`, or `Index options` is `invalid usage` |
-| `Bundle content` | `empty bundle` | `--bundle path` is `existing directory` or `omitted`, and `Index options` is `default` or `--force` |
-| `Bundle content` | `Japanese concepts` | `--bundle path` is `existing directory` or `omitted`, and `Index options` is `default` or `--force` |
-| `Bundle content` | `English concepts` | `--bundle path` is `existing directory` or `omitted`, and `Index options` is `default` or `--force` |
-| `Bundle content` | `mixed-language concepts` | `--bundle path` is `existing directory` or `omitted`, and `Index options` is `default` or `--force` |
-| `Bundle content` | `concepts with excluded files` | `--bundle path` is `existing directory` or `omitted`, and `Index options` is `default` or `--force` |
-| `Bundle content` | `concepts with dot-path and .schema/` | `--bundle path` is `existing directory` or `omitted`, and `Index options` is `default` or `--force` |
-| `Bundle content` | `concepts with external-target symbolic link` | `--bundle path` is `existing directory` or `omitted`, and `Index options` is `default` or `--force` |
-| `Bundle content` | `concepts with malformed YAML frontmatter` | `--bundle path` is `existing directory` or `omitted`, and `Index options` is `default` or `--force` |
-| `Bundle content` | `unreadable bundle or file` | `--bundle path` is `existing directory` or `omitted`, and `Index options` is `default` or `--force` |
-| `Index state` | `not applicable` | `--bundle path` is neither `existing directory` nor `omitted`, or `Index options` is `invalid usage` |
-| `Index state` | `absent` | `--bundle path` is `existing directory` or `omitted`, and `Index options` is `default` or `--force` |
-| `Index state` | `up to date` | `--bundle path` is `existing directory` or `omitted`, and `Index options` is `default` or `--force` |
-| `Index state` | `stale` | `--bundle path` is `existing directory` or `omitted`, and `Index options` is `default` or `--force` |
-| `Index state` | `inaccessible` | `--bundle path` is `existing directory` or `omitted`, and `Index options` is `default` or `--force` |
-| `Exit status` | `not run` | Initial state before invocation |
-| `Exit status` | `0` | Output state after invocation |
-| `Exit status` | `2` | Output state after invocation |
-| `Standard output` | `not run` | Initial state before invocation |
-| `Standard output` | `index built summary` | Output state after invocation |
-| `Standard output` | `already up to date summary` | Output state after invocation |
-| `Standard output` | `empty` | Output state after invocation |
-| `Standard error` | `not run` | Initial state before invocation |
-| `Standard error` | `empty` | Output state after invocation |
-| `Standard error` | `operational error diagnostic` | Output state after invocation |
+| Factor            | Level                                              | Guard                                                                                                |
+| ----------------- | -------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `--bundle path`   | `existing directory`                               | Always valid                                                                                         |
+| `--bundle path`   | `omitted`                                          | Always valid                                                                                         |
+| `--bundle path`   | `omitted (unresolvable current working directory)` | Always valid                                                                                         |
+| `--bundle path`   | `missing path`                                     | Always valid                                                                                         |
+| `--bundle path`   | `non-directory path`                               | Always valid                                                                                         |
+| `Index options`   | `not applicable`                                   | `--bundle path` is neither `existing directory` nor `omitted`                                        |
+| `Index options`   | `default`                                          | `--bundle path` is `existing directory` or `omitted`                                                 |
+| `Index options`   | `--force`                                          | `--bundle path` is `existing directory` or `omitted`                                                 |
+| `Index options`   | `invalid usage`                                    | `--bundle path` is `existing directory` or `omitted`                                                 |
+| `Bundle content`  | `not applicable`                                   | `--bundle path` is neither `existing directory` nor `omitted`, or `Index options` is `invalid usage` |
+| `Bundle content`  | `empty bundle`                                     | `--bundle path` is `existing directory` or `omitted`, and `Index options` is `default` or `--force`  |
+| `Bundle content`  | `Japanese concepts`                                | `--bundle path` is `existing directory` or `omitted`, and `Index options` is `default` or `--force`  |
+| `Bundle content`  | `English concepts`                                 | `--bundle path` is `existing directory` or `omitted`, and `Index options` is `default` or `--force`  |
+| `Bundle content`  | `mixed-language concepts`                          | `--bundle path` is `existing directory` or `omitted`, and `Index options` is `default` or `--force`  |
+| `Bundle content`  | `concepts with excluded files`                     | `--bundle path` is `existing directory` or `omitted`, and `Index options` is `default` or `--force`  |
+| `Bundle content`  | `concepts with dot-path and .schema/`              | `--bundle path` is `existing directory` or `omitted`, and `Index options` is `default` or `--force`  |
+| `Bundle content`  | `concepts with external-target symbolic link`      | `--bundle path` is `existing directory` or `omitted`, and `Index options` is `default` or `--force`  |
+| `Bundle content`  | `concepts with malformed YAML frontmatter`         | `--bundle path` is `existing directory` or `omitted`, and `Index options` is `default` or `--force`  |
+| `Bundle content`  | `unreadable bundle or file`                        | `--bundle path` is `existing directory` or `omitted`, and `Index options` is `default` or `--force`  |
+| `Index state`     | `not applicable`                                   | `--bundle path` is neither `existing directory` nor `omitted`, or `Index options` is `invalid usage` |
+| `Index state`     | `absent`                                           | `--bundle path` is `existing directory` or `omitted`, and `Index options` is `default` or `--force`  |
+| `Index state`     | `up to date`                                       | `--bundle path` is `existing directory` or `omitted`, and `Index options` is `default` or `--force`  |
+| `Index state`     | `stale`                                            | `--bundle path` is `existing directory` or `omitted`, and `Index options` is `default` or `--force`  |
+| `Index state`     | `inaccessible`                                     | `--bundle path` is `existing directory` or `omitted`, and `Index options` is `default` or `--force`  |
+| `Exit status`     | `not run`                                          | Initial state before invocation                                                                      |
+| `Exit status`     | `0`                                                | Output state after invocation                                                                        |
+| `Exit status`     | `2`                                                | Output state after invocation                                                                        |
+| `Standard output` | `not run`                                          | Initial state before invocation                                                                      |
+| `Standard output` | `index built summary`                              | Output state after invocation                                                                        |
+| `Standard output` | `already up to date summary`                       | Output state after invocation                                                                        |
+| `Standard output` | `empty`                                            | Output state after invocation                                                                        |
+| `Standard error`  | `not run`                                          | Initial state before invocation                                                                      |
+| `Standard error`  | `empty`                                            | Output state after invocation                                                                        |
+| `Standard error`  | `operational error diagnostic`                     | Output state after invocation                                                                        |
 
 - `--bundle path`: `existing directory` specifies `--bundle <path>` where `<path>` resolves to a directory used as the bundle root; `omitted` omits `--bundle` and resolves the current working directory (`.`) to an existing directory used as the bundle root (equivalent to `--bundle .`); `omitted (unresolvable current working directory)` omits `--bundle` when the current working directory cannot be resolved (for example, a removed or inaccessible current working directory); `missing path` specifies `--bundle <path>` where `<path>` does not exist; `non-directory path` specifies `--bundle <path>` where `<path>` exists and is not a directory (such as a regular file).
 - `Index options`:
@@ -59,16 +64,16 @@ tags: [okfq, behavior, index, search, bm25]
   - An in-bundle non-reserved `.md` file with malformed YAML frontmatter (unclosed `---` delimiters, invalid YAML 1.2 syntax, a non-mapping frontmatter root, or duplicate frontmatter keys) is skipped cleanly without panicking and is excluded from the index.
   - Indexed targets and BM25 score weights:
 
-    | Target | Indexed | Score weight |
-    | --- | --- | --- |
-    | Markdown body | yes | `1.0` |
-    | Markdown headings (ATX `#`–`######`) | yes | `2.0` |
-    | Frontmatter `title` | yes | `3.0` |
-    | Frontmatter `tags` | no | — |
-    | Other frontmatter | no | — |
-    | Rust/Python and other source files | no | — |
-    | JSON/YAML files | no | — |
-    | PDF | no | — |
+    | Target                               | Indexed | Score weight |
+    | ------------------------------------ | ------- | ------------ |
+    | Markdown body                        | yes     | `1.0`        |
+    | Markdown headings (ATX `#`–`######`) | yes     | `2.0`        |
+    | Frontmatter `title`                  | yes     | `3.0`        |
+    | Frontmatter `tags`                   | no      | —            |
+    | Other frontmatter                    | no      | —            |
+    | Rust/Python and other source files   | no      | —            |
+    | JSON/YAML files                      | no      | —            |
+    | PDF                                  | no      | —            |
 
   - Frontmatter `title` is indexed when `title` is a present, non-empty string; when `title` is absent, null, empty, an empty list, or non-string (OKF v0.3 §4.1, §11.2), the concept is still indexed with an empty `title` field. Markdown headings extract ATX headings (`#`–`######`) from the concept's Markdown body outside fenced and indented code blocks. Markdown body indexes the concept's Markdown body excluding YAML frontmatter. Each indexed document records the concept's bundle-relative file path (with `.md` suffix, `/` separator, no leading `./` or `/`) and concept ID (path without `.md`, OKF v0.3 §2).
 - Tokenization and BM25 scoring:
@@ -102,41 +107,41 @@ tags: [okfq, behavior, index, search, bm25]
 
 ## Expected Values
 
-| Input: `--bundle path` | Input: `Index options` | Input: `Bundle content` | Input: `Index state` | Expected: `Index state` | Expected: `Exit status` | Expected: `Standard output` | Expected: `Standard error` |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| `missing path` | `not applicable` | `not applicable` | `not applicable` | `not applicable` | `2` | `empty` | `operational error diagnostic` |
-| `non-directory path` | `not applicable` | `not applicable` | `not applicable` | `not applicable` | `2` | `empty` | `operational error diagnostic` |
-| `omitted (unresolvable current working directory)` | `not applicable` | `not applicable` | `not applicable` | `not applicable` | `2` | `empty` | `operational error diagnostic` |
-| `existing directory` | `invalid usage` | `not applicable` | `not applicable` | `not applicable` | `2` | `empty` | `operational error diagnostic` |
-| `omitted` | `invalid usage` | `not applicable` | `not applicable` | `not applicable` | `2` | `empty` | `operational error diagnostic` |
-| `existing directory` | `default` | `empty bundle` | `absent` | `up to date` | `0` | `index built summary` | `empty` |
-| `existing directory` | `default` | `empty bundle` | `up to date` | `up to date` | `0` | `already up to date summary` | `empty` |
-| `existing directory` | `default` | `Japanese concepts` | `absent` | `up to date` | `0` | `index built summary` | `empty` |
-| `existing directory` | `default` | `Japanese concepts` | `up to date` | `up to date` | `0` | `already up to date summary` | `empty` |
-| `existing directory` | `default` | `English concepts` | `absent` | `up to date` | `0` | `index built summary` | `empty` |
-| `existing directory` | `default` | `English concepts` | `up to date` | `up to date` | `0` | `already up to date summary` | `empty` |
-| `existing directory` | `default` | `mixed-language concepts` | `absent` | `up to date` | `0` | `index built summary` | `empty` |
-| `existing directory` | `default` | `mixed-language concepts` | `up to date` | `up to date` | `0` | `already up to date summary` | `empty` |
-| `existing directory` | `default` | `mixed-language concepts` | `stale` | `up to date` | `0` | `index built summary` | `empty` |
-| `existing directory` | `default` | `mixed-language concepts` | `inaccessible` | `inaccessible` | `2` | `empty` | `operational error diagnostic` |
-| `existing directory` | `default` | `concepts with excluded files` | `absent` | `up to date` | `0` | `index built summary` | `empty` |
-| `existing directory` | `default` | `concepts with dot-path and .schema/` | `absent` | `up to date` | `0` | `index built summary` | `empty` |
-| `existing directory` | `default` | `concepts with external-target symbolic link` | `absent` | `up to date` | `0` | `index built summary` | `empty` |
-| `existing directory` | `default` | `concepts with malformed YAML frontmatter` | `absent` | `up to date` | `0` | `index built summary` | `empty` |
-| `existing directory` | `default` | `unreadable bundle or file` | `absent` | `absent` | `2` | `empty` | `operational error diagnostic` |
-| `existing directory` | `default` | `unreadable bundle or file` | `up to date` | `up to date` | `2` | `empty` | `operational error diagnostic` |
-| `existing directory` | `--force` | `empty bundle` | `up to date` | `up to date` | `0` | `index built summary` | `empty` |
-| `existing directory` | `--force` | `mixed-language concepts` | `absent` | `up to date` | `0` | `index built summary` | `empty` |
-| `existing directory` | `--force` | `mixed-language concepts` | `up to date` | `up to date` | `0` | `index built summary` | `empty` |
-| `existing directory` | `--force` | `mixed-language concepts` | `stale` | `up to date` | `0` | `index built summary` | `empty` |
-| `existing directory` | `--force` | `mixed-language concepts` | `inaccessible` | `inaccessible` | `2` | `empty` | `operational error diagnostic` |
-| `existing directory` | `--force` | `unreadable bundle or file` | `up to date` | `up to date` | `2` | `empty` | `operational error diagnostic` |
-| `omitted` | `default` | `mixed-language concepts` | `absent` | `up to date` | `0` | `index built summary` | `empty` |
-| `omitted` | `default` | `mixed-language concepts` | `up to date` | `up to date` | `0` | `already up to date summary` | `empty` |
-| `omitted` | `default` | `mixed-language concepts` | `stale` | `up to date` | `0` | `index built summary` | `empty` |
-| `omitted` | `--force` | `mixed-language concepts` | `up to date` | `up to date` | `0` | `index built summary` | `empty` |
-| `omitted` | `default` | `mixed-language concepts` | `inaccessible` | `inaccessible` | `2` | `empty` | `operational error diagnostic` |
-| `omitted` | `default` | `unreadable bundle or file` | `absent` | `absent` | `2` | `empty` | `operational error diagnostic` |
+| Input: `--bundle path`                             | Input: `Index options` | Input: `Bundle content`                       | Input: `Index state` | Expected: `Index state` | Expected: `Exit status` | Expected: `Standard output`  | Expected: `Standard error`     |
+| -------------------------------------------------- | ---------------------- | --------------------------------------------- | -------------------- | ----------------------- | ----------------------- | ---------------------------- | ------------------------------ |
+| `missing path`                                     | `not applicable`       | `not applicable`                              | `not applicable`     | `not applicable`        | `2`                     | `empty`                      | `operational error diagnostic` |
+| `non-directory path`                               | `not applicable`       | `not applicable`                              | `not applicable`     | `not applicable`        | `2`                     | `empty`                      | `operational error diagnostic` |
+| `omitted (unresolvable current working directory)` | `not applicable`       | `not applicable`                              | `not applicable`     | `not applicable`        | `2`                     | `empty`                      | `operational error diagnostic` |
+| `existing directory`                               | `invalid usage`        | `not applicable`                              | `not applicable`     | `not applicable`        | `2`                     | `empty`                      | `operational error diagnostic` |
+| `omitted`                                          | `invalid usage`        | `not applicable`                              | `not applicable`     | `not applicable`        | `2`                     | `empty`                      | `operational error diagnostic` |
+| `existing directory`                               | `default`              | `empty bundle`                                | `absent`             | `up to date`            | `0`                     | `index built summary`        | `empty`                        |
+| `existing directory`                               | `default`              | `empty bundle`                                | `up to date`         | `up to date`            | `0`                     | `already up to date summary` | `empty`                        |
+| `existing directory`                               | `default`              | `Japanese concepts`                           | `absent`             | `up to date`            | `0`                     | `index built summary`        | `empty`                        |
+| `existing directory`                               | `default`              | `Japanese concepts`                           | `up to date`         | `up to date`            | `0`                     | `already up to date summary` | `empty`                        |
+| `existing directory`                               | `default`              | `English concepts`                            | `absent`             | `up to date`            | `0`                     | `index built summary`        | `empty`                        |
+| `existing directory`                               | `default`              | `English concepts`                            | `up to date`         | `up to date`            | `0`                     | `already up to date summary` | `empty`                        |
+| `existing directory`                               | `default`              | `mixed-language concepts`                     | `absent`             | `up to date`            | `0`                     | `index built summary`        | `empty`                        |
+| `existing directory`                               | `default`              | `mixed-language concepts`                     | `up to date`         | `up to date`            | `0`                     | `already up to date summary` | `empty`                        |
+| `existing directory`                               | `default`              | `mixed-language concepts`                     | `stale`              | `up to date`            | `0`                     | `index built summary`        | `empty`                        |
+| `existing directory`                               | `default`              | `mixed-language concepts`                     | `inaccessible`       | `inaccessible`          | `2`                     | `empty`                      | `operational error diagnostic` |
+| `existing directory`                               | `default`              | `concepts with excluded files`                | `absent`             | `up to date`            | `0`                     | `index built summary`        | `empty`                        |
+| `existing directory`                               | `default`              | `concepts with dot-path and .schema/`         | `absent`             | `up to date`            | `0`                     | `index built summary`        | `empty`                        |
+| `existing directory`                               | `default`              | `concepts with external-target symbolic link` | `absent`             | `up to date`            | `0`                     | `index built summary`        | `empty`                        |
+| `existing directory`                               | `default`              | `concepts with malformed YAML frontmatter`    | `absent`             | `up to date`            | `0`                     | `index built summary`        | `empty`                        |
+| `existing directory`                               | `default`              | `unreadable bundle or file`                   | `absent`             | `absent`                | `2`                     | `empty`                      | `operational error diagnostic` |
+| `existing directory`                               | `default`              | `unreadable bundle or file`                   | `up to date`         | `up to date`            | `2`                     | `empty`                      | `operational error diagnostic` |
+| `existing directory`                               | `--force`              | `empty bundle`                                | `up to date`         | `up to date`            | `0`                     | `index built summary`        | `empty`                        |
+| `existing directory`                               | `--force`              | `mixed-language concepts`                     | `absent`             | `up to date`            | `0`                     | `index built summary`        | `empty`                        |
+| `existing directory`                               | `--force`              | `mixed-language concepts`                     | `up to date`         | `up to date`            | `0`                     | `index built summary`        | `empty`                        |
+| `existing directory`                               | `--force`              | `mixed-language concepts`                     | `stale`              | `up to date`            | `0`                     | `index built summary`        | `empty`                        |
+| `existing directory`                               | `--force`              | `mixed-language concepts`                     | `inaccessible`       | `inaccessible`          | `2`                     | `empty`                      | `operational error diagnostic` |
+| `existing directory`                               | `--force`              | `unreadable bundle or file`                   | `up to date`         | `up to date`            | `2`                     | `empty`                      | `operational error diagnostic` |
+| `omitted`                                          | `default`              | `mixed-language concepts`                     | `absent`             | `up to date`            | `0`                     | `index built summary`        | `empty`                        |
+| `omitted`                                          | `default`              | `mixed-language concepts`                     | `up to date`         | `up to date`            | `0`                     | `already up to date summary` | `empty`                        |
+| `omitted`                                          | `default`              | `mixed-language concepts`                     | `stale`              | `up to date`            | `0`                     | `index built summary`        | `empty`                        |
+| `omitted`                                          | `--force`              | `mixed-language concepts`                     | `up to date`         | `up to date`            | `0`                     | `index built summary`        | `empty`                        |
+| `omitted`                                          | `default`              | `mixed-language concepts`                     | `inaccessible`       | `inaccessible`          | `2`                     | `empty`                      | `operational error diagnostic` |
+| `omitted`                                          | `default`              | `unreadable bundle or file`                   | `absent`             | `absent`                | `2`                     | `empty`                      | `operational error diagnostic` |
 
 - Every row starts from `Exit status` = `not run`, `Standard output` = `not run`, and `Standard error` = `not run`; in the expected state, `--bundle path`, `Index options`, and `Bundle content` remain unchanged.
 - For every valid indexable level of `Bundle content` (`empty bundle`, `Japanese concepts`, `English concepts`, `mixed-language concepts`, `concepts with excluded files`, `concepts with dot-path and .schema/`, `concepts with external-target symbolic link`, and `concepts with malformed YAML frontmatter`) and every `Index state` level (not only the representative rows shown above), `default` transitions `absent` and `stale` to `up to date` with `0`, `index built summary`, and `empty` standard error (building or rebuilding from scratch and replacing any existing index), keeps `up to date` unchanged with `0`, `already up to date summary`, and `empty` standard error (performing no rewrite), and keeps `inaccessible` unchanged with `2`, `empty` standard output, and `operational error diagnostic`; `--force` transitions `absent`, `up to date`, and `stale` to `up to date` with `0`, `index built summary`, and `empty` standard error (always rebuilding and rewriting from scratch), and keeps `inaccessible` unchanged with `2`, `empty` standard output, and `operational error diagnostic`. For `unreadable bundle or file` with any `Index state` and either `default` or `--force`, `Index state` remains unchanged (no partial index is written and any existing index is preserved) with `2`, `empty` standard output, and `operational error diagnostic`.

@@ -2,7 +2,12 @@
 type: Constraint
 title: Repository Governance
 description: Fixed repository-local governance and single-repository OpenTofu self-management constraints for sonesuke/okfq.
-tags: [constraint, local, governance, github, opentofu]
+tags:
+  - constraint
+  - local
+  - governance
+  - github
+  - opentofu
 ---
 
 # Repository Governance

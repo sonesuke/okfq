@@ -2,7 +2,12 @@
 type: Design Rule
 title: Explicit Error Handling
 description: Source-level rule requiring okfq Rust code to propagate typed errors and findings explicitly without panicking on untrusted bundle inputs or CLI arguments.
-tags: [okfq, design-rule, rust, error-handling, safety]
+tags:
+  - okfq
+  - design-rule
+  - rust
+  - error-handling
+  - safety
 ---
 
 # Explicit Error Handling

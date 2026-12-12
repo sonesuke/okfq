@@ -2,7 +2,11 @@
 type: Behavior
 title: links
 description: Expected behavior of okfq links for traversing concept-to-concept Markdown link and OKF path-field edges of an OKF v0.3 bundle graph from a starting concept and listing reached concepts as sorted bundle-relative file paths, under the bundle root specified with --bundle or the current working directory when --bundle is omitted, strictly read-only.
-tags: [okfq, behavior, links, graph]
+tags:
+  - okfq
+  - behavior
+  - links
+  - graph
 ---
 
 # links
@@ -11,57 +15,57 @@ tags: [okfq, behavior, links, graph]
 
 ## Factors and Levels
 
-| Factor | Level | Guard |
-| --- | --- | --- |
-| `--bundle path` | `existing directory` | Always valid |
-| `--bundle path` | `omitted` | Always valid |
-| `--bundle path` | `omitted (unresolvable current working directory)` | Always valid |
-| `--bundle path` | `missing path` | Always valid |
-| `--bundle path` | `non-directory path` | Always valid |
-| `Traversal options` | `not applicable` | `--bundle path` is neither `existing directory` nor `omitted` |
-| `Traversal options` | `default` | `--bundle path` is `existing directory` or `omitted` |
-| `Traversal options` | `--direction out` | `--bundle path` is `existing directory` or `omitted` |
-| `Traversal options` | `--direction in` | `--bundle path` is `existing directory` or `omitted` |
-| `Traversal options` | `--depth 2` | `--bundle path` is `existing directory` or `omitted` |
-| `Traversal options` | `--edge link` | `--bundle path` is `existing directory` or `omitted` |
-| `Traversal options` | `--edge path-field` | `--bundle path` is `existing directory` or `omitted` |
-| `Traversal options` | `--depth 2 --direction out --edge link` | `--bundle path` is `existing directory` or `omitted` |
-| `Traversal options` | `--depth 2 --direction in --edge path-field` | `--bundle path` is `existing directory` or `omitted` |
-| `Traversal options` | `invalid --depth` | `--bundle path` is `existing directory` or `omitted` |
-| `Traversal options` | `invalid --direction` | `--bundle path` is `existing directory` or `omitted` |
-| `Traversal options` | `invalid --edge` | `--bundle path` is `existing directory` or `omitted` |
-| `Traversal options` | `invalid usage` | `--bundle path` is `existing directory` or `omitted` |
-| `Starting concept` | `not applicable` | `--bundle path` is neither `existing directory` nor `omitted`, or `Traversal options` is an invalid level |
-| `Starting concept` | `concept file path` | `--bundle path` is `existing directory` or `omitted`, and `Traversal options` is a valid level |
-| `Starting concept` | `concept ID` | `--bundle path` is `existing directory` or `omitted`, and `Traversal options` is a valid level |
-| `Starting concept` | `missing concept` | `--bundle path` is `existing directory` or `omitted`, and `Traversal options` is a valid level |
-| `Starting concept` | `reserved file` | `--bundle path` is `existing directory` or `omitted`, and `Traversal options` is a valid level |
-| `Starting concept` | `non-concept .md file` | `--bundle path` is `existing directory` or `omitted`, and `Traversal options` is a valid level |
-| `Starting concept` | `non-Markdown asset` | `--bundle path` is `existing directory` or `omitted`, and `Traversal options` is a valid level |
-| `Starting concept` | `directory` | `--bundle path` is `existing directory` or `omitted`, and `Traversal options` is a valid level |
-| `Starting concept` | `dot-path` | `--bundle path` is `existing directory` or `omitted`, and `Traversal options` is a valid level |
-| `Starting concept` | `malformed frontmatter .md file` | `--bundle path` is `existing directory` or `omitted`, and `Traversal options` is a valid level |
-| `Starting concept` | `path outside bundle root` | `--bundle path` is `existing directory` or `omitted`, and `Traversal options` is a valid level |
-| `Bundle graph` | `not applicable` | `--bundle path` is neither `existing directory` nor `omitted`, or `Traversal options` is an invalid level, or `Starting concept` is neither `concept file path` nor `concept ID` |
-| `Bundle graph` | `isolated concept` | `--bundle path` is `existing directory` or `omitted`, `Traversal options` is a valid level, and `Starting concept` is `concept file path` or `concept ID` |
-| `Bundle graph` | `adjacent concepts` | `--bundle path` is `existing directory` or `omitted`, `Traversal options` is a valid level, and `Starting concept` is `concept file path` or `concept ID` |
-| `Bundle graph` | `outgoing edges only` | `--bundle path` is `existing directory` or `omitted`, `Traversal options` is a valid level, and `Starting concept` is `concept file path` or `concept ID` |
-| `Bundle graph` | `incoming edges only` | `--bundle path` is `existing directory` or `omitted`, `Traversal options` is a valid level, and `Starting concept` is `concept file path` or `concept ID` |
-| `Bundle graph` | `link edges only` | `--bundle path` is `existing directory` or `omitted`, `Traversal options` is a valid level, and `Starting concept` is `concept file path` or `concept ID` |
-| `Bundle graph` | `path-field edges only` | `--bundle path` is `existing directory` or `omitted`, `Traversal options` is a valid level, and `Starting concept` is `concept file path` or `concept ID` |
-| `Bundle graph` | `multi-hop chain` | `--bundle path` is `existing directory` or `omitted`, `Traversal options` is a valid level, and `Starting concept` is `concept file path` or `concept ID` |
-| `Bundle graph` | `cyclic graph` | `--bundle path` is `existing directory` or `omitted`, `Traversal options` is a valid level, and `Starting concept` is `concept file path` or `concept ID` |
-| `Bundle graph` | `self-link only` | `--bundle path` is `existing directory` or `omitted`, `Traversal options` is a valid level, and `Starting concept` is `concept file path` or `concept ID` |
-| `Bundle graph` | `ignored non-concept and broken references only` | `--bundle path` is `existing directory` or `omitted`, `Traversal options` is a valid level, and `Starting concept` is `concept file path` or `concept ID` |
-| `Bundle graph` | `adjacent concepts with ignored references and excluded files` | `--bundle path` is `existing directory` or `omitted`, `Traversal options` is a valid level, and `Starting concept` is `concept file path` or `concept ID` |
-| `Bundle graph` | `unreadable file` | `--bundle path` is `existing directory` or `omitted`, `Traversal options` is a valid level, and `Starting concept` is `concept file path` or `concept ID` |
-| `Exit status` | `not run` | Initial state before invocation |
-| `Exit status` | `0` | Output state after invocation |
-| `Exit status` | `2` | Output state after invocation |
-| `Output` | `not run` | Initial state before invocation |
-| `Output` | `sorted concept paths` | Output state after invocation |
-| `Output` | `no concept paths` | Output state after invocation |
-| `Output` | `operational error` | Output state after invocation |
+| Factor              | Level                                                          | Guard                                                                                                                                                                            |
+| ------------------- | -------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--bundle path`     | `existing directory`                                           | Always valid                                                                                                                                                                     |
+| `--bundle path`     | `omitted`                                                      | Always valid                                                                                                                                                                     |
+| `--bundle path`     | `omitted (unresolvable current working directory)`             | Always valid                                                                                                                                                                     |
+| `--bundle path`     | `missing path`                                                 | Always valid                                                                                                                                                                     |
+| `--bundle path`     | `non-directory path`                                           | Always valid                                                                                                                                                                     |
+| `Traversal options` | `not applicable`                                               | `--bundle path` is neither `existing directory` nor `omitted`                                                                                                                    |
+| `Traversal options` | `default`                                                      | `--bundle path` is `existing directory` or `omitted`                                                                                                                             |
+| `Traversal options` | `--direction out`                                              | `--bundle path` is `existing directory` or `omitted`                                                                                                                             |
+| `Traversal options` | `--direction in`                                               | `--bundle path` is `existing directory` or `omitted`                                                                                                                             |
+| `Traversal options` | `--depth 2`                                                    | `--bundle path` is `existing directory` or `omitted`                                                                                                                             |
+| `Traversal options` | `--edge link`                                                  | `--bundle path` is `existing directory` or `omitted`                                                                                                                             |
+| `Traversal options` | `--edge path-field`                                            | `--bundle path` is `existing directory` or `omitted`                                                                                                                             |
+| `Traversal options` | `--depth 2 --direction out --edge link`                        | `--bundle path` is `existing directory` or `omitted`                                                                                                                             |
+| `Traversal options` | `--depth 2 --direction in --edge path-field`                   | `--bundle path` is `existing directory` or `omitted`                                                                                                                             |
+| `Traversal options` | `invalid --depth`                                              | `--bundle path` is `existing directory` or `omitted`                                                                                                                             |
+| `Traversal options` | `invalid --direction`                                          | `--bundle path` is `existing directory` or `omitted`                                                                                                                             |
+| `Traversal options` | `invalid --edge`                                               | `--bundle path` is `existing directory` or `omitted`                                                                                                                             |
+| `Traversal options` | `invalid usage`                                                | `--bundle path` is `existing directory` or `omitted`                                                                                                                             |
+| `Starting concept`  | `not applicable`                                               | `--bundle path` is neither `existing directory` nor `omitted`, or `Traversal options` is an invalid level                                                                        |
+| `Starting concept`  | `concept file path`                                            | `--bundle path` is `existing directory` or `omitted`, and `Traversal options` is a valid level                                                                                   |
+| `Starting concept`  | `concept ID`                                                   | `--bundle path` is `existing directory` or `omitted`, and `Traversal options` is a valid level                                                                                   |
+| `Starting concept`  | `missing concept`                                              | `--bundle path` is `existing directory` or `omitted`, and `Traversal options` is a valid level                                                                                   |
+| `Starting concept`  | `reserved file`                                                | `--bundle path` is `existing directory` or `omitted`, and `Traversal options` is a valid level                                                                                   |
+| `Starting concept`  | `non-concept .md file`                                         | `--bundle path` is `existing directory` or `omitted`, and `Traversal options` is a valid level                                                                                   |
+| `Starting concept`  | `non-Markdown asset`                                           | `--bundle path` is `existing directory` or `omitted`, and `Traversal options` is a valid level                                                                                   |
+| `Starting concept`  | `directory`                                                    | `--bundle path` is `existing directory` or `omitted`, and `Traversal options` is a valid level                                                                                   |
+| `Starting concept`  | `dot-path`                                                     | `--bundle path` is `existing directory` or `omitted`, and `Traversal options` is a valid level                                                                                   |
+| `Starting concept`  | `malformed frontmatter .md file`                               | `--bundle path` is `existing directory` or `omitted`, and `Traversal options` is a valid level                                                                                   |
+| `Starting concept`  | `path outside bundle root`                                     | `--bundle path` is `existing directory` or `omitted`, and `Traversal options` is a valid level                                                                                   |
+| `Bundle graph`      | `not applicable`                                               | `--bundle path` is neither `existing directory` nor `omitted`, or `Traversal options` is an invalid level, or `Starting concept` is neither `concept file path` nor `concept ID` |
+| `Bundle graph`      | `isolated concept`                                             | `--bundle path` is `existing directory` or `omitted`, `Traversal options` is a valid level, and `Starting concept` is `concept file path` or `concept ID`                        |
+| `Bundle graph`      | `adjacent concepts`                                            | `--bundle path` is `existing directory` or `omitted`, `Traversal options` is a valid level, and `Starting concept` is `concept file path` or `concept ID`                        |
+| `Bundle graph`      | `outgoing edges only`                                          | `--bundle path` is `existing directory` or `omitted`, `Traversal options` is a valid level, and `Starting concept` is `concept file path` or `concept ID`                        |
+| `Bundle graph`      | `incoming edges only`                                          | `--bundle path` is `existing directory` or `omitted`, `Traversal options` is a valid level, and `Starting concept` is `concept file path` or `concept ID`                        |
+| `Bundle graph`      | `link edges only`                                              | `--bundle path` is `existing directory` or `omitted`, `Traversal options` is a valid level, and `Starting concept` is `concept file path` or `concept ID`                        |
+| `Bundle graph`      | `path-field edges only`                                        | `--bundle path` is `existing directory` or `omitted`, `Traversal options` is a valid level, and `Starting concept` is `concept file path` or `concept ID`                        |
+| `Bundle graph`      | `multi-hop chain`                                              | `--bundle path` is `existing directory` or `omitted`, `Traversal options` is a valid level, and `Starting concept` is `concept file path` or `concept ID`                        |
+| `Bundle graph`      | `cyclic graph`                                                 | `--bundle path` is `existing directory` or `omitted`, `Traversal options` is a valid level, and `Starting concept` is `concept file path` or `concept ID`                        |
+| `Bundle graph`      | `self-link only`                                               | `--bundle path` is `existing directory` or `omitted`, `Traversal options` is a valid level, and `Starting concept` is `concept file path` or `concept ID`                        |
+| `Bundle graph`      | `ignored non-concept and broken references only`               | `--bundle path` is `existing directory` or `omitted`, `Traversal options` is a valid level, and `Starting concept` is `concept file path` or `concept ID`                        |
+| `Bundle graph`      | `adjacent concepts with ignored references and excluded files` | `--bundle path` is `existing directory` or `omitted`, `Traversal options` is a valid level, and `Starting concept` is `concept file path` or `concept ID`                        |
+| `Bundle graph`      | `unreadable file`                                              | `--bundle path` is `existing directory` or `omitted`, `Traversal options` is a valid level, and `Starting concept` is `concept file path` or `concept ID`                        |
+| `Exit status`       | `not run`                                                      | Initial state before invocation                                                                                                                                                  |
+| `Exit status`       | `0`                                                            | Output state after invocation                                                                                                                                                    |
+| `Exit status`       | `2`                                                            | Output state after invocation                                                                                                                                                    |
+| `Output`            | `not run`                                                      | Initial state before invocation                                                                                                                                                  |
+| `Output`            | `sorted concept paths`                                         | Output state after invocation                                                                                                                                                    |
+| `Output`            | `no concept paths`                                             | Output state after invocation                                                                                                                                                    |
+| `Output`            | `operational error`                                            | Output state after invocation                                                                                                                                                    |
 
 - `--bundle path`: `existing directory` specifies `--bundle <path>` where `<path>` resolves to a directory used as the bundle root; `omitted` omits `--bundle` and resolves the current working directory (`.`) to an existing directory used as the bundle root (equivalent to `--bundle .`); `omitted (unresolvable current working directory)` omits `--bundle` when the current working directory cannot be resolved (for example, a removed or inaccessible current working directory); `missing path` specifies `--bundle <path>` where `<path>` does not exist; `non-directory path` specifies `--bundle <path>` where `<path>` exists and is not a directory (such as a regular file).
 - Bundle graph definition and traversal boundary (OKF v0.3 §3.1, §3.2, §4, §4.1, §5.1, §6, §6.1, §6.2, §6.4, §11.1, §11.2):
@@ -102,60 +106,60 @@ tags: [okfq, behavior, links, graph]
 
 ## Expected Values
 
-| Input: `--bundle path` | Input: `Traversal options` | Input: `Starting concept` | Input: `Bundle graph` | Expected: `Exit status` | Expected: `Output` |
-| --- | --- | --- | --- | --- | --- |
-| `missing path` | `not applicable` | `not applicable` | `not applicable` | `2` | `operational error` |
-| `non-directory path` | `not applicable` | `not applicable` | `not applicable` | `2` | `operational error` |
-| `omitted (unresolvable current working directory)` | `not applicable` | `not applicable` | `not applicable` | `2` | `operational error` |
-| `existing directory` | `invalid --depth` | `not applicable` | `not applicable` | `2` | `operational error` |
-| `existing directory` | `invalid --direction` | `not applicable` | `not applicable` | `2` | `operational error` |
-| `existing directory` | `invalid --edge` | `not applicable` | `not applicable` | `2` | `operational error` |
-| `existing directory` | `invalid usage` | `not applicable` | `not applicable` | `2` | `operational error` |
-| `omitted` | `invalid --depth` | `not applicable` | `not applicable` | `2` | `operational error` |
-| `existing directory` | `default` | `missing concept` | `not applicable` | `2` | `operational error` |
-| `existing directory` | `default` | `reserved file` | `not applicable` | `2` | `operational error` |
-| `existing directory` | `default` | `non-concept .md file` | `not applicable` | `2` | `operational error` |
-| `existing directory` | `default` | `non-Markdown asset` | `not applicable` | `2` | `operational error` |
-| `existing directory` | `default` | `directory` | `not applicable` | `2` | `operational error` |
-| `existing directory` | `default` | `dot-path` | `not applicable` | `2` | `operational error` |
-| `existing directory` | `default` | `malformed frontmatter .md file` | `not applicable` | `2` | `operational error` |
-| `existing directory` | `default` | `path outside bundle root` | `not applicable` | `2` | `operational error` |
-| `omitted` | `default` | `missing concept` | `not applicable` | `2` | `operational error` |
-| `existing directory` | `default` | `concept file path` | `isolated concept` | `0` | `no concept paths` |
-| `existing directory` | `default` | `concept file path` | `adjacent concepts` | `0` | `sorted concept paths` |
-| `existing directory` | `default` | `concept ID` | `adjacent concepts` | `0` | `sorted concept paths` |
-| `existing directory` | `default` | `concept ID` | `isolated concept` | `0` | `no concept paths` |
-| `existing directory` | `default` | `concept file path` | `outgoing edges only` | `0` | `sorted concept paths` |
-| `existing directory` | `default` | `concept file path` | `incoming edges only` | `0` | `sorted concept paths` |
-| `existing directory` | `default` | `concept file path` | `link edges only` | `0` | `sorted concept paths` |
-| `existing directory` | `default` | `concept file path` | `path-field edges only` | `0` | `sorted concept paths` |
-| `existing directory` | `default` | `concept file path` | `multi-hop chain` | `0` | `sorted concept paths` |
-| `existing directory` | `default` | `concept file path` | `cyclic graph` | `0` | `sorted concept paths` |
-| `existing directory` | `default` | `concept file path` | `self-link only` | `0` | `no concept paths` |
-| `existing directory` | `default` | `concept file path` | `ignored non-concept and broken references only` | `0` | `no concept paths` |
-| `existing directory` | `default` | `concept file path` | `adjacent concepts with ignored references and excluded files` | `0` | `sorted concept paths` |
-| `existing directory` | `default` | `concept file path` | `unreadable file` | `2` | `operational error` |
-| `existing directory` | `--direction out` | `concept file path` | `adjacent concepts` | `0` | `sorted concept paths` |
-| `existing directory` | `--direction out` | `concept file path` | `incoming edges only` | `0` | `no concept paths` |
-| `existing directory` | `--direction in` | `concept file path` | `adjacent concepts` | `0` | `sorted concept paths` |
-| `existing directory` | `--direction in` | `concept file path` | `outgoing edges only` | `0` | `no concept paths` |
-| `existing directory` | `--depth 2` | `concept file path` | `multi-hop chain` | `0` | `sorted concept paths` |
-| `existing directory` | `--depth 2` | `concept ID` | `multi-hop chain` | `0` | `sorted concept paths` |
-| `existing directory` | `--depth 2` | `concept file path` | `cyclic graph` | `0` | `sorted concept paths` |
-| `existing directory` | `--depth 2` | `concept file path` | `self-link only` | `0` | `no concept paths` |
-| `existing directory` | `--edge link` | `concept file path` | `adjacent concepts` | `0` | `sorted concept paths` |
-| `existing directory` | `--edge link` | `concept file path` | `path-field edges only` | `0` | `no concept paths` |
-| `existing directory` | `--edge path-field` | `concept file path` | `adjacent concepts` | `0` | `sorted concept paths` |
-| `existing directory` | `--edge path-field` | `concept file path` | `link edges only` | `0` | `no concept paths` |
-| `existing directory` | `--depth 2 --direction out --edge link` | `concept file path` | `multi-hop chain` | `0` | `sorted concept paths` |
-| `existing directory` | `--depth 2 --direction out --edge link` | `concept file path` | `path-field edges only` | `0` | `no concept paths` |
-| `existing directory` | `--depth 2 --direction in --edge path-field` | `concept ID` | `multi-hop chain` | `0` | `sorted concept paths` |
-| `existing directory` | `--depth 2 --direction in --edge path-field` | `concept file path` | `outgoing edges only` | `0` | `no concept paths` |
-| `omitted` | `default` | `concept file path` | `adjacent concepts` | `0` | `sorted concept paths` |
-| `omitted` | `default` | `concept ID` | `adjacent concepts` | `0` | `sorted concept paths` |
-| `omitted` | `default` | `concept file path` | `isolated concept` | `0` | `no concept paths` |
-| `omitted` | `--depth 2` | `concept ID` | `cyclic graph` | `0` | `sorted concept paths` |
-| `omitted` | `default` | `concept file path` | `unreadable file` | `2` | `operational error` |
+| Input: `--bundle path`                             | Input: `Traversal options`                   | Input: `Starting concept`        | Input: `Bundle graph`                                          | Expected: `Exit status` | Expected: `Output`     |
+| -------------------------------------------------- | -------------------------------------------- | -------------------------------- | -------------------------------------------------------------- | ----------------------- | ---------------------- |
+| `missing path`                                     | `not applicable`                             | `not applicable`                 | `not applicable`                                               | `2`                     | `operational error`    |
+| `non-directory path`                               | `not applicable`                             | `not applicable`                 | `not applicable`                                               | `2`                     | `operational error`    |
+| `omitted (unresolvable current working directory)` | `not applicable`                             | `not applicable`                 | `not applicable`                                               | `2`                     | `operational error`    |
+| `existing directory`                               | `invalid --depth`                            | `not applicable`                 | `not applicable`                                               | `2`                     | `operational error`    |
+| `existing directory`                               | `invalid --direction`                        | `not applicable`                 | `not applicable`                                               | `2`                     | `operational error`    |
+| `existing directory`                               | `invalid --edge`                             | `not applicable`                 | `not applicable`                                               | `2`                     | `operational error`    |
+| `existing directory`                               | `invalid usage`                              | `not applicable`                 | `not applicable`                                               | `2`                     | `operational error`    |
+| `omitted`                                          | `invalid --depth`                            | `not applicable`                 | `not applicable`                                               | `2`                     | `operational error`    |
+| `existing directory`                               | `default`                                    | `missing concept`                | `not applicable`                                               | `2`                     | `operational error`    |
+| `existing directory`                               | `default`                                    | `reserved file`                  | `not applicable`                                               | `2`                     | `operational error`    |
+| `existing directory`                               | `default`                                    | `non-concept .md file`           | `not applicable`                                               | `2`                     | `operational error`    |
+| `existing directory`                               | `default`                                    | `non-Markdown asset`             | `not applicable`                                               | `2`                     | `operational error`    |
+| `existing directory`                               | `default`                                    | `directory`                      | `not applicable`                                               | `2`                     | `operational error`    |
+| `existing directory`                               | `default`                                    | `dot-path`                       | `not applicable`                                               | `2`                     | `operational error`    |
+| `existing directory`                               | `default`                                    | `malformed frontmatter .md file` | `not applicable`                                               | `2`                     | `operational error`    |
+| `existing directory`                               | `default`                                    | `path outside bundle root`       | `not applicable`                                               | `2`                     | `operational error`    |
+| `omitted`                                          | `default`                                    | `missing concept`                | `not applicable`                                               | `2`                     | `operational error`    |
+| `existing directory`                               | `default`                                    | `concept file path`              | `isolated concept`                                             | `0`                     | `no concept paths`     |
+| `existing directory`                               | `default`                                    | `concept file path`              | `adjacent concepts`                                            | `0`                     | `sorted concept paths` |
+| `existing directory`                               | `default`                                    | `concept ID`                     | `adjacent concepts`                                            | `0`                     | `sorted concept paths` |
+| `existing directory`                               | `default`                                    | `concept ID`                     | `isolated concept`                                             | `0`                     | `no concept paths`     |
+| `existing directory`                               | `default`                                    | `concept file path`              | `outgoing edges only`                                          | `0`                     | `sorted concept paths` |
+| `existing directory`                               | `default`                                    | `concept file path`              | `incoming edges only`                                          | `0`                     | `sorted concept paths` |
+| `existing directory`                               | `default`                                    | `concept file path`              | `link edges only`                                              | `0`                     | `sorted concept paths` |
+| `existing directory`                               | `default`                                    | `concept file path`              | `path-field edges only`                                        | `0`                     | `sorted concept paths` |
+| `existing directory`                               | `default`                                    | `concept file path`              | `multi-hop chain`                                              | `0`                     | `sorted concept paths` |
+| `existing directory`                               | `default`                                    | `concept file path`              | `cyclic graph`                                                 | `0`                     | `sorted concept paths` |
+| `existing directory`                               | `default`                                    | `concept file path`              | `self-link only`                                               | `0`                     | `no concept paths`     |
+| `existing directory`                               | `default`                                    | `concept file path`              | `ignored non-concept and broken references only`               | `0`                     | `no concept paths`     |
+| `existing directory`                               | `default`                                    | `concept file path`              | `adjacent concepts with ignored references and excluded files` | `0`                     | `sorted concept paths` |
+| `existing directory`                               | `default`                                    | `concept file path`              | `unreadable file`                                              | `2`                     | `operational error`    |
+| `existing directory`                               | `--direction out`                            | `concept file path`              | `adjacent concepts`                                            | `0`                     | `sorted concept paths` |
+| `existing directory`                               | `--direction out`                            | `concept file path`              | `incoming edges only`                                          | `0`                     | `no concept paths`     |
+| `existing directory`                               | `--direction in`                             | `concept file path`              | `adjacent concepts`                                            | `0`                     | `sorted concept paths` |
+| `existing directory`                               | `--direction in`                             | `concept file path`              | `outgoing edges only`                                          | `0`                     | `no concept paths`     |
+| `existing directory`                               | `--depth 2`                                  | `concept file path`              | `multi-hop chain`                                              | `0`                     | `sorted concept paths` |
+| `existing directory`                               | `--depth 2`                                  | `concept ID`                     | `multi-hop chain`                                              | `0`                     | `sorted concept paths` |
+| `existing directory`                               | `--depth 2`                                  | `concept file path`              | `cyclic graph`                                                 | `0`                     | `sorted concept paths` |
+| `existing directory`                               | `--depth 2`                                  | `concept file path`              | `self-link only`                                               | `0`                     | `no concept paths`     |
+| `existing directory`                               | `--edge link`                                | `concept file path`              | `adjacent concepts`                                            | `0`                     | `sorted concept paths` |
+| `existing directory`                               | `--edge link`                                | `concept file path`              | `path-field edges only`                                        | `0`                     | `no concept paths`     |
+| `existing directory`                               | `--edge path-field`                          | `concept file path`              | `adjacent concepts`                                            | `0`                     | `sorted concept paths` |
+| `existing directory`                               | `--edge path-field`                          | `concept file path`              | `link edges only`                                              | `0`                     | `no concept paths`     |
+| `existing directory`                               | `--depth 2 --direction out --edge link`      | `concept file path`              | `multi-hop chain`                                              | `0`                     | `sorted concept paths` |
+| `existing directory`                               | `--depth 2 --direction out --edge link`      | `concept file path`              | `path-field edges only`                                        | `0`                     | `no concept paths`     |
+| `existing directory`                               | `--depth 2 --direction in --edge path-field` | `concept ID`                     | `multi-hop chain`                                              | `0`                     | `sorted concept paths` |
+| `existing directory`                               | `--depth 2 --direction in --edge path-field` | `concept file path`              | `outgoing edges only`                                          | `0`                     | `no concept paths`     |
+| `omitted`                                          | `default`                                    | `concept file path`              | `adjacent concepts`                                            | `0`                     | `sorted concept paths` |
+| `omitted`                                          | `default`                                    | `concept ID`                     | `adjacent concepts`                                            | `0`                     | `sorted concept paths` |
+| `omitted`                                          | `default`                                    | `concept file path`              | `isolated concept`                                             | `0`                     | `no concept paths`     |
+| `omitted`                                          | `--depth 2`                                  | `concept ID`                     | `cyclic graph`                                                 | `0`                     | `sorted concept paths` |
+| `omitted`                                          | `default`                                    | `concept file path`              | `unreadable file`                                              | `2`                     | `operational error`    |
 
 - Every row starts from `Exit status` = `not run` and `Output` = `not run`; in the expected state, `--bundle path`, `Traversal options`, `Starting concept`, and `Bundle graph` remain unchanged.
 - For every valid `Traversal options` level, valid `Starting concept` (`concept file path` or `concept ID`), and valid `Bundle graph` level (not only the representative rows shown above), the expected `Exit status` and `Output` follow the single rule: `unreadable file` yields `2` with `operational error`; `isolated concept`, `self-link only`, and `ignored non-concept and broken references only` yield `0` with `no concept paths`; `outgoing edges only` yields `0` with `no concept paths` when direction is `in` (`--direction in` or `--depth 2 --direction in --edge path-field`) and `0` with `sorted concept paths` otherwise; `incoming edges only` yields `0` with `no concept paths` when direction is `out` (`--direction out` or `--depth 2 --direction out --edge link`) and `0` with `sorted concept paths` otherwise; `link edges only` yields `0` with `no concept paths` when edge kind is `path-field` (`--edge path-field` or `--depth 2 --direction in --edge path-field`) and `0` with `sorted concept paths` otherwise; `path-field edges only` yields `0` with `no concept paths` when edge kind is `link` (`--edge link` or `--depth 2 --direction out --edge link`) and `0` with `sorted concept paths` otherwise; `adjacent concepts`, `multi-hop chain`, `cyclic graph`, and `adjacent concepts with ignored references and excluded files` yield `0` with `sorted concept paths`.

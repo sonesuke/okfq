@@ -2,7 +2,11 @@
 type: Constraint
 title: Rust Toolset
 description: Fixed repository-local technology constraint requiring okfq to be implemented using the Rust toolset.
-tags: [constraint, local, rust, toolset]
+tags:
+  - constraint
+  - local
+  - rust
+  - toolset
 ---
 
 # Rust Toolset
