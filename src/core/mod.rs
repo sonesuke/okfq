@@ -1,4 +1,5 @@
-//! Pure OKF v0.3 parsing, reference extraction, URI resolution, and dead-link checking core.
+//! Pure OKF v0.3 parsing, validation, reference extraction, URI resolution, and dead-link
+//! checking core.
 //!
 //! All modules under `core` operate exclusively on explicit in-memory inputs and return
 //! deterministic typed outputs without performing filesystem, environment, process, stdio, or
@@ -8,7 +9,9 @@ pub mod bundle;
 pub mod deadlinks;
 pub mod frontmatter;
 pub mod reference;
+pub mod timestamp;
 pub mod uri;
+pub mod validate;
 
 pub use crate::core::bundle::{
     BundleSnapshot, has_dot_path_segment, is_dot_path_segment, is_markdown_path,
@@ -23,6 +26,10 @@ pub use crate::core::reference::{
     ExtractedReference, ReferenceKind, extract_document_references, extract_markdown_links,
     extract_okf_path_fields,
 };
+pub use crate::core::timestamp::{is_iso_full_date, is_okf_timestamp, is_rfc3339_date_time};
 pub use crate::core::uri::{
     ResolvedReference, has_uri_scheme, is_rfc3986_relative_ref, resolve_uri_reference,
+};
+pub use crate::core::validate::{
+    ValidationFinding, ValidationRule, ValidationSeverity, validate_bundle,
 };
