@@ -723,6 +723,15 @@ fn empty_and_concept_free_target_directories_exit_0_with_empty_stdout() {
             &bundle_dir,
             &["empty-dir"],
         ));
+        // `existing subdirectory` + `no concepts` (truly empty, zero-entry leaf directory).
+        assert_empty_toc(&assert_explicit_matches_omitted(
+            &bundle_dir,
+            &["empty-dir/nested-empty"],
+        ));
+        assert_empty_toc(&assert_explicit_matches_omitted(
+            &bundle_dir,
+            &["empty-dir/nested-empty", "--depth", "0"],
+        ));
         assert_empty_toc(&assert_explicit_matches_omitted(
             &bundle_dir,
             &["assets-only"],
@@ -1015,7 +1024,14 @@ fn nested_hierarchy_covers_unlimited_depth_0_1_2_and_subdir_scoping_and_arg_orde
         "- [Special Dir Note](dir with spaces/sub%20#1/note.md)\n",
     );
 
-    // 7. Combined `<subdir>` + `--depth 0` / `--depth 1` / `--depth 2`.
+    // 7. Combined `<subdir>` + omitted `--depth` / `--depth 0` / `--depth 1` / `--depth 2` /
+    //    `--depth 3` (adding a third nested directory level `a/b/c/d/delta.md` beneath `a/` so
+    //    `a --depth 2` verifies an unexpanded level-2 directory `d/` while omitted `--depth` and
+    //    `--depth 3` expand all three levels).
+    write_file(
+        &bundle_dir.join("a/b/c/d/delta.md"),
+        concept_doc(Some("\"Delta\""), Some("\"Fourth-level entry.\"")),
+    );
     assert_nested_toc(
         &assert_explicit_matches_omitted(&bundle_dir, &["constraints", "--depth", "0"]),
         "- local/\n- specifications/\n",
@@ -1023,6 +1039,19 @@ fn nested_hierarchy_covers_unlimited_depth_0_1_2_and_subdir_scoping_and_arg_orde
     assert_nested_toc(
         &assert_explicit_matches_omitted(&bundle_dir, &["constraints", "--depth", "1"]),
         expected_constraints,
+    );
+    let expected_a_full = "\
+- [Alpha](a/alpha.md)
+- b/
+  - [Beta](a/b/beta.md) - Second-level entry.
+  - c/
+    - d/
+      - [Delta](a/b/c/d/delta.md) - Fourth-level entry.
+    - [Gamma](a/b/c/gamma.md) - Third-level entry.
+";
+    assert_nested_toc(
+        &assert_explicit_matches_omitted(&bundle_dir, &["a"]),
+        expected_a_full,
     );
     assert_nested_toc(
         &assert_explicit_matches_omitted(&bundle_dir, &["a", "--depth", "0"]),
@@ -1039,8 +1068,13 @@ fn nested_hierarchy_covers_unlimited_depth_0_1_2_and_subdir_scoping_and_arg_orde
 - b/
   - [Beta](a/b/beta.md) - Second-level entry.
   - c/
+    - d/
     - [Gamma](a/b/c/gamma.md) - Third-level entry.
 ",
+    );
+    assert_nested_toc(
+        &assert_explicit_matches_omitted(&bundle_dir, &["a", "--depth", "3"]),
+        expected_a_full,
     );
 
     // 8. Arbitrary CLI option/positional order, `--bundle=<path>`, and `--bundle .`.
