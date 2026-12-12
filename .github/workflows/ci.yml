@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Build & Verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: DeterminateSystems/nix-installer-action@v23
+
+      # terraform is unfree and not in cache.nixos.org, so cache the Nix store between runs.
+      - uses: nix-community/cache-nix-action@v7
+        with:
+          primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.nix', 'flake.lock') }}
+          restore-prefixes-first-match: nix-${{ runner.os }}-
+
+      - name: Check Nix files
+        run: |
+          nix develop --command nixfmt --check flake.nix
+          nix develop --command statix check
+          nix develop --command deadnix --fail
+
+      - name: Check GitHub Actions workflows
+        run: nix develop --command actionlint
+
+      - name: Check Terraform files
+        run: |
+          nix develop --command terraform fmt -check -recursive bootstrap
+          nix develop --command tflint --chdir=bootstrap
