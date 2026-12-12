@@ -19,12 +19,6 @@ jobs:
 
       - uses: DeterminateSystems/nix-installer-action@v23
 
-      # Cache the Nix store between runs to avoid re-fetching the CI devShell closure.
-      - uses: nix-community/cache-nix-action@v7
-        with:
-          primary-key: nix-ci-${{ runner.os }}-${{ hashFiles('flake.nix', 'flake.lock') }}
-          restore-prefixes-first-match: nix-ci-${{ runner.os }}-
-
       # Key Cargo artifacts by the Nix flake and Cargo.lock so compiled dependencies match the devShell toolchain.
       - uses: actions/cache@v6
         with:
