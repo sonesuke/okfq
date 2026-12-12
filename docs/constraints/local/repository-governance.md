@@ -1,15 +1,15 @@
 ---
 type: Constraint
 title: Repository Governance
-description: Fixed repository-local governance and single-repository Terraform self-management constraints for sonesuke/okfq.
-tags: [constraint, local, governance, github, terraform]
+description: Fixed repository-local governance and single-repository OpenTofu self-management constraints for sonesuke/okfq.
+tags: [constraint, local, governance, github, opentofu]
 ---
 
 # Repository Governance
 
 ## Constraint
 
-`sonesuke/okfq` operates under fixed repository-local governance and single-repository Terraform self-management constraints across its solo-maintainer model, `main` branch protection, repository settings and hygiene, security and supply-chain controls, and single-repository Terraform self-management.
+`sonesuke/okfq` operates under fixed repository-local governance and single-repository OpenTofu self-management constraints across its solo-maintainer model, `main` branch protection, repository settings and hygiene, security and supply-chain controls, and single-repository OpenTofu self-management.
 
 ### Solo-maintainer model
 
@@ -41,10 +41,10 @@ The `main` branch is protected by an active GitHub repository ruleset named `mai
 - **GitHub security features:** Vulnerability alerts, Dependabot security updates, secret scanning, and secret scanning push protection are enabled.
 - **Git-maintained security automation:** CodeQL and Dependabot version updates are maintained directly in Git under `.github/`.
 
-### Single-repository Terraform self-management
+### Single-repository OpenTofu self-management
 
-- **Single-repository scope:** `sonesuke/okfq` declaratively manages only its own GitHub repository configuration as ongoing IaC under `bootstrap/` using the `integrations/github` provider; multi-repository Terraform workspaces are forbidden.
-- **Git-tracked local state and lockfile:** Local Terraform state (`bootstrap/terraform.tfstate`) and the provider lockfile (`bootstrap/.terraform.lock.hcl`) are tracked in Git.
-- **Zero secrets in state:** No secrets are stored in `bootstrap/terraform.tfstate` or Terraform configuration files; credentials are supplied via environment variables or `gh` authentication.
-- **Git-maintained workflow files:** `.github/` workflow files are maintained directly in Git rather than via Terraform `github_repository_file`.
-- **CI formatting and linting gates:** Nix (`nixfmt`, `statix`, `deadnix`), GitHub Actions (`actionlint`), and Terraform (`terraform fmt -check`, `tflint`) formatting and linting checks are enforced in CI.
+- **Single-repository scope:** `sonesuke/okfq` declaratively manages only its own GitHub repository configuration as ongoing IaC under `bootstrap/` using OpenTofu (`opentofu` / `tofu`) and the `integrations/github` provider; multi-repository OpenTofu workspaces are forbidden.
+- **Git-tracked local state and lockfile:** OpenTofu local state (`bootstrap/terraform.tfstate`) and the provider lockfile (`bootstrap/.terraform.lock.hcl`) are tracked in Git.
+- **Zero secrets in state:** No secrets are stored in `bootstrap/terraform.tfstate` or OpenTofu configuration files; credentials are supplied via environment variables or `gh` authentication.
+- **Git-maintained workflow files:** `.github/` workflow files are maintained directly in Git rather than via OpenTofu `github_repository_file`.
+- **CI formatting and linting gates:** Nix (`nixfmt`, `statix`, `deadnix`), GitHub Actions (`actionlint`), and OpenTofu (`tofu fmt -check`, `tflint`) formatting and linting checks are enforced in CI.

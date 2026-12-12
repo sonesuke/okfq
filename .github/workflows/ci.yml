@@ -19,7 +19,7 @@ jobs:
 
       - uses: DeterminateSystems/nix-installer-action@v23
 
-      # terraform is unfree and not in cache.nixos.org, so cache the Nix store between runs.
+      # Cache the Nix store between runs to avoid re-fetching the CI devShell closure.
       - uses: nix-community/cache-nix-action@v7
         with:
           primary-key: nix-ci-${{ runner.os }}-${{ hashFiles('flake.nix', 'flake.lock') }}
@@ -46,9 +46,9 @@ jobs:
       - name: Check GitHub Actions workflows
         run: nix develop .#ci --command actionlint
 
-      - name: Check Terraform files
+      - name: Check OpenTofu files
         run: |
-          nix develop .#ci --command terraform fmt -check -recursive bootstrap
+          nix develop .#ci --command tofu fmt -check -recursive bootstrap
           nix develop .#ci --command tflint --chdir=bootstrap
 
       - name: Check Rust files
