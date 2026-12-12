@@ -36,6 +36,7 @@
             nixfmt
             statix
             deadnix
+            actionlint
           ];
         };
       });
