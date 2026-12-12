@@ -1,14 +1,16 @@
 //! Thin CLI adapter wiring `okfq deadlinks [--bundle <path>]`, `okfq validate [--bundle <path>]`,
-//! `okfq format [--bundle <path>] [--check]`, and
-//! `okfq find [--bundle <path>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale]`
+//! `okfq format [--bundle <path>] [--check]`,
+//! `okfq find [--bundle <path>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale]`,
+//! and `okfq links [--bundle <path>] <concept> [--depth <n>] [--direction <dir>] [--edge <kind>]`
 //! to `okfq::bundle` and `okfq::core`.
 //!
 //! This adapter handles command-line argument parsing, resolving omitted `--bundle` to the current
 //! working directory (`.`), reading the current UTC timestamp once per `find` invocation via
 //! `std::time::SystemTime::now()`, delegating read-only bundle loading, pure core checking /
-//! formatting / filtering, and scoped bundle-confined writing (solely in `format` write mode) to
-//! the library, formatting output to standard output and operational errors to standard error, and
-//! mapping outcomes to exit statuses `0`, `1`, and `2` without panicking.
+//! formatting / filtering / graph traversal, and scoped bundle-confined writing (solely in
+//! `format` write mode) to the library, formatting output to standard output and operational
+//! errors to standard error, and mapping outcomes to exit statuses `0`, `1`, and `2` without
+//! panicking.
 
 mod args;
 
@@ -24,8 +26,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use okfq::bundle::write_formatted_bundle;
 use okfq::{
     BundleRoot, BundleSnapshot, DeadLinkFinding, FindQuery, FindQueryError, FormatError,
-    OperationalError, UtcTimestamp, ValidationFinding, check_deadlinks, find_concepts,
-    format_bundle, load_bundle, validate_bundle,
+    LinksQuery, LinksQueryError, OperationalError, UtcTimestamp, ValidationFinding,
+    check_deadlinks, find_concepts, format_bundle, load_bundle, traverse_links, validate_bundle,
 };
 
 use crate::cli::args::{Command, USAGE, UsageError, parse_args};
@@ -77,6 +79,7 @@ enum CommandOutcome {
     Validate(Vec<ValidationFinding>),
     Format(Vec<FormatFinding>),
     Find(Vec<String>),
+    Links(Vec<String>),
 }
 
 /// Validated bundle root and in-memory snapshot loaded for one CLI invocation.
@@ -112,6 +115,9 @@ enum CliError {
     Usage(UsageError),
     /// Invalid `find` filter query arguments (`docs/behaviors/find.md`, `REQ-FIND-06`).
     FindQuery(FindQueryError),
+    /// Invalid `links` traversal options or starting `<concept>` (`docs/behaviors/links.md`,
+    /// `REQ-LNK-02`, `REQ-LNK-05`, `REQ-LNK-07`).
+    LinksQuery(LinksQueryError),
     /// The host system clock could not be converted into a UTC timestamp.
     SystemClock(SystemClockError),
     /// The current working directory could not be resolved or read when `--bundle` was omitted.
@@ -128,6 +134,7 @@ impl fmt::Display for CliError {
         match self {
             Self::Usage(error) => write!(f, "error: {error}\n{USAGE}"),
             Self::FindQuery(error) => write!(f, "error: {error}"),
+            Self::LinksQuery(error) => write!(f, "error: {error}"),
             Self::SystemClock(error) => write!(f, "error: cannot read current UTC time: {error}"),
             Self::CurrentDirUnresolvable { path: None, source } => write!(
                 f,
@@ -151,6 +158,7 @@ impl Error for CliError {
         match self {
             Self::Usage(error) => Some(error),
             Self::FindQuery(error) => Some(error),
+            Self::LinksQuery(error) => Some(error),
             Self::SystemClock(error) => Some(error),
             Self::CurrentDirUnresolvable { source, .. } => Some(source),
             Self::Bundle(error) => Some(error),
@@ -163,11 +171,12 @@ impl Error for CliError {
 ///
 /// Returns `Ok(ExitCode)` with status `0` (no blocking findings, including `validate` warnings
 /// written to `stdout`, `format` write mode when all in-bundle `.md` files format cleanly, and
-/// every valid `find` invocation with zero or more matching concept paths written to `stdout`),
+/// every valid `find` or `links` invocation with zero or more concept paths written to `stdout`),
 /// `1` (blocking findings written to `stdout`: broken links for `deadlinks`, conformance errors
 /// alongside any warnings for `validate`, unformatted files in `format --check`, or formatting
-/// errors for `format`), or `2` (operational, `find` query, or CLI usage diagnostic written to
-/// `stderr`). Returns `Err(io::Error)` only if writing diagnostics to `stderr` itself fails.
+/// errors for `format`), or `2` (operational, `find` / `links` query, or CLI usage diagnostic
+/// written to `stderr`). Returns `Err(io::Error)` only if writing diagnostics to `stderr` itself
+/// fails.
 pub fn run<I, WOut, WErr>(
     args: I,
     stdout: &mut WOut,
@@ -225,7 +234,9 @@ where
         CommandOutcome::Format(findings) => {
             emit_lines(&findings, EXIT_FINDINGS, "findings", stdout, stderr)
         }
-        CommandOutcome::Find(paths) => emit_lines(&paths, EXIT_OK, "concept paths", stdout, stderr),
+        CommandOutcome::Find(paths) | CommandOutcome::Links(paths) => {
+            emit_lines(&paths, EXIT_OK, "concept paths", stdout, stderr)
+        }
     }
 }
 
@@ -283,6 +294,14 @@ where
                 &query,
                 now,
             )))
+        }
+        Command::Links { bundle, query } => {
+            // Validate traversal options from the command line before touching the filesystem
+            // (`docs/behaviors/links.md`).
+            let query = LinksQuery::from_raw(query).map_err(CliError::LinksQuery)?;
+            let loaded = load_command_bundle(bundle, get_cwd)?;
+            let paths = traverse_links(&loaded.snapshot, &query).map_err(CliError::LinksQuery)?;
+            Ok(CommandOutcome::Links(paths))
         }
     }
 }
@@ -405,7 +424,10 @@ mod tests {
     use std::process::ExitCode;
     use std::time::{Duration, UNIX_EPOCH};
 
-    use okfq::{FindQueryError, UtcTimestamp};
+    use okfq::{
+        DepthErrorKind, FindQueryError, FrontmatterError, LinksQueryError, UnknownConceptReason,
+        UtcTimestamp,
+    };
 
     use super::{
         CliError, EXIT_FINDINGS, EXIT_OK, EXIT_OPERATIONAL_ERROR, SystemClockError,
@@ -452,6 +474,8 @@ mod tests {
             vec!["okfq", "format", "--check"],
             vec!["okfq", "find"],
             vec!["okfq", "find", "--tag", "okfq"],
+            vec!["okfq", "links", "use-cases/check-deadlinks"],
+            vec!["okfq", "links", "use-cases/check-deadlinks", "--depth", "2"],
         ] {
             let mut stdout = Vec::new();
             let mut stderr = Vec::new();
@@ -481,7 +505,7 @@ mod tests {
 
     #[test]
     fn invalid_usage_exits_2_with_usage_on_stderr_and_empty_stdout() {
-        for subcommand in ["deadlinks", "validate", "format", "find"] {
+        for subcommand in ["deadlinks", "validate", "format", "find", "links"] {
             let mut stdout = Vec::new();
             let mut stderr = Vec::new();
 
@@ -500,6 +524,7 @@ mod tests {
             assert!(err_text.contains("usage: okfq <deadlinks|validate> [--bundle <path>]"));
             assert!(err_text.contains("okfq format [--bundle <path>] [--check]"));
             assert!(err_text.contains("okfq find [--bundle <path>]"));
+            assert!(err_text.contains("okfq links [--bundle <path>] <concept>"));
         }
     }
 
@@ -519,6 +544,24 @@ mod tests {
         assert!(query_err.source().is_some());
         assert!(query_err.to_string().contains("--regex"));
         assert!(query_err.to_string().contains("--match"));
+
+        let links_depth_err = CliError::LinksQuery(LinksQueryError::InvalidDepth {
+            value: "0".into(),
+            kind: DepthErrorKind::Zero,
+        });
+        assert!(links_depth_err.source().is_some());
+        assert!(links_depth_err.to_string().contains("--depth"));
+        assert!(links_depth_err.to_string().contains("'0'"));
+
+        let links_fm_err = CliError::LinksQuery(LinksQueryError::UnknownConcept {
+            concept: "broken.md".into(),
+            reason: UnknownConceptReason::MalformedFrontmatter {
+                cause: FrontmatterError::UnclosedDelimiter,
+            },
+        });
+        assert!(links_fm_err.source().is_some());
+        assert!(links_fm_err.source().and_then(Error::source).is_some());
+        assert!(links_fm_err.to_string().contains("broken.md"));
 
         let clock_err = CliError::SystemClock(SystemClockError::OutOfRange);
         assert!(clock_err.source().is_some());
@@ -596,7 +639,7 @@ mod tests {
         std::fs::write(unformatted_dir.join("note.md"), "#   Heading\n")
             .expect("unformatted fixture writable");
 
-        let cases: [(&[&str], &PathBuf, u8, &str); 6] = [
+        let cases: [(&[&str], &PathBuf, u8, &str); 7] = [
             (
                 &["deadlinks"],
                 &deadlinks_dir,
@@ -629,6 +672,12 @@ mod tests {
             ),
             (
                 &["find", "--type", "Actor"],
+                &docs_dir,
+                EXIT_OK,
+                "actors/developer.md\n",
+            ),
+            (
+                &["links", "use-cases/check-deadlinks"],
                 &docs_dir,
                 EXIT_OK,
                 "actors/developer.md\n",
@@ -899,5 +948,114 @@ mod tests {
             "boundary.md\n"
         );
         assert!(at_err.is_empty());
+    }
+
+    #[test]
+    fn links_validates_traversal_options_before_touching_filesystem_and_does_not_read_clock() {
+        // Invalid `--depth`, `--direction`, and `--edge` fail from CLI alone without resolving cwd
+        // or touching the filesystem or system clock.
+        for (argv, expected_flag, expected_val) in [
+            (
+                vec!["okfq", "links", "a/b", "--depth", "0"],
+                "--depth",
+                "'0'",
+            ),
+            (
+                vec!["okfq", "links", "a/b", "--direction", "sideways"],
+                "--direction",
+                "'sideways'",
+            ),
+            (
+                vec!["okfq", "links", "a/b", "--edge", "wikilink"],
+                "--edge",
+                "'wikilink'",
+            ),
+        ] {
+            let mut stdout = Vec::new();
+            let mut stderr = Vec::new();
+            let code = run_with_env(
+                os_args(&argv),
+                || Err(io::Error::new(io::ErrorKind::NotFound, "cwd must not run")),
+                || Err(SystemClockError::OutOfRange),
+                &mut stdout,
+                &mut stderr,
+            )
+            .expect("stderr writable");
+            assert_eq!(code, ExitCode::from(EXIT_OPERATIONAL_ERROR));
+            assert!(stdout.is_empty());
+            let err_text = String::from_utf8(stderr).expect("UTF-8 stderr");
+            assert!(err_text.contains(expected_flag));
+            assert!(err_text.contains(expected_val));
+        }
+
+        // Valid `links` never invokes `get_now`, returns empty stdout + exit 0 for isolated
+        // concepts, sorted paths + exit 0 for adjacent concepts, and exit 2 + stderr diagnostic
+        // for unknown starting concepts.
+        let temp = TempTestDir(
+            std::env::temp_dir().join(format!("okfq-cli-links-{}", std::process::id())),
+        );
+        let bundle_dir = temp.0.join("bundle");
+        std::fs::create_dir_all(&bundle_dir).expect("bundle dir creatable");
+        std::fs::write(
+            bundle_dir.join("isolated.md"),
+            "---\ntype: Concept\n---\n\n# Isolated\n",
+        )
+        .expect("isolated fixture writable");
+        std::fs::write(
+            bundle_dir.join("start.md"),
+            "---\ntype: Concept\n---\n\nSee [target](target.md).\n",
+        )
+        .expect("start fixture writable");
+        std::fs::write(
+            bundle_dir.join("target.md"),
+            "---\ntype: Concept\n---\n\n# Target\n",
+        )
+        .expect("target fixture writable");
+
+        let mut iso_out = Vec::new();
+        let mut iso_err = Vec::new();
+        let iso_code = run_with_env(
+            os_args(&["okfq", "links", "isolated"]),
+            || Ok(bundle_dir.clone()),
+            || Err(SystemClockError::OutOfRange),
+            &mut iso_out,
+            &mut iso_err,
+        )
+        .expect("stdout writable");
+        assert_eq!(iso_code, ExitCode::from(EXIT_OK));
+        assert!(iso_out.is_empty());
+        assert!(iso_err.is_empty());
+
+        let mut adj_out = Vec::new();
+        let mut adj_err = Vec::new();
+        let adj_code = run_with_env(
+            os_args(&["okfq", "links", "start"]),
+            || Ok(bundle_dir.clone()),
+            || Err(SystemClockError::OutOfRange),
+            &mut adj_out,
+            &mut adj_err,
+        )
+        .expect("stdout writable");
+        assert_eq!(adj_code, ExitCode::from(EXIT_OK));
+        assert_eq!(
+            String::from_utf8(adj_out).expect("UTF-8 stdout"),
+            "target.md\n"
+        );
+        assert!(adj_err.is_empty());
+
+        let mut miss_out = Vec::new();
+        let mut miss_err = Vec::new();
+        let miss_code = run_with_env(
+            os_args(&["okfq", "links", "no-such-concept"]),
+            || Ok(bundle_dir),
+            || Err(SystemClockError::OutOfRange),
+            &mut miss_out,
+            &mut miss_err,
+        )
+        .expect("stderr writable");
+        assert_eq!(miss_code, ExitCode::from(EXIT_OPERATIONAL_ERROR));
+        assert!(miss_out.is_empty());
+        let miss_err_text = String::from_utf8(miss_err).expect("UTF-8 stderr");
+        assert!(miss_err_text.contains("no-such-concept"));
     }
 }

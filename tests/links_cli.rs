@@ -1,0 +1,1692 @@
+//! End-to-end CLI tests invoking the compiled `okfq` binary for
+//! `okfq links [--bundle <path>] <concept> [--depth <n>] [--direction <dir>] [--edge <kind>]`.
+//!
+//! Verifies every expected-value row in `docs/behaviors/links.md`, every flow and requirement
+//! (`REQ-LNK-01` through `REQ-LNK-08`) in `docs/use-cases/traverse-links.md`, operational and
+//! usage/query errors, strictly read-only repeatable execution, and this repository's `docs/`
+//! bundle.
+
+mod common;
+
+use std::collections::BTreeSet;
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use crate::common::{TempDir, create_dir, fingerprint_tree, write_file};
+#[cfg(unix)]
+use crate::common::{UnreadableGuard, permission_bits_are_enforced, symlink};
+
+const OKFQ_BIN: &str = env!("CARGO_BIN_EXE_okfq");
+
+struct CliOutput {
+    code: Option<i32>,
+    stdout: String,
+    stderr: String,
+}
+
+fn run_okfq<I, S>(args: I, cwd: Option<&Path>) -> CliOutput
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    let mut command = Command::new(OKFQ_BIN);
+    command.args(args);
+    if let Some(dir) = cwd {
+        command.current_dir(dir);
+    }
+    let output = command.output().expect("okfq binary must execute");
+    CliOutput {
+        code: output.status.code(),
+        stdout: String::from_utf8(output.stdout).expect("stdout must be UTF-8"),
+        stderr: String::from_utf8(output.stderr).expect("stderr must be UTF-8"),
+    }
+}
+
+fn run_links_bundle(bundle: &Path, concept: &str, option_args: &[&str]) -> CliOutput {
+    let mut args: Vec<OsString> = vec![
+        OsString::from("links"),
+        OsString::from("--bundle"),
+        bundle.as_os_str().to_os_string(),
+        OsString::from(concept),
+    ];
+    args.extend(option_args.iter().map(OsString::from));
+    run_okfq(args, None)
+}
+
+fn run_links_omitted(cwd: &Path, concept: &str, option_args: &[&str]) -> CliOutput {
+    let mut args: Vec<&str> = vec!["links", concept];
+    args.extend_from_slice(option_args);
+    run_okfq(args, Some(cwd))
+}
+
+fn assert_no_concept_paths(output: &CliOutput) {
+    assert_eq!(
+        output.code,
+        Some(0),
+        "expected exit 0; stdout={:?}, stderr={:?}",
+        output.stdout,
+        output.stderr
+    );
+    assert!(
+        output.stdout.is_empty(),
+        "expected empty stdout, got {:?}",
+        output.stdout
+    );
+    assert!(
+        output.stderr.is_empty(),
+        "expected empty stderr, got {:?}",
+        output.stderr
+    );
+}
+
+fn assert_sorted_concept_paths(output: &CliOutput, expected_paths: &[&str]) {
+    assert_eq!(
+        output.code,
+        Some(0),
+        "expected exit 0; stdout={:?}, stderr={:?}",
+        output.stdout,
+        output.stderr
+    );
+    assert!(
+        output.stderr.is_empty(),
+        "expected empty stderr on reached concepts, got {:?}",
+        output.stderr
+    );
+    let expected_stdout = if expected_paths.is_empty() {
+        String::new()
+    } else {
+        format!("{}\n", expected_paths.join("\n"))
+    };
+    assert_eq!(
+        output.stdout, expected_stdout,
+        "expected LF-terminated sorted concept paths"
+    );
+}
+
+fn assert_operational_error(output: &CliOutput, expected_substrings: &[&str]) {
+    assert_eq!(
+        output.code,
+        Some(2),
+        "expected exit 2; stdout={:?}, stderr={:?}",
+        output.stdout,
+        output.stderr
+    );
+    assert!(
+        output.stdout.is_empty(),
+        "operational error must emit no concept paths on stdout, got {:?}",
+        output.stdout
+    );
+    for needle in expected_substrings {
+        assert!(
+            output.stderr.contains(needle),
+            "expected stderr {:?} to contain {:?}",
+            output.stderr,
+            needle
+        );
+    }
+}
+
+fn assert_explicit_matches_omitted(
+    bundle: &Path,
+    concept: &str,
+    option_args: &[&str],
+) -> CliOutput {
+    let before = fingerprint_tree(bundle);
+    let explicit = run_links_bundle(bundle, concept, option_args);
+    let omitted = run_links_omitted(bundle, concept, option_args);
+    let after = fingerprint_tree(bundle);
+
+    assert_eq!(explicit.code, omitted.code);
+    assert_eq!(explicit.stdout, omitted.stdout);
+    assert_eq!(explicit.stderr, omitted.stderr);
+    assert_eq!(
+        after, before,
+        "okfq links must be strictly read-only and never mutate the bundle"
+    );
+    explicit
+}
+
+fn concept_doc(body: &str) -> String {
+    format!("---\ntype: Concept\n---\n\n{body}\n")
+}
+
+fn concept_with_fm(extra_yaml: &str, body: &str) -> String {
+    format!("---\ntype: Concept\n{extra_yaml}\n---\n\n{body}\n")
+}
+
+// -----------------------------------------------------------------------------
+// Operational errors: bundle path & filesystem I/O (Exit status 2, REQ-LNK-01,
+// REQ-LNK-07)
+// -----------------------------------------------------------------------------
+
+#[test]
+fn missing_path_exits_2_naming_bundle_path_on_stderr() {
+    let temp = TempDir::new("links-missing-path");
+    let missing = temp.child("no-such-bundle");
+    let missing_str = missing.display().to_string();
+
+    assert_operational_error(
+        &run_links_bundle(&missing, "use-cases/check-deadlinks", &[]),
+        &["--bundle path", &missing_str],
+    );
+
+    let mut eq_arg = OsString::from("--bundle=");
+    eq_arg.push(&missing);
+    assert_operational_error(
+        &run_okfq(
+            [
+                OsStr::new("links"),
+                eq_arg.as_os_str(),
+                OsStr::new("use-cases/check-deadlinks"),
+            ],
+            None,
+        ),
+        &["--bundle path", &missing_str],
+    );
+}
+
+#[test]
+fn non_directory_path_exits_2_naming_bundle_path_on_stderr() {
+    let temp = TempDir::new("links-non-dir-path");
+    let readme = temp.child("README.md");
+    write_file(&readme, "# Not a bundle directory\n");
+    let readme_str = readme.display().to_string();
+
+    assert_operational_error(
+        &run_links_bundle(&readme, "use-cases/check-deadlinks", &[]),
+        &["--bundle path", &readme_str],
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn omitted_bundle_with_removed_current_working_directory_exits_2() {
+    let temp = TempDir::new("links-removed-cwd");
+    let doomed_dir = temp.child("doomed");
+    create_dir(&doomed_dir);
+
+    let raw_output = Command::new("sh")
+        .arg("-c")
+        .arg(r#"cd "$1" && rmdir "$1" && exec "$2" links use-cases/check-deadlinks"#)
+        .arg("sh")
+        .arg(&doomed_dir)
+        .arg(OKFQ_BIN)
+        .output()
+        .expect("shell helper must execute okfq");
+
+    let output = CliOutput {
+        code: raw_output.status.code(),
+        stdout: String::from_utf8(raw_output.stdout).expect("stdout must be UTF-8"),
+        stderr: String::from_utf8(raw_output.stderr).expect("stderr must be UTF-8"),
+    };
+    assert_operational_error(&output, &["current working directory", "--bundle path"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn unreadable_bundle_root_file_and_inaccessible_cwd_exit_2() {
+    if !permission_bits_are_enforced() {
+        return;
+    }
+
+    // 1. Unreadable explicit `--bundle <path>`.
+    {
+        let temp = TempDir::new("links-unreadable-root");
+        let bundle_dir = temp.child("locked-bundle");
+        create_dir(&bundle_dir);
+        let _guard = UnreadableGuard::new(bundle_dir.clone(), 0o700);
+        let bundle_str = bundle_dir.display().to_string();
+
+        assert_operational_error(
+            &run_links_bundle(&bundle_dir, "use-cases/check-deadlinks", &[]),
+            &["--bundle path", &bundle_str],
+        );
+    }
+
+    // 2. Unreadable in-bundle `.md` file names both `--bundle path` and failing bundle-relative
+    //    file path for explicit and omitted `--bundle` invocations.
+    {
+        let temp = TempDir::new("links-unreadable-md");
+        let bundle_dir = temp.child("bundle");
+        write_file(
+            &bundle_dir.join("behaviors/deadlinks.md"),
+            concept_doc("# Deadlinks"),
+        );
+        let locked_md = bundle_dir.join("concepts/locked.md");
+        write_file(&locked_md, concept_doc("# Locked"));
+        let _guard = UnreadableGuard::new(locked_md.clone(), 0o600);
+        let bundle_str = bundle_dir.display().to_string();
+
+        let canonical_bundle_str = bundle_dir
+            .canonicalize()
+            .expect("bundle dir canonicalizable")
+            .display()
+            .to_string();
+
+        assert_operational_error(
+            &run_links_bundle(&bundle_dir, "behaviors/deadlinks.md", &[]),
+            &[&bundle_str, "concepts/locked.md"],
+        );
+        assert_operational_error(
+            &run_links_omitted(&bundle_dir, "behaviors/deadlinks.md", &[]),
+            &[&canonical_bundle_str, "concepts/locked.md"],
+        );
+    }
+
+    // 3. Inaccessible current working directory when `--bundle` is omitted.
+    {
+        let temp = TempDir::new("links-inaccessible-cwd");
+        let locked_cwd = temp.child("locked-cwd");
+        create_dir(&locked_cwd);
+        let _restore = UnreadableGuard::new(locked_cwd.clone(), 0o700);
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&locked_cwd, std::fs::Permissions::from_mode(0o700))
+                .expect("permissions must be settable");
+        }
+
+        let raw_output = Command::new("sh")
+            .arg("-c")
+            .arg(r#"cd "$1" && chmod 000 "$1" && exec "$2" links use-cases/check-deadlinks"#)
+            .arg("sh")
+            .arg(&locked_cwd)
+            .arg(OKFQ_BIN)
+            .output()
+            .expect("shell helper must execute okfq");
+
+        let output = CliOutput {
+            code: raw_output.status.code(),
+            stdout: String::from_utf8(raw_output.stdout).expect("stdout must be UTF-8"),
+            stderr: String::from_utf8(raw_output.stderr).expect("stderr must be UTF-8"),
+        };
+        assert_operational_error(&output, &["current working directory", "--bundle path"]);
+    }
+}
+
+#[test]
+fn non_utf8_markdown_file_exits_2_naming_bundle_and_relative_path() {
+    let temp = TempDir::new("links-non-utf8");
+    let bundle_dir = temp.child("bundle");
+    write_file(&bundle_dir.join("start.md"), concept_doc("# Start"));
+    let bad_md = bundle_dir.join("concepts/bad.md");
+    write_file(&bad_md, [0xff_u8, 0xfe, 0xfd]);
+    let bundle_str = bundle_dir.display().to_string();
+
+    assert_operational_error(
+        &run_links_bundle(&bundle_dir, "start.md", &[]),
+        &[&bundle_str, "concepts/bad.md", "UTF-8"],
+    );
+    assert_operational_error(
+        &run_links_omitted(&bundle_dir, "start.md", &[]),
+        &["concepts/bad.md", "UTF-8"],
+    );
+}
+
+// -----------------------------------------------------------------------------
+// Operational errors: invalid traversal options & CLI usage (Exit status 2,
+// REQ-LNK-05, REQ-LNK-07)
+// -----------------------------------------------------------------------------
+
+#[test]
+fn invalid_traversal_options_and_usage_exit_2_for_explicit_and_omitted_bundle() {
+    let temp = TempDir::new("links-invalid-options");
+    let bundle_dir = temp.child("docs");
+    write_file(
+        &bundle_dir.join("use-cases/check-deadlinks.md"),
+        concept_doc("# Check"),
+    );
+
+    let option_cases: &[(&[&str], &[&str])] = &[
+        // invalid --depth
+        (&["--depth", "0"], &["--depth", "'0'"]),
+        (&["--depth=0"], &["--depth", "'0'"]),
+        (&["--depth", "00"], &["--depth", "'00'"]),
+        (&["--depth", "-1"], &["--depth", "'-1'"]),
+        (&["--depth=-2"], &["--depth", "'-2'"]),
+        (&["--depth", "abc"], &["--depth", "'abc'"]),
+        (&["--depth", ""], &["--depth", "''"]),
+        (&["--depth="], &["--depth", "''"]),
+        (&["--depth", "+1"], &["--depth", "'+1'"]),
+        (&["--depth", "1.5"], &["--depth", "'1.5'"]),
+        (
+            &["--depth", "999999999999999999999999999999"],
+            &["--depth", "999999999999999999999999999999"],
+        ),
+        // invalid --direction
+        (&["--direction", "sideways"], &["--direction", "'sideways'"]),
+        (&["--direction=OUT"], &["--direction", "'OUT'"]),
+        (&["--direction", ""], &["--direction", "''"]),
+        (&["--direction="], &["--direction", "''"]),
+        // invalid --edge
+        (&["--edge", "wikilink"], &["--edge", "'wikilink'"]),
+        (&["--edge=ALL"], &["--edge", "'ALL'"]),
+        (&["--edge", "path_field"], &["--edge", "'path_field'"]),
+        (&["--edge", ""], &["--edge", "''"]),
+        (&["--edge="], &["--edge", "''"]),
+        // invalid usage: missing values, duplicates, extra positional, unknown flags
+        (&["--depth"], &["--depth"]),
+        (&["--direction"], &["--direction"]),
+        (&["--edge"], &["--edge"]),
+        (&["--depth", "1", "--depth", "2"], &["--depth"]),
+        (&["--depth=1", "--depth=2"], &["--depth"]),
+        (&["--direction", "out", "--direction=in"], &["--direction"]),
+        (&["--edge", "link", "--edge=all"], &["--edge"]),
+        (&["extra-concept"], &["extra-concept", "positional"]),
+        (&["--unknown"], &["--unknown"]),
+        (&["-d"], &["-d"]),
+        (&["--"], &["--"]),
+        (&["--check"], &["--check"]),
+        (&["--tag", "okfq"], &["--tag"]),
+        (&["--json"], &["--json"]),
+        (&["--dot"], &["--dot"]),
+        (&["--mermaid"], &["--mermaid"]),
+    ];
+
+    let before = fingerprint_tree(&bundle_dir);
+    for (option_args, expected_needles) in option_cases {
+        let explicit = run_links_bundle(&bundle_dir, "use-cases/check-deadlinks", option_args);
+        assert_operational_error(&explicit, expected_needles);
+
+        let omitted = run_links_omitted(&bundle_dir, "use-cases/check-deadlinks", option_args);
+        assert_operational_error(&omitted, expected_needles);
+    }
+
+    // Missing required `<concept>` positional argument (explicit and omitted).
+    assert_operational_error(
+        &run_okfq(
+            [
+                OsStr::new("links"),
+                OsStr::new("--bundle"),
+                bundle_dir.as_os_str(),
+            ],
+            None,
+        ),
+        &["<concept>", "usage: okfq"],
+    );
+    assert_operational_error(
+        &run_okfq(["links"], Some(&bundle_dir)),
+        &["<concept>", "usage: okfq"],
+    );
+    assert_operational_error(
+        &run_okfq(["links", "--depth", "2"], Some(&bundle_dir)),
+        &["<concept>", "usage: okfq"],
+    );
+
+    // Duplicate `--bundle`, missing `--bundle` value, and empty `--bundle ""`.
+    assert_operational_error(
+        &run_okfq(["links", "--bundle"], None),
+        &["missing value", "--bundle"],
+    );
+    assert_operational_error(
+        &run_okfq(["links", "--bundle", "a", "--bundle=b", "c"], None),
+        &["duplicate", "--bundle"],
+    );
+    assert_operational_error(
+        &run_okfq(["links", "--bundle", "", "use-cases/check-deadlinks"], None),
+        &["--bundle path"],
+    );
+
+    // Links-only flags are rejected by deadlinks, validate, format, and find without regressing them.
+    for subcommand in ["deadlinks", "validate", "format", "find"] {
+        for flag in ["--depth", "--direction", "--edge"] {
+            assert_operational_error(
+                &run_okfq([subcommand, flag], None),
+                &["unexpected argument", flag],
+            );
+        }
+    }
+
+    assert_eq!(fingerprint_tree(&bundle_dir), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn non_utf8_links_arguments_exit_2_without_panicking() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let temp = TempDir::new("links-non-utf8-args");
+    let raw_value = OsStr::from_bytes(b"bad-\xff-value");
+
+    // Non-UTF-8 `<concept>`.
+    let concept_out = run_okfq(
+        [
+            OsStr::new("links"),
+            OsStr::new("--bundle"),
+            temp.path().as_os_str(),
+            raw_value,
+        ],
+        None,
+    );
+    assert_operational_error(&concept_out, &["<concept>", "non-UTF-8"]);
+
+    // Non-UTF-8 traversal option values.
+    for flag in ["--depth", "--direction", "--edge"] {
+        let output = run_okfq(
+            [
+                OsStr::new("links"),
+                OsStr::new("--bundle"),
+                temp.path().as_os_str(),
+                OsStr::new("a/b"),
+                OsStr::new(flag),
+                raw_value,
+            ],
+            None,
+        );
+        assert_operational_error(&output, &[flag, "non-UTF-8"]);
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Operational errors: invalid / non-concept Starting concept (Exit status 2,
+// REQ-LNK-02, REQ-LNK-07)
+// -----------------------------------------------------------------------------
+
+#[test]
+fn invalid_and_non_concept_starting_concepts_exit_2_naming_concept_and_reason() {
+    let temp = TempDir::new("links-invalid-start");
+    let bundle_dir = temp.child("docs");
+    let outside_dir = temp.child("outside");
+
+    // External files including invalid UTF-8 to prove external symlinks are never read.
+    write_file(&outside_dir.join("outside.md"), concept_doc("# Outside"));
+    write_file(&outside_dir.join("raw.md"), [0xff_u8, 0xfe]);
+
+    write_file(
+        &bundle_dir.join("use-cases/check-deadlinks.md"),
+        concept_doc("# Check"),
+    );
+    write_file(
+        &bundle_dir.join("index.md"),
+        "---\nokf_version: \"0.3\"\ntype: Ignored\n---\n# Root\n",
+    );
+    write_file(&bundle_dir.join("behaviors/index.md"), "# Behaviors\n");
+    write_file(&bundle_dir.join("log.md"), "# Log\n");
+    write_file(&bundle_dir.join("README.md"), "# Readme\n");
+    write_file(
+        &bundle_dir.join("notes/no-type.md"),
+        "---\ntitle: Notes\n---\n# Notes\n",
+    );
+    write_file(
+        &bundle_dir.join("notes/empty-type.md"),
+        "---\ntype: \"\"\n---\n",
+    );
+    write_file(
+        &bundle_dir.join("notes/null-type.md"),
+        "---\ntype: null\n---\n",
+    );
+    write_file(&bundle_dir.join("diagram.svg"), "<svg/>\n");
+    write_file(&bundle_dir.join("assets/UPPER.MD"), concept_doc("# Upper"));
+    create_dir(&bundle_dir.join("behaviors/empty"));
+    write_file(&bundle_dir.join(".hidden/note.md"), concept_doc("# Hidden"));
+    write_file(&bundle_dir.join(".hidden/non-utf8.md"), [0xff_u8, 0xfe]);
+    write_file(
+        &bundle_dir.join("broken-yaml.md"),
+        "---\ntype: [unclosed\n---\n",
+    );
+    write_file(
+        &bundle_dir.join("broken/unclosed.md"),
+        "---\ntype: Concept\n",
+    );
+    write_file(
+        &bundle_dir.join("broken/dup.md"),
+        "---\ntype: A\ntype: B\n---\n",
+    );
+    write_file(&bundle_dir.join("broken/seq.md"), "---\n- a\n---\n");
+
+    // Sibling concept and directory sharing the same bare name.
+    write_file(&bundle_dir.join("shared.md"), concept_doc("# Shared"));
+    create_dir(&bundle_dir.join("shared"));
+
+    #[cfg(unix)]
+    {
+        symlink(
+            outside_dir.join("outside.md"),
+            &bundle_dir.join("ext-file.md"),
+        );
+        symlink(&outside_dir, &bundle_dir.join("ext-dir"));
+    }
+
+    let cases: &[(&str, &str)] = &[
+        // missing concept (including case mismatch, literal `%20`, `#fragment`)
+        ("use-cases/no-such-concept", "no in-bundle concept"),
+        ("use-cases/no-such-concept.md", "no in-bundle concept"),
+        ("use-cases/Check-Deadlinks.md", "no in-bundle concept"),
+        ("use-cases/Check-Deadlinks", "no in-bundle concept"),
+        ("use-cases/check-deadlinks.md#top", "no in-bundle concept"),
+        // reserved file
+        ("index.md", "reserved file"),
+        ("index", "reserved file"),
+        ("behaviors/index.md", "reserved file"),
+        ("behaviors/index", "reserved file"),
+        ("log.md", "reserved file"),
+        ("./log", "reserved file"),
+        // non-concept .md file
+        ("README.md", "not a concept"),
+        ("README", "not a concept"),
+        ("notes/no-type.md", "not a concept"),
+        ("notes/no-type", "not a concept"),
+        ("notes/empty-type.md", "not a concept"),
+        ("notes/null-type", "not a concept"),
+        // non-Markdown asset
+        ("diagram.svg", "non-Markdown asset"),
+        ("./diagram.svg", "non-Markdown asset"),
+        ("assets/UPPER.MD", "non-Markdown asset"),
+        // directory (including root forms and trailing `/` on shared name)
+        ("behaviors", "directory"),
+        ("behaviors/", "directory"),
+        ("behaviors/empty", "directory"),
+        ("shared/", "directory"),
+        ("", "directory"),
+        ("/", "directory"),
+        (".", "directory"),
+        ("./", "directory"),
+        // dot-path
+        (".hidden/note.md", "dot-path"),
+        ("/.hidden/note.md", "dot-path"),
+        ("./.hidden/note", "dot-path"),
+        // malformed frontmatter .md file
+        ("broken-yaml.md", "malformed frontmatter"),
+        ("broken-yaml", "malformed frontmatter"),
+        ("broken/unclosed.md", "malformed frontmatter"),
+        ("broken/dup.md", "malformed frontmatter"),
+        ("broken/seq", "malformed frontmatter"),
+        // path outside bundle root (lexical escape)
+        ("../outside.md", "outside the bundle root"),
+        ("/../outside", "outside the bundle root"),
+        ("use-cases/../../outside.md", "outside the bundle root"),
+    ];
+
+    for (concept, expected_reason) in cases {
+        let output = assert_explicit_matches_omitted(&bundle_dir, concept, &[]);
+        assert_operational_error(&output, &[concept, expected_reason]);
+    }
+
+    // Concept ID `shared` resolves to `shared.md` cleanly despite sibling directory `shared/`.
+    assert_no_concept_paths(&assert_explicit_matches_omitted(&bundle_dir, "shared", &[]));
+
+    // Unix: external-target symbolic links classify as `path outside bundle root`.
+    #[cfg(unix)]
+    {
+        for ext in [
+            "ext-file.md",
+            "ext-file",
+            "ext-dir",
+            "ext-dir/outside.md",
+            "ext-dir/outside",
+            "ext-dir/raw.md",
+        ] {
+            let output = assert_explicit_matches_omitted(&bundle_dir, ext, &[]);
+            assert_operational_error(&output, &[ext, "outside the bundle root"]);
+        }
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Valid graph topologies & traversal options (Exit status 0, REQ-LNK-01..06,
+// REQ-LNK-08)
+// -----------------------------------------------------------------------------
+
+#[test]
+fn isolated_concept_exits_0_with_empty_stdout_for_file_path_and_id_forms() {
+    let temp = TempDir::new("links-isolated");
+    let bundle_dir = temp.child("docs");
+    write_file(
+        &bundle_dir.join("use-cases/check-deadlinks.md"),
+        concept_doc("# Isolated concept with no concept-to-concept edges"),
+    );
+    write_file(
+        &bundle_dir.join("other/unconnected.md"),
+        concept_doc("# Another unconnected concept"),
+    );
+
+    for concept in [
+        "use-cases/check-deadlinks.md",
+        "use-cases/check-deadlinks",
+        "./use-cases/check-deadlinks.md",
+        "/use-cases/check-deadlinks",
+    ] {
+        assert_no_concept_paths(&assert_explicit_matches_omitted(&bundle_dir, concept, &[]));
+    }
+}
+
+#[test]
+fn adjacent_concepts_cover_default_direction_edge_forms_and_flag_ordering() {
+    let temp = TempDir::new("links-adjacent");
+    let bundle_dir = temp.child("docs");
+
+    write_file(
+        &bundle_dir.join("use-cases/check-deadlinks.md"),
+        concept_with_fm(
+            "resource: /targets/out-path.md",
+            "See [out link](../targets/out-link.md#sec).",
+        ),
+    );
+    write_file(
+        &bundle_dir.join("targets/out-link.md"),
+        concept_doc("# Out Link"),
+    );
+    write_file(
+        &bundle_dir.join("targets/out-path.md"),
+        concept_doc("# Out Path"),
+    );
+    write_file(
+        &bundle_dir.join("callers/in-link.md"),
+        concept_doc("Calls [check](../use-cases/check-deadlinks.md)."),
+    );
+    write_file(
+        &bundle_dir.join("callers/in-path.md"),
+        concept_with_fm("superseded_by: /use-cases/check-deadlinks.md", "# In Path"),
+    );
+
+    let expected_all = &[
+        "callers/in-link.md",
+        "callers/in-path.md",
+        "targets/out-link.md",
+        "targets/out-path.md",
+    ];
+
+    // Default (`depth=1, direction=both, edge=all`) across path and ID forms (explicit + omitted).
+    for concept in [
+        "use-cases/check-deadlinks.md",
+        "use-cases/check-deadlinks",
+        "./use-cases/check-deadlinks.md",
+        "/use-cases/check-deadlinks",
+    ] {
+        assert_sorted_concept_paths(
+            &assert_explicit_matches_omitted(&bundle_dir, concept, &[]),
+            expected_all,
+        );
+    }
+
+    // Explicit defaults behave identically to omitted defaults, as do `--bundle .`, `--bundle=`,
+    // and flags placed before `<concept>`.
+    assert_sorted_concept_paths(
+        &assert_explicit_matches_omitted(
+            &bundle_dir,
+            "use-cases/check-deadlinks",
+            &["--depth", "1", "--direction", "both", "--edge", "all"],
+        ),
+        expected_all,
+    );
+    assert_sorted_concept_paths(
+        &run_okfq(
+            ["links", "--bundle", ".", "use-cases/check-deadlinks"],
+            Some(&bundle_dir),
+        ),
+        expected_all,
+    );
+    let mut eq_bundle = OsString::from("--bundle=");
+    eq_bundle.push(&bundle_dir);
+    assert_sorted_concept_paths(
+        &run_okfq(
+            [
+                OsStr::new("links"),
+                OsStr::new("--edge=all"),
+                OsStr::new("--direction=both"),
+                OsStr::new("--depth=1"),
+                eq_bundle.as_os_str(),
+                OsStr::new("use-cases/check-deadlinks"),
+            ],
+            None,
+        ),
+        expected_all,
+    );
+
+    // `--direction out`
+    assert_sorted_concept_paths(
+        &assert_explicit_matches_omitted(
+            &bundle_dir,
+            "use-cases/check-deadlinks.md",
+            &["--direction", "out"],
+        ),
+        &["targets/out-link.md", "targets/out-path.md"],
+    );
+
+    // `--direction in`
+    assert_sorted_concept_paths(
+        &assert_explicit_matches_omitted(
+            &bundle_dir,
+            "use-cases/check-deadlinks.md",
+            &["--direction", "in"],
+        ),
+        &["callers/in-link.md", "callers/in-path.md"],
+    );
+
+    // `--edge link`
+    assert_sorted_concept_paths(
+        &assert_explicit_matches_omitted(
+            &bundle_dir,
+            "use-cases/check-deadlinks.md",
+            &["--edge", "link"],
+        ),
+        &["callers/in-link.md", "targets/out-link.md"],
+    );
+
+    // `--edge path-field`
+    assert_sorted_concept_paths(
+        &assert_explicit_matches_omitted(
+            &bundle_dir,
+            "use-cases/check-deadlinks.md",
+            &["--edge", "path-field"],
+        ),
+        &["callers/in-path.md", "targets/out-path.md"],
+    );
+}
+
+#[test]
+fn outgoing_edges_only_and_incoming_edges_only_respect_direction_filters() {
+    // 1. Outgoing edges only (1-hop & 2-hop outgoing `link` & `path-field`, zero incoming).
+    {
+        let temp = TempDir::new("links-outgoing-only");
+        let bundle_dir = temp.child("docs");
+        write_file(
+            &bundle_dir.join("behaviors/deadlinks.md"),
+            concept_with_fm("resource: ./out-p1.md", "See [l1](out-l1.md)."),
+        );
+        write_file(
+            &bundle_dir.join("behaviors/out-l1.md"),
+            concept_doc("See [l2](out-l2.md)."),
+        );
+        write_file(&bundle_dir.join("behaviors/out-l2.md"), concept_doc("# L2"));
+        write_file(
+            &bundle_dir.join("behaviors/out-p1.md"),
+            concept_with_fm("superseded_by: /behaviors/out-p2.md", "# P1"),
+        );
+        write_file(&bundle_dir.join("behaviors/out-p2.md"), concept_doc("# P2"));
+
+        assert_sorted_concept_paths(
+            &assert_explicit_matches_omitted(&bundle_dir, "behaviors/deadlinks.md", &[]),
+            &["behaviors/out-l1.md", "behaviors/out-p1.md"],
+        );
+        assert_sorted_concept_paths(
+            &assert_explicit_matches_omitted(
+                &bundle_dir,
+                "behaviors/deadlinks.md",
+                &["--direction", "out"],
+            ),
+            &["behaviors/out-l1.md", "behaviors/out-p1.md"],
+        );
+        assert_sorted_concept_paths(
+            &assert_explicit_matches_omitted(
+                &bundle_dir,
+                "behaviors/deadlinks.md",
+                &["--depth", "2"],
+            ),
+            &[
+                "behaviors/out-l1.md",
+                "behaviors/out-l2.md",
+                "behaviors/out-p1.md",
+                "behaviors/out-p2.md",
+            ],
+        );
+        assert_no_concept_paths(&assert_explicit_matches_omitted(
+            &bundle_dir,
+            "behaviors/deadlinks.md",
+            &["--direction", "in"],
+        ));
+        assert_no_concept_paths(&assert_explicit_matches_omitted(
+            &bundle_dir,
+            "behaviors/deadlinks.md",
+            &["--depth", "2", "--direction", "in", "--edge", "path-field"],
+        ));
+    }
+
+    // 2. Incoming edges only (1-hop & 2-hop incoming `link` & `path-field`, zero outgoing).
+    {
+        let temp = TempDir::new("links-incoming-only");
+        let bundle_dir = temp.child("docs");
+        write_file(
+            &bundle_dir.join("behaviors/deadlinks.md"),
+            concept_doc("# Sink"),
+        );
+        write_file(
+            &bundle_dir.join("behaviors/in-l1.md"),
+            concept_doc("See [deadlinks](deadlinks.md)."),
+        );
+        write_file(
+            &bundle_dir.join("behaviors/in-l2.md"),
+            concept_doc("See [l1](in-l1.md)."),
+        );
+        write_file(
+            &bundle_dir.join("behaviors/in-p1.md"),
+            concept_with_fm("resource: /behaviors/deadlinks.md", "# IP1"),
+        );
+        write_file(
+            &bundle_dir.join("behaviors/in-p2.md"),
+            concept_with_fm("computation: ./in-p1.md", "# IP2"),
+        );
+
+        assert_sorted_concept_paths(
+            &assert_explicit_matches_omitted(&bundle_dir, "behaviors/deadlinks.md", &[]),
+            &["behaviors/in-l1.md", "behaviors/in-p1.md"],
+        );
+        assert_sorted_concept_paths(
+            &assert_explicit_matches_omitted(
+                &bundle_dir,
+                "behaviors/deadlinks.md",
+                &["--direction", "in"],
+            ),
+            &["behaviors/in-l1.md", "behaviors/in-p1.md"],
+        );
+        assert_sorted_concept_paths(
+            &assert_explicit_matches_omitted(
+                &bundle_dir,
+                "behaviors/deadlinks.md",
+                &["--depth", "2"],
+            ),
+            &[
+                "behaviors/in-l1.md",
+                "behaviors/in-l2.md",
+                "behaviors/in-p1.md",
+                "behaviors/in-p2.md",
+            ],
+        );
+        assert_no_concept_paths(&assert_explicit_matches_omitted(
+            &bundle_dir,
+            "behaviors/deadlinks.md",
+            &["--direction", "out"],
+        ));
+        assert_no_concept_paths(&assert_explicit_matches_omitted(
+            &bundle_dir,
+            "behaviors/deadlinks.md",
+            &["--depth", "2", "--direction", "out", "--edge", "link"],
+        ));
+    }
+}
+
+#[test]
+fn link_edges_only_and_path_field_edges_only_cover_all_okf_reference_forms() {
+    // 1. Link edges only (inline, reference-style, GFM table, footnote, percent-encoded).
+    {
+        let temp = TempDir::new("links-link-only");
+        let bundle_dir = temp.child("docs");
+        write_file(
+            &bundle_dir.join("behaviors/deadlinks.md"),
+            concept_doc(
+                "\
+See [inline](out-1.md#top) and [ref][r1].
+
+[r1]: /behaviors/spaced%20concept.md",
+            ),
+        );
+        write_file(
+            &bundle_dir.join("behaviors/out-1.md"),
+            concept_doc("| A |\n| --- |\n| [two](out-2.md) |"),
+        );
+        write_file(
+            &bundle_dir.join("behaviors/out-2.md"),
+            concept_doc("# Out2"),
+        );
+        write_file(
+            &bundle_dir.join("behaviors/spaced concept.md"),
+            concept_doc("# Spaced"),
+        );
+        write_file(
+            &bundle_dir.join("behaviors/in-1.md"),
+            concept_doc("Footnote[^1].\n\n[^1]: See [deadlinks](deadlinks.md)."),
+        );
+        write_file(
+            &bundle_dir.join("behaviors/in-2.md"),
+            concept_doc("See [in-1](in-1.md)."),
+        );
+
+        assert_sorted_concept_paths(
+            &assert_explicit_matches_omitted(&bundle_dir, "behaviors/deadlinks.md", &[]),
+            &[
+                "behaviors/in-1.md",
+                "behaviors/out-1.md",
+                "behaviors/spaced concept.md",
+            ],
+        );
+        assert_sorted_concept_paths(
+            &assert_explicit_matches_omitted(
+                &bundle_dir,
+                "behaviors/deadlinks.md",
+                &["--edge", "link"],
+            ),
+            &[
+                "behaviors/in-1.md",
+                "behaviors/out-1.md",
+                "behaviors/spaced concept.md",
+            ],
+        );
+        assert_sorted_concept_paths(
+            &assert_explicit_matches_omitted(
+                &bundle_dir,
+                "behaviors/deadlinks.md",
+                &["--depth", "2", "--edge", "link"],
+            ),
+            &[
+                "behaviors/in-1.md",
+                "behaviors/in-2.md",
+                "behaviors/out-1.md",
+                "behaviors/out-2.md",
+                "behaviors/spaced concept.md",
+            ],
+        );
+        assert_no_concept_paths(&assert_explicit_matches_omitted(
+            &bundle_dir,
+            "behaviors/deadlinks.md",
+            &["--edge", "path-field"],
+        ));
+        assert_no_concept_paths(&assert_explicit_matches_omitted(
+            &bundle_dir,
+            "behaviors/deadlinks.md",
+            &["--depth", "2", "--direction", "in", "--edge", "path-field"],
+        ));
+    }
+
+    // 2. Path-field edges only (covering all 6 OKF path fields including bare-mapping `sources`).
+    {
+        let temp = TempDir::new("links-path-field-only");
+        let bundle_dir = temp.child("docs");
+        write_file(
+            &bundle_dir.join("behaviors/deadlinks.md"),
+            concept_with_fm(
+                "\
+resource: /pf/res.md#sec
+sources:
+  - resource: ../pf/src.md
+computation: ../pf/comp.md
+executor:
+  resource: /pf/exec.md
+attester:
+  resource: ../pf/att.md
+superseded_by: /pf/sup.md",
+                "# Path-field hub with zero Markdown links",
+            ),
+        );
+        write_file(
+            &bundle_dir.join("pf/res.md"),
+            concept_with_fm("sources:\n  resource: ./out-2.md", "# Res (bare sources)"),
+        );
+        write_file(&bundle_dir.join("pf/src.md"), concept_doc("# Src"));
+        write_file(&bundle_dir.join("pf/comp.md"), concept_doc("# Comp"));
+        write_file(&bundle_dir.join("pf/exec.md"), concept_doc("# Exec"));
+        write_file(&bundle_dir.join("pf/att.md"), concept_doc("# Att"));
+        write_file(&bundle_dir.join("pf/sup.md"), concept_doc("# Sup"));
+        write_file(&bundle_dir.join("pf/out-2.md"), concept_doc("# Out2"));
+        write_file(
+            &bundle_dir.join("pf/in-1.md"),
+            concept_with_fm(
+                "sources:\n  resource: /behaviors/deadlinks.md",
+                "# Bare source incoming",
+            ),
+        );
+        write_file(
+            &bundle_dir.join("pf/in-2.md"),
+            concept_with_fm("superseded_by: ./in-1.md", "# In2"),
+        );
+
+        let expected_hop1 = &[
+            "pf/att.md",
+            "pf/comp.md",
+            "pf/exec.md",
+            "pf/in-1.md",
+            "pf/res.md",
+            "pf/src.md",
+            "pf/sup.md",
+        ];
+        assert_sorted_concept_paths(
+            &assert_explicit_matches_omitted(&bundle_dir, "behaviors/deadlinks.md", &[]),
+            expected_hop1,
+        );
+        assert_sorted_concept_paths(
+            &assert_explicit_matches_omitted(
+                &bundle_dir,
+                "behaviors/deadlinks.md",
+                &["--edge", "path-field"],
+            ),
+            expected_hop1,
+        );
+        assert_sorted_concept_paths(
+            &assert_explicit_matches_omitted(
+                &bundle_dir,
+                "behaviors/deadlinks.md",
+                &["--depth", "2", "--edge", "path-field"],
+            ),
+            &[
+                "pf/att.md",
+                "pf/comp.md",
+                "pf/exec.md",
+                "pf/in-1.md",
+                "pf/in-2.md",
+                "pf/out-2.md",
+                "pf/res.md",
+                "pf/src.md",
+                "pf/sup.md",
+            ],
+        );
+        assert_no_concept_paths(&assert_explicit_matches_omitted(
+            &bundle_dir,
+            "behaviors/deadlinks.md",
+            &["--edge", "link"],
+        ));
+        assert_no_concept_paths(&assert_explicit_matches_omitted(
+            &bundle_dir,
+            "behaviors/deadlinks.md",
+            &["--depth", "2", "--direction", "out", "--edge", "link"],
+        ));
+    }
+}
+
+#[test]
+fn multi_hop_chain_covers_depth_bounds_mixed_direction_deduplication_and_combined_flags() {
+    let temp = TempDir::new("links-multi-hop");
+    let bundle_dir = temp.child("docs");
+
+    // Outgoing link chain: start -> l1 -> l2 -> l3
+    // Outgoing path-field chain: start -> p1 -> p2 -> p3
+    // Diamond reached via both `l1` (link) and `p1` (path-field) at depth 2
+    // Mixed-direction 2-hop: start -> l1 <- mixed-in
+    // Incoming link chain: il2 -> il1 -> start
+    // Incoming path-field chain: ip3 -> ip2 -> ip1 -> start
+    write_file(
+        &bundle_dir.join("use-cases/check-deadlinks.md"),
+        concept_with_fm("resource: /n/p1.md", "See [l1](../n/l1.md)."),
+    );
+    write_file(
+        &bundle_dir.join("n/l1.md"),
+        concept_doc("See [l2](l2.md) and [diamond](diamond.md)."),
+    );
+    write_file(&bundle_dir.join("n/l2.md"), concept_doc("See [l3](l3.md)."));
+    write_file(&bundle_dir.join("n/l3.md"), concept_doc("# L3"));
+    write_file(
+        &bundle_dir.join("n/p1.md"),
+        concept_with_fm(
+            "sources:\n  - resource: ./p2.md\n  - resource: ./diamond.md",
+            "# P1",
+        ),
+    );
+    write_file(
+        &bundle_dir.join("n/p2.md"),
+        concept_with_fm("superseded_by: /n/p3.md", "# P2"),
+    );
+    write_file(&bundle_dir.join("n/p3.md"), concept_doc("# P3"));
+    write_file(&bundle_dir.join("n/diamond.md"), concept_doc("# Diamond"));
+    write_file(
+        &bundle_dir.join("n/mixed-in.md"),
+        concept_doc("Points to [l1](l1.md)."),
+    );
+    write_file(
+        &bundle_dir.join("n/il1.md"),
+        concept_doc("Backlink to [start](../use-cases/check-deadlinks.md)."),
+    );
+    write_file(
+        &bundle_dir.join("n/il2.md"),
+        concept_doc("Backlink to [il1](il1.md)."),
+    );
+    write_file(
+        &bundle_dir.join("n/ip1.md"),
+        concept_with_fm(
+            "executor:\n  resource: /use-cases/check-deadlinks.md",
+            "# IP1",
+        ),
+    );
+    write_file(
+        &bundle_dir.join("n/ip2.md"),
+        concept_with_fm("attester:\n  resource: /n/ip1.md", "# IP2"),
+    );
+    write_file(
+        &bundle_dir.join("n/ip3.md"),
+        concept_with_fm("computation: ./ip2.md", "# IP3"),
+    );
+
+    // Default (`depth=1, direction=both, edge=all`): 1-hop only.
+    assert_sorted_concept_paths(
+        &assert_explicit_matches_omitted(&bundle_dir, "use-cases/check-deadlinks.md", &[]),
+        &["n/il1.md", "n/ip1.md", "n/l1.md", "n/p1.md"],
+    );
+
+    // `--depth 2` (file path & Concept ID): 1-hop + 2-hop including mixed-direction `n/mixed-in.md`
+    // and deduplicated `n/diamond.md`, excluding 3-hop `l3`, `p3`, `ip3`.
+    let expected_d2 = &[
+        "n/diamond.md",
+        "n/il1.md",
+        "n/il2.md",
+        "n/ip1.md",
+        "n/ip2.md",
+        "n/l1.md",
+        "n/l2.md",
+        "n/mixed-in.md",
+        "n/p1.md",
+        "n/p2.md",
+    ];
+    assert_sorted_concept_paths(
+        &assert_explicit_matches_omitted(
+            &bundle_dir,
+            "use-cases/check-deadlinks.md",
+            &["--depth", "2"],
+        ),
+        expected_d2,
+    );
+    assert_sorted_concept_paths(
+        &assert_explicit_matches_omitted(
+            &bundle_dir,
+            "use-cases/check-deadlinks",
+            &["--depth", "2"],
+        ),
+        expected_d2,
+    );
+
+    // `--depth 3`: now also includes 3-hop-only `n/ip3.md`, `n/l3.md`, `n/p3.md`.
+    assert_sorted_concept_paths(
+        &assert_explicit_matches_omitted(
+            &bundle_dir,
+            "use-cases/check-deadlinks",
+            &["--depth", "3"],
+        ),
+        &[
+            "n/diamond.md",
+            "n/il1.md",
+            "n/il2.md",
+            "n/ip1.md",
+            "n/ip2.md",
+            "n/ip3.md",
+            "n/l1.md",
+            "n/l2.md",
+            "n/l3.md",
+            "n/mixed-in.md",
+            "n/p1.md",
+            "n/p2.md",
+            "n/p3.md",
+        ],
+    );
+
+    // `--depth 2 --direction out --edge link`
+    assert_sorted_concept_paths(
+        &assert_explicit_matches_omitted(
+            &bundle_dir,
+            "use-cases/check-deadlinks.md",
+            &["--depth", "2", "--direction", "out", "--edge", "link"],
+        ),
+        &["n/diamond.md", "n/l1.md", "n/l2.md"],
+    );
+
+    // `--depth 2 --direction in --edge path-field` (with Concept ID)
+    assert_sorted_concept_paths(
+        &assert_explicit_matches_omitted(
+            &bundle_dir,
+            "use-cases/check-deadlinks",
+            &["--depth", "2", "--direction", "in", "--edge", "path-field"],
+        ),
+        &["n/ip1.md", "n/ip2.md"],
+    );
+
+    // Repeated invocation determinism & strictly read-only check (`REQ-LNK-08`).
+    let before = fingerprint_tree(&bundle_dir);
+    let first = run_links_bundle(&bundle_dir, "use-cases/check-deadlinks", &["--depth", "2"]);
+    let second = run_links_bundle(&bundle_dir, "use-cases/check-deadlinks", &["--depth", "2"]);
+    let after = fingerprint_tree(&bundle_dir);
+    assert_sorted_concept_paths(&first, expected_d2);
+    assert_eq!(first.code, second.code);
+    assert_eq!(first.stdout, second.stdout);
+    assert_eq!(first.stderr, second.stderr);
+    assert_eq!(
+        after, before,
+        "repeated okfq links invocations must leave the bundle completely unchanged"
+    );
+}
+
+#[test]
+fn cyclic_graph_and_self_link_only_terminate_and_exclude_starting_concept() {
+    // 1. Cyclic graph: A -> B -> C -> A, bidirectional A <-> B across link + path-field, plus
+    //    self-link on A.
+    {
+        let temp = TempDir::new("links-cyclic");
+        let bundle_dir = temp.child("docs");
+        write_file(
+            &bundle_dir.join("behaviors/deadlinks.md"),
+            concept_with_fm(
+                "resource: ./deadlinks.md\nsuperseded_by: /behaviors/b.md",
+                "Self [frag](#top), [self](deadlinks.md), and [b](b.md).",
+            ),
+        );
+        write_file(
+            &bundle_dir.join("behaviors/b.md"),
+            concept_with_fm("sources:\n  resource: ./deadlinks.md", "See [c](c.md)."),
+        );
+        write_file(
+            &bundle_dir.join("behaviors/c.md"),
+            concept_doc("Cycle back to [deadlinks](deadlinks.md)."),
+        );
+
+        // Default (`depth=1, direction=both`): reaches B (out/in) and C (in), excludes start.
+        assert_sorted_concept_paths(
+            &assert_explicit_matches_omitted(&bundle_dir, "behaviors/deadlinks.md", &[]),
+            &["behaviors/b.md", "behaviors/c.md"],
+        );
+        // `--direction out` at depth 1 reaches only B; depth 2 reaches B and C, excludes start.
+        assert_sorted_concept_paths(
+            &assert_explicit_matches_omitted(
+                &bundle_dir,
+                "behaviors/deadlinks",
+                &["--direction", "out"],
+            ),
+            &["behaviors/b.md"],
+        );
+        assert_sorted_concept_paths(
+            &assert_explicit_matches_omitted(
+                &bundle_dir,
+                "behaviors/deadlinks.md",
+                &["--depth", "2", "--direction", "out"],
+            ),
+            &["behaviors/b.md", "behaviors/c.md"],
+        );
+        // `--depth 2` with Concept ID (explicit and omitted) and larger depth terminate cleanly.
+        assert_sorted_concept_paths(
+            &assert_explicit_matches_omitted(&bundle_dir, "behaviors/deadlinks", &["--depth", "2"]),
+            &["behaviors/b.md", "behaviors/c.md"],
+        );
+        assert_sorted_concept_paths(
+            &assert_explicit_matches_omitted(
+                &bundle_dir,
+                "behaviors/deadlinks",
+                &["--depth", "10"],
+            ),
+            &["behaviors/b.md", "behaviors/c.md"],
+        );
+    }
+
+    // 2. Self-link only (`#fragment`, own file link, own path fields).
+    {
+        let temp = TempDir::new("links-self-only");
+        let bundle_dir = temp.child("docs");
+        write_file(
+            &bundle_dir.join("behaviors/deadlinks.md"),
+            concept_with_fm(
+                "resource: ./deadlinks.md#sec\nsuperseded_by: /behaviors/deadlinks.md",
+                "Self [frag](#sec) and [file](./deadlinks.md).",
+            ),
+        );
+
+        assert_no_concept_paths(&assert_explicit_matches_omitted(
+            &bundle_dir,
+            "behaviors/deadlinks.md",
+            &[],
+        ));
+        assert_no_concept_paths(&assert_explicit_matches_omitted(
+            &bundle_dir,
+            "behaviors/deadlinks.md",
+            &["--depth", "2"],
+        ));
+    }
+}
+
+#[test]
+fn ignored_references_and_excluded_files_do_not_create_edges_or_fail_traversal() {
+    let temp = TempDir::new("links-ignored-and-excluded");
+    let bundle_dir = temp.child("docs");
+    let outside_dir = temp.child("outside");
+
+    // External files including invalid UTF-8 to prove external symlinks are never read.
+    write_file(
+        &outside_dir.join("ext-concept.md"),
+        concept_doc("See [start](/behaviors/deadlinks.md)."),
+    );
+    write_file(&outside_dir.join("bad.md"), [0xff_u8, 0xfe]);
+
+    write_file(&bundle_dir.join("assets/diagram.svg"), "<svg/>\n");
+    create_dir(&bundle_dir.join("empty-dir"));
+
+    // Reserved, non-concept, dot-path, and malformed files linking TO the starting concepts.
+    write_file(
+        &bundle_dir.join("index.md"),
+        "---\nokf_version: \"0.3\"\ntype: Ignored\nresource: /behaviors/deadlinks.md\n---\nSee [start](behaviors/deadlinks.md) and [valid](behaviors/with-valid.md).\n",
+    );
+    write_file(
+        &bundle_dir.join("log.md"),
+        "# Log\n\nSee [start](behaviors/deadlinks.md) and [valid](behaviors/with-valid.md).\n",
+    );
+    write_file(
+        &bundle_dir.join("README.md"),
+        "See [start](behaviors/deadlinks.md) and [valid](behaviors/with-valid.md).\n",
+    );
+    write_file(
+        &bundle_dir.join("notes/no-type.md"),
+        "---\ntitle: Notes\nresource: /behaviors/deadlinks.md\n---\nSee [start](../behaviors/deadlinks.md) and [valid](../behaviors/with-valid.md).\n",
+    );
+    write_file(
+        &bundle_dir.join(".hidden/secret.md"),
+        concept_with_fm(
+            "resource: /behaviors/deadlinks.md",
+            "See [start](/behaviors/deadlinks.md).",
+        ),
+    );
+    write_file(&bundle_dir.join(".hidden/non-utf8.md"), [0xff_u8, 0xfe]);
+    write_file(
+        &bundle_dir.join("broken/unclosed.md"),
+        "---\ntype: Concept\nresource: /behaviors/deadlinks.md\n[start](/behaviors/deadlinks.md)\n",
+    );
+    write_file(
+        &bundle_dir.join("broken/invalid.md"),
+        "---\ntype: [unclosed\n---\nSee [start](/behaviors/deadlinks.md).\n",
+    );
+    write_file(
+        &bundle_dir.join("broken/dup.md"),
+        "---\ntype: A\ntype: B\n---\nSee [start](/behaviors/deadlinks.md).\n",
+    );
+    write_file(
+        &bundle_dir.join("broken/seq.md"),
+        "---\n- item\n---\nSee [start](/behaviors/deadlinks.md).\n",
+    );
+
+    #[cfg(unix)]
+    {
+        symlink(
+            outside_dir.join("ext-concept.md"),
+            &bundle_dir.join("ext-concept.md"),
+        );
+        symlink(&outside_dir, &bundle_dir.join("ext-dir"));
+    }
+
+    // Valid neighbor present in bundle, NOT validly linked from `ignored-only`.
+    write_file(
+        &bundle_dir.join("targets/valid-neighbor.md"),
+        concept_doc("# Neighbor"),
+    );
+
+    // 1. `ignored non-concept and broken references only` -> exit 0, empty stdout.
+    write_file(
+        &bundle_dir.join("behaviors/deadlinks.md"),
+        concept_with_fm(
+            "\
+resource: /assets/diagram.svg
+sources:
+  - resource: https://example.com/spec
+  - resource: mailto:alice@example.com
+  - resource: all queries in BigQuery project X
+  - resource: /missing.md
+  - resource: /index.md
+  - resource: /log.md
+  - resource: /README.md
+  - resource: /notes/no-type.md
+  - resource: /empty-dir/
+  - resource: /targets/Valid-Neighbor.md
+  - resource: /.hidden/secret.md
+  - resource: ../../outside/ext-concept.md
+  - resource: /ext-concept.md
+  - resource: /ext-dir/bad.md
+  - resource: /broken/dup.md
+  - resource: /broken/unclosed.md",
+            "\
+[broken](missing.md), [url](https://example.com), [asset](/assets/diagram.svg),
+[dir](/empty-dir/), [idx](/index.md), [log](/log.md), [readme](/README.md),
+[non-concept](/notes/no-type.md), [dot](/.hidden/secret.md),
+[outside](../../outside/ext-concept.md), [ext](/ext-concept.md),
+[bad-fm](/broken/dup.md), `[code](/targets/valid-neighbor.md)`,
+[[targets/valid-neighbor.md]].
+
+```markdown
+[fenced](/targets/valid-neighbor.md)
+```
+
+    [indented](/targets/valid-neighbor.md)",
+        ),
+    );
+
+    assert_no_concept_paths(&assert_explicit_matches_omitted(
+        &bundle_dir,
+        "behaviors/deadlinks.md",
+        &[],
+    ));
+
+    // 2. `adjacent concepts with ignored references and excluded files` -> exit 0, only valid
+    //    adjacent concepts (outgoing link/path-field + incoming link/path-field) listed.
+    write_file(
+        &bundle_dir.join("targets/valid-out-path.md"),
+        concept_doc("# Out Path"),
+    );
+    write_file(
+        &bundle_dir.join("behaviors/with-valid.md"),
+        concept_with_fm(
+            "\
+resource: /targets/valid-out-path.md
+sources:
+  - resource: https://example.com/spec
+  - resource: all queries in BigQuery project X
+  - resource: /assets/diagram.svg
+  - resource: /empty-dir/
+  - resource: /index.md
+  - resource: /README.md
+  - resource: /.hidden/secret.md
+  - resource: /ext-concept.md
+  - resource: /broken/dup.md
+superseded_by: /missing.md",
+            "See [broken](missing.md), [ext](https://example.com), and [valid](/targets/valid-neighbor.md).",
+        ),
+    );
+    write_file(
+        &bundle_dir.join("callers/valid-in.md"),
+        concept_doc("See [valid](../behaviors/with-valid.md)."),
+    );
+    write_file(
+        &bundle_dir.join("callers/valid-in-path.md"),
+        concept_with_fm("superseded_by: /behaviors/with-valid.md", "# In Path"),
+    );
+
+    assert_sorted_concept_paths(
+        &assert_explicit_matches_omitted(&bundle_dir, "behaviors/with-valid.md", &[]),
+        &[
+            "callers/valid-in-path.md",
+            "callers/valid-in.md",
+            "targets/valid-neighbor.md",
+            "targets/valid-out-path.md",
+        ],
+    );
+}
+
+#[test]
+fn output_is_sorted_by_unicode_code_point_and_handles_crlf_and_dash_prefixed_concepts() {
+    let temp = TempDir::new("links-sorting");
+    let bundle_dir = temp.child("docs");
+
+    write_file(
+        &bundle_dir.join("-start.md"),
+        "---\r\ntype: Concept\r\n---\r\n\r\n\
+[1](\u{65e5}\u{672c}\u{8a9e}.md) [2](z/last.md) [3](a/first.md) [4](a-b/hyphen.md) [5](B/upper.md)\r\n",
+    );
+    write_file(&bundle_dir.join("B/upper.md"), concept_doc("# B"));
+    write_file(&bundle_dir.join("a-b/hyphen.md"), concept_doc("# a-b"));
+    write_file(&bundle_dir.join("a/first.md"), concept_doc("# a"));
+    write_file(&bundle_dir.join("z/last.md"), concept_doc("# z"));
+    write_file(
+        &bundle_dir.join("\u{65e5}\u{672c}\u{8a9e}.md"),
+        concept_doc("# jp"),
+    );
+
+    let expected = &[
+        "B/upper.md",
+        "a-b/hyphen.md",
+        "a/first.md",
+        "z/last.md",
+        "\u{65e5}\u{672c}\u{8a9e}.md",
+    ];
+    // Dash-prefixed concept file is accessible via `./-start.md` and `/-start`.
+    assert_sorted_concept_paths(
+        &assert_explicit_matches_omitted(&bundle_dir, "./-start.md", &[]),
+        expected,
+    );
+    assert_sorted_concept_paths(
+        &assert_explicit_matches_omitted(&bundle_dir, "/-start", &[]),
+        expected,
+    );
+}
+
+// -----------------------------------------------------------------------------
+// Repository `docs/` bundle verification
+// -----------------------------------------------------------------------------
+
+#[test]
+fn repository_docs_bundle_traverses_check_deadlinks_with_all_directions_and_depth_2() {
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let docs_dir = repo_root.join("docs");
+    let before = fingerprint_tree(&docs_dir);
+
+    let assert_valid_sorted_paths = |output: &CliOutput| -> Vec<String> {
+        assert_eq!(
+            output.code,
+            Some(0),
+            "expected exit 0; stdout={:?}, stderr={:?}",
+            output.stdout,
+            output.stderr
+        );
+        assert!(
+            output.stderr.is_empty(),
+            "expected empty stderr, got {:?}",
+            output.stderr
+        );
+        assert!(
+            output.stdout.ends_with('\n'),
+            "expected LF-terminated stdout, got {:?}",
+            output.stdout
+        );
+        let paths: Vec<String> = output.stdout.lines().map(str::to_owned).collect();
+        let mut sorted_copy = paths.clone();
+        sorted_copy.sort();
+        assert_eq!(paths, sorted_copy, "paths must be sorted ascending");
+        let unique: BTreeSet<&str> = paths.iter().map(String::as_str).collect();
+        assert_eq!(unique.len(), paths.len(), "paths must be deduplicated");
+        for path in &paths {
+            assert!(path.ends_with(".md"), "must end with .md: {path}");
+            assert!(!path.starts_with("./"), "must not have leading ./: {path}");
+            assert_ne!(
+                path, "use-cases/check-deadlinks.md",
+                "starting concept must be excluded"
+            );
+            assert!(
+                !path.ends_with("/index.md") && path != "index.md",
+                "reserved index.md must be excluded: {path}"
+            );
+            assert!(
+                !path.ends_with("/log.md") && path != "log.md",
+                "reserved log.md must be excluded: {path}"
+            );
+        }
+        paths
+    };
+
+    // 1. `--direction out`
+    let out = run_okfq(
+        [
+            "links",
+            "--bundle",
+            "docs",
+            "use-cases/check-deadlinks",
+            "--direction",
+            "out",
+        ],
+        Some(&repo_root),
+    );
+    assert_sorted_concept_paths(
+        &out,
+        &[
+            "actors/developer.md",
+            "behaviors/deadlinks.md",
+            "constraints/specifications/okf-v0-3-conformance.md",
+        ],
+    );
+    let out_paths: BTreeSet<String> = assert_valid_sorted_paths(&out).into_iter().collect();
+
+    // 2. `--direction in`
+    let incoming = run_okfq(
+        [
+            "links",
+            "--bundle",
+            "docs",
+            "use-cases/check-deadlinks",
+            "--direction",
+            "in",
+        ],
+        Some(&repo_root),
+    );
+    let in_paths_vec = assert_valid_sorted_paths(&incoming);
+    for required in [
+        "designs/bundle-root-path-isolation.md",
+        "designs/explicit-error-handling.md",
+        "designs/pure-core-and-io-separation.md",
+    ] {
+        assert!(
+            in_paths_vec.iter().any(|path| path == required),
+            "expected incoming neighbor {required:?} in {in_paths_vec:#?}"
+        );
+    }
+    let in_paths: BTreeSet<String> = in_paths_vec.into_iter().collect();
+
+    // 3. `--direction both` (and omitted default + `.md` / `./` / `/` / omitted `--bundle` cwd).
+    let both = run_okfq(
+        [
+            "links",
+            "--bundle",
+            "docs",
+            "use-cases/check-deadlinks",
+            "--direction",
+            "both",
+        ],
+        Some(&repo_root),
+    );
+    let default_run = run_okfq(
+        ["links", "--bundle", "docs", "use-cases/check-deadlinks"],
+        Some(&repo_root),
+    );
+    let md_path_run = run_okfq(
+        [
+            "links",
+            "--bundle",
+            "docs",
+            "./use-cases/check-deadlinks.md",
+        ],
+        Some(&repo_root),
+    );
+    let root_id_run = run_okfq(
+        ["links", "--bundle", "docs", "/use-cases/check-deadlinks"],
+        Some(&repo_root),
+    );
+    let omitted_run = run_links_omitted(&docs_dir, "use-cases/check-deadlinks", &[]);
+
+    let both_paths: BTreeSet<String> = assert_valid_sorted_paths(&both).into_iter().collect();
+    let expected_union: BTreeSet<String> = out_paths.union(&in_paths).cloned().collect();
+    assert_eq!(both_paths, expected_union);
+    assert_eq!(both.stdout, default_run.stdout);
+    assert_eq!(both.stdout, md_path_run.stdout);
+    assert_eq!(both.stdout, root_id_run.stdout);
+    assert_eq!(both.stdout, omitted_run.stdout);
+
+    // 4. `--depth 2` (includes every 1-hop neighbor plus 2-hop neighbors like `rust-toolset.md`
+    //    and sibling use cases, excluding `use-cases/check-deadlinks.md` itself).
+    let depth2 = run_okfq(
+        [
+            "links",
+            "--bundle",
+            "docs",
+            "use-cases/check-deadlinks",
+            "--depth",
+            "2",
+        ],
+        Some(&repo_root),
+    );
+    let depth2_omitted =
+        run_links_omitted(&docs_dir, "use-cases/check-deadlinks", &["--depth", "2"]);
+    assert_eq!(depth2.stdout, depth2_omitted.stdout);
+    let depth2_paths: BTreeSet<String> = assert_valid_sorted_paths(&depth2).into_iter().collect();
+    assert!(
+        both_paths.is_subset(&depth2_paths),
+        "depth 2 must be a superset of depth 1"
+    );
+    for required in [
+        "constraints/local/rust-toolset.md",
+        "use-cases/find-concepts.md",
+        "use-cases/format-bundle.md",
+        "use-cases/traverse-links.md",
+        "use-cases/validate-bundle.md",
+    ] {
+        assert!(
+            depth2_paths.contains(required),
+            "expected 2-hop neighbor {required:?} in {depth2_paths:#?}"
+        );
+    }
+
+    let after = fingerprint_tree(&docs_dir);
+    assert_eq!(after, before, "querying docs/ must never mutate docs/");
+}
