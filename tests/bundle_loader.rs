@@ -421,7 +421,106 @@ fn excludes_external_target_symlinks_sibling_prefix_escapes_and_dangling_symlink
             .collect::<Vec<_>>(),
         vec!["index.md".to_owned()]
     );
+    assert_eq!(
+        snapshot
+            .external_symlinks()
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>(),
+        vec![
+            "ext-dir".to_owned(),
+            "ext-file.md".to_owned(),
+            "ext-hop.md".to_owned(),
+            "ext-invalid.md".to_owned(),
+            "ext-sibling.md".to_owned(),
+        ]
+    );
     assert!(check_deadlinks(&snapshot).is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn records_external_symlink_paths_case_sensitively_so_references_to_or_beneath_them_are_omitted() {
+    let temp = TempDir::new("external-symlink-references");
+    let bundle_dir = temp.child("bundle");
+    let outside_dir = temp.child("outside");
+
+    write_file(
+        &outside_dir.join("external.md"),
+        "[broken-outside](missing.md)\n",
+    );
+    write_file(
+        &outside_dir.join("nested/doc.md"),
+        "[broken-nested](missing.md)\n",
+    );
+    write_file(&bundle_dir.join(".hidden/secret.md"), "# Secret\n");
+
+    symlink(
+        outside_dir.join("external.md"),
+        &bundle_dir.join("ExtFile.md"),
+    );
+    symlink(&outside_dir, &bundle_dir.join("Sub/ExtDir"));
+    symlink("no-such-file.md", &bundle_dir.join("dangling.md"));
+    symlink(".hidden/secret.md", &bundle_dir.join("dot-link.md"));
+
+    write_file(
+        &bundle_dir.join("index.md"),
+        "\
+See [ext-file](ExtFile.md), [ext-dir](Sub/ExtDir/), [ext-nested](Sub/ExtDir/nested/doc.md),
+[case-mismatch-file](extfile.md), [case-mismatch-dir](Sub/extdir/nested/doc.md),
+[dangling](dangling.md), and [dot-link](dot-link.md).
+",
+    );
+    write_file(
+        &bundle_dir.join("Sub/concept.md"),
+        "\
+---
+type: Concept
+resource: /ExtFile.md
+sources:
+  - resource: ./ExtDir/nested/doc.md
+---
+
+# Concept
+",
+    );
+
+    let root = BundleRoot::new(&bundle_dir).expect("bundle root must validate");
+    let snapshot = load_bundle(&root).expect("bundle with external symlink references must load");
+
+    assert_eq!(
+        snapshot
+            .external_symlinks()
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>(),
+        vec!["ExtFile.md".to_owned(), "Sub/ExtDir".to_owned()]
+    );
+    assert_eq!(
+        check_deadlinks(&snapshot),
+        vec![
+            DeadLinkFinding {
+                source_path: "index.md".into(),
+                kind: ReferenceKind::MarkdownLink,
+                target: "extfile.md".into(),
+            },
+            DeadLinkFinding {
+                source_path: "index.md".into(),
+                kind: ReferenceKind::MarkdownLink,
+                target: "Sub/extdir/nested/doc.md".into(),
+            },
+            DeadLinkFinding {
+                source_path: "index.md".into(),
+                kind: ReferenceKind::MarkdownLink,
+                target: "dangling.md".into(),
+            },
+            DeadLinkFinding {
+                source_path: "index.md".into(),
+                kind: ReferenceKind::MarkdownLink,
+                target: "dot-link.md".into(),
+            },
+        ]
+    );
 }
 
 #[cfg(unix)]

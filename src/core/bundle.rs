@@ -31,7 +31,8 @@ pub fn is_markdown_path(bundle_relative_path: &str) -> bool {
 }
 
 /// Case-preserving in-memory snapshot of an OKF bundle's directories, files,
-/// and UTF-8 Markdown file contents, keyed by bundle-relative paths.
+/// UTF-8 Markdown file contents, and external-target symbolic link paths, keyed by
+/// bundle-relative paths.
 ///
 /// Paths use forward-slash (`/`) separators without leading or trailing slashes.
 /// The empty path `""` denotes the bundle root directory itself.
@@ -40,6 +41,7 @@ pub struct BundleSnapshot {
     directories: BTreeSet<String>,
     files: BTreeSet<String>,
     markdown_files: BTreeMap<String, String>,
+    external_symlinks: BTreeSet<String>,
 }
 
 impl BundleSnapshot {
@@ -80,6 +82,21 @@ impl BundleSnapshot {
         self.markdown_files.insert(normalized, content.into());
     }
 
+    /// Records the exact case-preserving bundle-relative path of a symbolic link whose canonical
+    /// target lies outside the canonical bundle root, together with its ancestor directories.
+    ///
+    /// External-target symbolic links are never read or descended into and are excluded from
+    /// in-bundle `files`, `directories`, and `markdown_files`; recording their bundle-relative
+    /// paths allows [`crate::core::check_deadlinks`] to classify in-bundle references resolving
+    /// to or beneath them as external (`REQ-DL-04`, `REQ-DL-06`).
+    pub fn insert_external_symlink(&mut self, path: impl AsRef<str>) {
+        let Some(normalized) = normalize_snapshot_path(path.as_ref()) else {
+            return;
+        };
+        self.insert_parent_directories(&normalized);
+        self.external_symlinks.insert(normalized);
+    }
+
     /// Returns all recorded bundle-relative directory paths in deterministic sorted order.
     #[must_use]
     pub fn directories(&self) -> &BTreeSet<String> {
@@ -98,6 +115,42 @@ impl BundleSnapshot {
     #[must_use]
     pub fn markdown_files(&self) -> &BTreeMap<String, String> {
         &self.markdown_files
+    }
+
+    /// Returns all recorded bundle-relative paths of symbolic links pointing outside the
+    /// canonical bundle root in deterministic sorted order.
+    #[must_use]
+    pub fn external_symlinks(&self) -> &BTreeSet<String> {
+        &self.external_symlinks
+    }
+
+    /// Returns `true` when `path` matches a recorded external-target symbolic link path
+    /// case-sensitively or lies beneath one on a `/` segment boundary, without traversing any
+    /// dot-path segment beforehand.
+    #[must_use]
+    pub fn resolves_through_external_symlink(&self, path: &str) -> bool {
+        if path.is_empty() || self.external_symlinks.is_empty() {
+            return false;
+        }
+
+        for (slash_idx, _) in path.match_indices('/') {
+            let Some(prefix) = path.get(..slash_idx) else {
+                return false;
+            };
+            let segment = prefix.rsplit('/').next().unwrap_or(prefix);
+            if is_dot_path_segment(segment) {
+                return false;
+            }
+            if self.external_symlinks.contains(prefix) {
+                return true;
+            }
+        }
+
+        let last_segment = path.rsplit('/').next().unwrap_or(path);
+        if is_dot_path_segment(last_segment) {
+            return false;
+        }
+        self.external_symlinks.contains(path)
     }
 
     /// Returns `true` when `path` matches an existing non-dot-path file entry case-sensitively.
@@ -227,5 +280,35 @@ mod tests {
         assert!(!snapshot.contains_directory(".hidden"));
         assert!(!snapshot.has_target(".hidden/note.md", false));
         assert!(!snapshot.has_target(".hidden", true));
+    }
+
+    #[test]
+    fn snapshot_tracks_external_symlinks_case_sensitively_on_segment_boundaries() {
+        let mut snapshot = BundleSnapshot::new();
+        snapshot.insert_external_symlink("ext-file.md");
+        snapshot.insert_external_symlink("sub/ExtDir");
+        snapshot.insert_external_symlink(".hidden/ext-in-dot");
+
+        assert!(snapshot.contains_directory("sub"));
+        assert!(!snapshot.contains_file("ext-file.md"));
+        assert!(!snapshot.contains_directory("sub/ExtDir"));
+        assert!(!snapshot.has_target("ext-file.md", false));
+        assert!(!snapshot.has_target("sub/ExtDir", true));
+
+        assert!(snapshot.resolves_through_external_symlink("ext-file.md"));
+        assert!(snapshot.resolves_through_external_symlink("sub/ExtDir"));
+        assert!(snapshot.resolves_through_external_symlink("sub/ExtDir/nested.md"));
+        assert!(snapshot.resolves_through_external_symlink("sub/ExtDir/a/b/c.md"));
+        assert!(snapshot.resolves_through_external_symlink("sub/ExtDir/.hidden/file.md"));
+
+        // Case mismatches, segment-prefix collisions, empty paths, and dot-path prefixes must not match.
+        assert!(!snapshot.resolves_through_external_symlink(""));
+        assert!(!snapshot.resolves_through_external_symlink("Ext-File.md"));
+        assert!(!snapshot.resolves_through_external_symlink("sub/extdir"));
+        assert!(!snapshot.resolves_through_external_symlink("sub/extdir/nested.md"));
+        assert!(!snapshot.resolves_through_external_symlink("sub/ExtDir-other.md"));
+        assert!(!snapshot.resolves_through_external_symlink("sub/ExtDir-other/nested.md"));
+        assert!(!snapshot.resolves_through_external_symlink(".hidden/ext-in-dot"));
+        assert!(!snapshot.resolves_through_external_symlink(".hidden/ext-in-dot/a.md"));
     }
 }

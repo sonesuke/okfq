@@ -25,11 +25,12 @@ impl fmt::Display for DeadLinkFinding {
 
 /// Checks all in-bundle Markdown links and concept OKF path fields in `snapshot` and returns all
 /// broken in-bundle targets in deterministic order (`REQ-DL-02`, `REQ-DL-03`, `REQ-DL-04`,
-/// `REQ-DL-05`, `REQ-DL-07`).
+/// `REQ-DL-05`, `REQ-DL-06`, `REQ-DL-07`).
 ///
 /// Valid in-bundle targets (concepts, non-concept `.md` files, assets, and directories), external
 /// URLs with URI schemes, non-followable `sources[].resource` scope descriptors, and paths
-/// resolving outside the bundle root via `..` are omitted.
+/// resolving outside the bundle root (lexically via `..` or through a recorded external-target
+/// symbolic link path) are omitted.
 #[must_use]
 pub fn check_deadlinks(snapshot: &BundleSnapshot) -> Vec<DeadLinkFinding> {
     let mut findings = Vec::new();
@@ -46,13 +47,19 @@ pub fn check_deadlinks(snapshot: &BundleSnapshot) -> Vec<DeadLinkFinding> {
                     ResolvedReference::ExternalUrl
                     | ResolvedReference::ScopeDescriptor
                     | ResolvedReference::ExternalPath => false,
-                    ResolvedReference::DotPath { .. }
-                    | ResolvedReference::InvalidPercentEncoding
-                    | ResolvedReference::InvalidPath => true,
+                    ResolvedReference::DotPath { normalized_path } => {
+                        !snapshot.resolves_through_external_symlink(&normalized_path)
+                    }
+                    ResolvedReference::InvalidPercentEncoding | ResolvedReference::InvalidPath => {
+                        true
+                    }
                     ResolvedReference::InBundle {
                         path,
                         require_directory,
-                    } => !snapshot.has_target(&path, require_directory),
+                    } => {
+                        !snapshot.resolves_through_external_symlink(&path)
+                            && !snapshot.has_target(&path, require_directory)
+                    }
                 };
 
             if is_broken {
@@ -692,6 +699,63 @@ See [broken body link](missing-after-dup.md).
                     source_path: "behaviors/unclosed.md".into(),
                     kind: ReferenceKind::MarkdownLink,
                     target: "missing-after-rule.md".into(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn omits_references_resolving_to_or_beneath_external_symlinks_case_sensitively() {
+        let mut bundle = BundleSnapshot::new();
+        bundle.insert_external_symlink("ext-file.md");
+        bundle.insert_external_symlink("sub/ExtDir");
+        bundle.insert_markdown(
+            "index.md",
+            "\
+See [ext-file](ext-file.md), [ext-file-frag](/ext-file.md#top),
+[ext-dir](sub/ExtDir), [ext-dir-slash](sub/ExtDir/),
+[ext-child](/sub/ExtDir/nested/guide.md#sec), [ext-dot](sub/ExtDir/.hidden/note.md),
+[case-mismatch](sub/extdir/nested.md), and [prefix-collision](sub/ExtDir-other.md).
+",
+        );
+        bundle.insert_markdown(
+            "sub/concept.md",
+            "\
+---
+type: Attested Computation
+resource: ../ext-file.md
+sources:
+  - resource: ./ExtDir/table.sql
+  - resource: ./extdir/case-wrong.sql
+computation: /sub/ExtDir/query.sql
+executor:
+  resource: ExtDir/
+attester:
+  resource: /ext-file.md
+superseded_by: ./ExtDir/v2.md
+---
+
+# Concept
+",
+        );
+
+        assert_eq!(
+            check_deadlinks(&bundle),
+            vec![
+                DeadLinkFinding {
+                    source_path: "index.md".into(),
+                    kind: ReferenceKind::MarkdownLink,
+                    target: "sub/extdir/nested.md".into(),
+                },
+                DeadLinkFinding {
+                    source_path: "index.md".into(),
+                    kind: ReferenceKind::MarkdownLink,
+                    target: "sub/ExtDir-other.md".into(),
+                },
+                DeadLinkFinding {
+                    source_path: "sub/concept.md".into(),
+                    kind: ReferenceKind::SourcesResource,
+                    target: "./extdir/case-wrong.sql".into(),
                 },
             ]
         );

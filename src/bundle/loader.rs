@@ -19,10 +19,14 @@ use crate::core::bundle::{BundleSnapshot, is_dot_path_segment, is_markdown_path}
 /// - Entries whose filename starts with `.` are skipped without being read or descended into
 ///   (OKF v0.3 Section 3.2).
 /// - Symbolic links are followed only when `std::fs::canonicalize` resolves them to a non-dot
-///   path inside the canonical bundle root; links resolving outside the root, into a dot-path, or
-///   failing canonicalization (such as dangling links or symlink loops) are skipped without
-///   reading or descending into them. Active canonical directories on the traversal stack are
-///   tracked so symbolic link cycles terminate cleanly.
+///   path inside the canonical bundle root. Symbolic links whose canonical target lies outside
+///   the canonical bundle root are recorded on [`BundleSnapshot`] by their exact case-preserving
+///   bundle-relative path without reading or descending into the external target so
+///   [`crate::core::check_deadlinks`] can classify references resolving to or beneath them as
+///   external (`REQ-DL-04`, `REQ-DL-06`). Symbolic links targeting in-bundle dot-paths or failing
+///   canonicalization (such as dangling links or symlink loops) are skipped without reading,
+///   descending, or recording. Active canonical directories on the traversal stack are tracked so
+///   symbolic link cycles terminate cleanly.
 /// - Entry names are recorded exactly as reported by [`DirEntry::file_name`], preserving case for
 ///   consistent case-sensitive target matching across case-sensitive and case-insensitive
 ///   filesystems.
@@ -136,20 +140,32 @@ fn walk_directory(
                 &entry_diagnostic_path,
                 &relative_path,
             )?;
-        } else if file_type.is_symlink()
-            && let Some(target) = resolve_in_bundle_link(root, &entry_path)
-        {
-            let target_type = fs::symlink_metadata(&target)
-                .map_err(|source| OperationalError::EntryUnreadable {
-                    path: entry_diagnostic_path.clone(),
-                    source,
-                })?
-                .file_type();
-            if target_type.is_dir() {
-                snapshot.insert_directory(&relative_path);
-                descend_directory(root, target, &relative_path, snapshot, active_directories)?;
-            } else if target_type.is_file() {
-                record_file(snapshot, &target, &entry_diagnostic_path, &relative_path)?;
+        } else if file_type.is_symlink() {
+            match resolve_symlink(root, &entry_path) {
+                SymlinkResolution::InBundle(target) => {
+                    let target_type = fs::symlink_metadata(&target)
+                        .map_err(|source| OperationalError::EntryUnreadable {
+                            path: entry_diagnostic_path.clone(),
+                            source,
+                        })?
+                        .file_type();
+                    if target_type.is_dir() {
+                        snapshot.insert_directory(&relative_path);
+                        descend_directory(
+                            root,
+                            target,
+                            &relative_path,
+                            snapshot,
+                            active_directories,
+                        )?;
+                    } else if target_type.is_file() {
+                        record_file(snapshot, &target, &entry_diagnostic_path, &relative_path)?;
+                    }
+                }
+                SymlinkResolution::External => {
+                    snapshot.insert_external_symlink(&relative_path);
+                }
+                SymlinkResolution::Skip => {}
             }
         }
     }
@@ -204,31 +220,46 @@ fn record_file(
     Ok(())
 }
 
-/// Resolves the symbolic link at `link_path` through `std::fs::canonicalize` and returns its
-/// canonical target only when the target is a non-dot UTF-8 path inside the canonical bundle root.
-fn resolve_in_bundle_link(root: &BundleRoot, link_path: &Path) -> Option<PathBuf> {
+/// Classification of a symbolic link encountered during bundle traversal.
+enum SymlinkResolution {
+    /// Canonical target is a non-dot UTF-8 path inside the canonical bundle root.
+    InBundle(PathBuf),
+    /// Canonical target lies outside the canonical bundle root.
+    External,
+    /// Link failed canonicalization (for example dangling or `ELOOP`), or resolved to a dot-path
+    /// or non-UTF-8 path inside the bundle root.
+    Skip,
+}
+
+/// Resolves the symbolic link at `link_path` through `std::fs::canonicalize` and classifies it
+/// without reading or descending into external targets.
+fn resolve_symlink(root: &BundleRoot, link_path: &Path) -> SymlinkResolution {
     // Per docs/designs/bundle-root-path-isolation.md, symbolic links that fail canonicalization
     // (such as dangling links or symlink loops) are skipped without reading or descending.
     let Ok(target) = fs::canonicalize(link_path) else {
-        return None;
+        return SymlinkResolution::Skip;
     };
     if !root.contains(&target) {
-        return None;
+        return SymlinkResolution::External;
     }
     let Ok(relative) = root.strip_canonical_root(&target) else {
-        return None;
+        return SymlinkResolution::Skip;
     };
     for component in relative.components() {
         match component {
             Component::Normal(segment) => {
-                let name = segment.to_str()?;
+                let Some(name) = segment.to_str() else {
+                    return SymlinkResolution::Skip;
+                };
                 if is_dot_path_segment(name) {
-                    return None;
+                    return SymlinkResolution::Skip;
                 }
             }
             Component::CurDir => {}
-            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return None,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return SymlinkResolution::Skip;
+            }
         }
     }
-    Some(target)
+    SymlinkResolution::InBundle(target)
 }
