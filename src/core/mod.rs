@@ -1,6 +1,6 @@
 //! Pure OKF v0.3 parsing, validation, canonical YAML 1.2 frontmatter and Markdown/GFM table
-//! formatting, reference extraction, URI resolution, dead-link checking, and concept filtering
-//! core.
+//! formatting, reference extraction, URI resolution, dead-link checking, concept filtering, and
+//! bundle concept-graph traversal core.
 //!
 //! All modules under `core` operate exclusively on explicit in-memory inputs and return
 //! deterministic typed outputs without performing filesystem, environment, process, stdio, or
@@ -12,6 +12,7 @@ pub mod deadlinks;
 pub mod find;
 pub mod frontmatter;
 pub mod frontmatter_format;
+pub mod links;
 pub mod markdown_format;
 pub mod reference;
 pub mod timestamp;
@@ -37,6 +38,10 @@ pub use crate::core::frontmatter::{
 pub use crate::core::frontmatter_format::{
     FormatError, FormatErrorCause, FormattedFrontmatter, extract_and_format_frontmatter,
     format_frontmatter, format_frontmatter_block, format_frontmatter_yaml, format_yaml_mapping,
+};
+pub use crate::core::links::{
+    ConceptGraph, Depth, DepthErrorKind, EdgeFilter, EdgeKind, LinkDirection, LinksQuery,
+    LinksQueryError, RawLinksQuery, UnknownConceptReason, resolve_starting_concept, traverse_links,
 };
 pub use crate::core::markdown_format::{display_width, format_markdown_body};
 pub use crate::core::reference::{
