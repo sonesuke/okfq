@@ -1,16 +1,17 @@
 //! Thin CLI adapter wiring `okfq deadlinks [--bundle <path>]`, `okfq validate [--bundle <path>]`,
 //! `okfq format [--bundle <path>] [--check]`,
 //! `okfq find [--bundle <path>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale]`,
-//! and `okfq links [--bundle <path>] <concept> [--depth <n>] [--direction <dir>] [--edge <kind>]`
+//! `okfq links [--bundle <path>] <concept> [--depth <n>] [--direction <dir>] [--edge <kind>]`,
+//! and `okfq toc [--bundle <path>] [<subdir>] [--depth <n>]`
 //! to `okfq::bundle` and `okfq::core`.
 //!
 //! This adapter handles command-line argument parsing, resolving omitted `--bundle` to the current
 //! working directory (`.`), reading the current UTC timestamp once per `find` invocation via
 //! `std::time::SystemTime::now()`, delegating read-only bundle loading, pure core checking /
-//! formatting / filtering / graph traversal, and scoped bundle-confined writing (solely in
-//! `format` write mode) to the library, formatting output to standard output and operational
-//! errors to standard error, and mapping outcomes to exit statuses `0`, `1`, and `2` without
-//! panicking.
+//! formatting / filtering / graph traversal / TOC rendering, and scoped bundle-confined writing
+//! (solely in `format` write mode) to the library, formatting output to standard output and
+//! operational errors to standard error, and mapping outcomes to exit statuses `0`, `1`, and `2`
+//! without panicking.
 
 mod args;
 
@@ -26,8 +27,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use okfq::bundle::write_formatted_bundle;
 use okfq::{
     BundleRoot, BundleSnapshot, DeadLinkFinding, FindQuery, FindQueryError, FormatError,
-    LinksQuery, LinksQueryError, OperationalError, UtcTimestamp, ValidationFinding,
-    check_deadlinks, find_concepts, format_bundle, load_bundle, traverse_links, validate_bundle,
+    LinksQuery, LinksQueryError, OperationalError, TocQuery, TocQueryError, UtcTimestamp,
+    ValidationFinding, check_deadlinks, find_concepts, format_bundle, load_bundle,
+    render_bundle_toc, traverse_links, validate_bundle,
 };
 
 use crate::cli::args::{Command, USAGE, UsageError, parse_args};
@@ -80,6 +82,7 @@ enum CommandOutcome {
     Format(Vec<FormatFinding>),
     Find(Vec<String>),
     Links(Vec<String>),
+    Toc(String),
 }
 
 /// Validated bundle root and in-memory snapshot loaded for one CLI invocation.
@@ -118,6 +121,9 @@ enum CliError {
     /// Invalid `links` traversal options or starting `<concept>` (`docs/behaviors/links.md`,
     /// `REQ-LNK-02`, `REQ-LNK-05`, `REQ-LNK-07`).
     LinksQuery(LinksQueryError),
+    /// Invalid `toc` depth option or `<subdir>` target (`docs/behaviors/toc.md`,
+    /// `REQ-TOC-02`, `REQ-TOC-03`, `REQ-TOC-07`).
+    TocQuery(TocQueryError),
     /// The host system clock could not be converted into a UTC timestamp.
     SystemClock(SystemClockError),
     /// The current working directory could not be resolved or read when `--bundle` was omitted.
@@ -135,6 +141,7 @@ impl fmt::Display for CliError {
             Self::Usage(error) => write!(f, "error: {error}\n{USAGE}"),
             Self::FindQuery(error) => write!(f, "error: {error}"),
             Self::LinksQuery(error) => write!(f, "error: {error}"),
+            Self::TocQuery(error) => write!(f, "error: {error}"),
             Self::SystemClock(error) => write!(f, "error: cannot read current UTC time: {error}"),
             Self::CurrentDirUnresolvable { path: None, source } => write!(
                 f,
@@ -159,6 +166,7 @@ impl Error for CliError {
             Self::Usage(error) => Some(error),
             Self::FindQuery(error) => Some(error),
             Self::LinksQuery(error) => Some(error),
+            Self::TocQuery(error) => Some(error),
             Self::SystemClock(error) => Some(error),
             Self::CurrentDirUnresolvable { source, .. } => Some(source),
             Self::Bundle(error) => Some(error),
@@ -170,13 +178,14 @@ impl Error for CliError {
 /// writers.
 ///
 /// Returns `Ok(ExitCode)` with status `0` (no blocking findings, including `validate` warnings
-/// written to `stdout`, `format` write mode when all in-bundle `.md` files format cleanly, and
-/// every valid `find` or `links` invocation with zero or more concept paths written to `stdout`),
+/// written to `stdout`, `format` write mode when all in-bundle `.md` files format cleanly, every
+/// valid `find` or `links` invocation with zero or more concept paths written to `stdout`, and
+/// every valid `toc` invocation with a nested Markdown bullet list or empty `stdout`),
 /// `1` (blocking findings written to `stdout`: broken links for `deadlinks`, conformance errors
 /// alongside any warnings for `validate`, unformatted files in `format --check`, or formatting
-/// errors for `format`), or `2` (operational, `find` / `links` query, or CLI usage diagnostic
-/// written to `stderr`). Returns `Err(io::Error)` only if writing diagnostics to `stderr` itself
-/// fails.
+/// errors for `format`), or `2` (operational, `find` / `links` / `toc` query, or CLI usage
+/// diagnostic written to `stderr`). Returns `Err(io::Error)` only if writing diagnostics to
+/// `stderr` itself fails.
 pub fn run<I, WOut, WErr>(
     args: I,
     stdout: &mut WOut,
@@ -237,6 +246,7 @@ where
         CommandOutcome::Find(paths) | CommandOutcome::Links(paths) => {
             emit_lines(&paths, EXIT_OK, "concept paths", stdout, stderr)
         }
+        CommandOutcome::Toc(rendered) => emit_text(&rendered, "table of contents", stdout, stderr),
     }
 }
 
@@ -302,6 +312,15 @@ where
             let loaded = load_command_bundle(bundle, get_cwd)?;
             let paths = traverse_links(&loaded.snapshot, &query).map_err(CliError::LinksQuery)?;
             Ok(CommandOutcome::Links(paths))
+        }
+        Command::Toc { bundle, query } => {
+            // Validate TOC options from the command line before touching the filesystem
+            // (`docs/behaviors/toc.md`).
+            let query = TocQuery::from_raw(query).map_err(CliError::TocQuery)?;
+            let loaded = load_command_bundle(bundle, get_cwd)?;
+            let rendered =
+                render_bundle_toc(&loaded.snapshot, &query).map_err(CliError::TocQuery)?;
+            Ok(CommandOutcome::Toc(rendered))
         }
     }
 }
@@ -415,6 +434,37 @@ fn write_lines<T: fmt::Display>(stdout: &mut impl Write, lines: &[T]) -> io::Res
     stdout.flush()
 }
 
+fn emit_text<WOut, WErr>(
+    text: &str,
+    kind_label: &str,
+    stdout: &mut WOut,
+    stderr: &mut WErr,
+) -> Result<ExitCode, io::Error>
+where
+    WOut: Write,
+    WErr: Write,
+{
+    if text.is_empty() {
+        return Ok(ExitCode::from(EXIT_OK));
+    }
+
+    if let Err(io_err) = write_text(stdout, text) {
+        writeln!(
+            stderr,
+            "error: failed to write {kind_label} to standard output: {io_err}"
+        )?;
+        stderr.flush()?;
+        return Ok(ExitCode::from(EXIT_OPERATIONAL_ERROR));
+    }
+
+    Ok(ExitCode::from(EXIT_OK))
+}
+
+fn write_text(stdout: &mut impl Write, text: &str) -> io::Result<()> {
+    stdout.write_all(text.as_bytes())?;
+    stdout.flush()
+}
+
 #[cfg(test)]
 mod tests {
     use std::error::Error;
@@ -425,8 +475,8 @@ mod tests {
     use std::time::{Duration, UNIX_EPOCH};
 
     use okfq::{
-        DepthErrorKind, FindQueryError, FrontmatterError, LinksQueryError, UnknownConceptReason,
-        UtcTimestamp,
+        DepthErrorKind, FindQueryError, FrontmatterError, LinksQueryError, TocDepthErrorKind,
+        TocQueryError, TocSubdirErrorKind, UnknownConceptReason, UtcTimestamp,
     };
 
     use super::{
@@ -476,6 +526,8 @@ mod tests {
             vec!["okfq", "find", "--tag", "okfq"],
             vec!["okfq", "links", "use-cases/check-deadlinks"],
             vec!["okfq", "links", "use-cases/check-deadlinks", "--depth", "2"],
+            vec!["okfq", "toc"],
+            vec!["okfq", "toc", "constraints", "--depth", "0"],
         ] {
             let mut stdout = Vec::new();
             let mut stderr = Vec::new();
@@ -505,7 +557,7 @@ mod tests {
 
     #[test]
     fn invalid_usage_exits_2_with_usage_on_stderr_and_empty_stdout() {
-        for subcommand in ["deadlinks", "validate", "format", "find", "links"] {
+        for subcommand in ["deadlinks", "validate", "format", "find", "links", "toc"] {
             let mut stdout = Vec::new();
             let mut stderr = Vec::new();
 
@@ -525,6 +577,7 @@ mod tests {
             assert!(err_text.contains("okfq format [--bundle <path>] [--check]"));
             assert!(err_text.contains("okfq find [--bundle <path>]"));
             assert!(err_text.contains("okfq links [--bundle <path>] <concept>"));
+            assert!(err_text.contains("okfq toc [--bundle <path>] [<subdir>] [--depth <n>]"));
         }
     }
 
@@ -562,6 +615,21 @@ mod tests {
         assert!(links_fm_err.source().is_some());
         assert!(links_fm_err.source().and_then(Error::source).is_some());
         assert!(links_fm_err.to_string().contains("broken.md"));
+
+        let toc_depth_err = CliError::TocQuery(TocQueryError::InvalidDepth {
+            value: "-1".into(),
+            kind: TocDepthErrorKind::Negative,
+        });
+        assert!(toc_depth_err.source().is_some());
+        assert!(toc_depth_err.to_string().contains("--depth"));
+        assert!(toc_depth_err.to_string().contains("'-1'"));
+
+        let toc_subdir_err = CliError::TocQuery(TocQueryError::InvalidSubdir {
+            subdir: "missing".into(),
+            kind: TocSubdirErrorKind::Missing,
+        });
+        assert!(toc_subdir_err.source().is_some());
+        assert!(toc_subdir_err.to_string().contains("missing"));
 
         let clock_err = CliError::SystemClock(SystemClockError::OutOfRange);
         assert!(clock_err.source().is_some());
@@ -639,7 +707,7 @@ mod tests {
         std::fs::write(unformatted_dir.join("note.md"), "#   Heading\n")
             .expect("unformatted fixture writable");
 
-        let cases: [(&[&str], &PathBuf, u8, &str); 7] = [
+        let cases: [(&[&str], &PathBuf, u8, &str); 8] = [
             (
                 &["deadlinks"],
                 &deadlinks_dir,
@@ -682,6 +750,7 @@ mod tests {
                 EXIT_OK,
                 "actors/developer.md\n",
             ),
+            (&["toc", "--depth", "0"], &docs_dir, EXIT_OK, "- actors/\n"),
         ];
 
         for (cmd_args, dir, expected_ok_code, expected_substring) in cases {
@@ -1057,5 +1126,99 @@ mod tests {
         assert!(miss_out.is_empty());
         let miss_err_text = String::from_utf8(miss_err).expect("UTF-8 stderr");
         assert!(miss_err_text.contains("no-such-concept"));
+    }
+
+    #[test]
+    fn toc_validates_depth_before_touching_filesystem_and_does_not_read_clock() {
+        // Invalid `--depth` fails from CLI alone without resolving cwd or reading the clock.
+        for (argv, expected_val) in [
+            (vec!["okfq", "toc", "--depth", "-1"], "'-1'"),
+            (vec!["okfq", "toc", "--depth=abc"], "'abc'"),
+            (vec!["okfq", "toc", "missing", "--depth="], "''"),
+        ] {
+            let mut stdout = Vec::new();
+            let mut stderr = Vec::new();
+            let code = run_with_env(
+                os_args(&argv),
+                || Err(io::Error::new(io::ErrorKind::NotFound, "cwd must not run")),
+                || Err(SystemClockError::OutOfRange),
+                &mut stdout,
+                &mut stderr,
+            )
+            .expect("stderr writable");
+            assert_eq!(code, ExitCode::from(EXIT_OPERATIONAL_ERROR));
+            assert!(stdout.is_empty());
+            let err_text = String::from_utf8(stderr).expect("UTF-8 stderr");
+            assert!(err_text.contains("--depth"));
+            assert!(err_text.contains(expected_val));
+        }
+
+        // Valid `toc` never invokes `get_now`, returns empty stdout + exit 0 for concept-free
+        // directories (without touching stdout), emits deterministic nested Markdown + exit 0 for
+        // populated directories (accepting `--depth 0`), and exits 2 + stderr diagnostic for
+        // invalid `<subdir>`.
+        let temp =
+            TempTestDir(std::env::temp_dir().join(format!("okfq-cli-toc-{}", std::process::id())));
+        let empty_dir = temp.0.join("empty");
+        let bundle_dir = temp.0.join("bundle");
+        std::fs::create_dir_all(&empty_dir).expect("empty dir creatable");
+        std::fs::create_dir_all(bundle_dir.join("sub")).expect("sub dir creatable");
+        std::fs::write(
+            bundle_dir.join("root.md"),
+            "---\ntype: Concept\ntitle: Root\ndescription: Top entry.\n---\n",
+        )
+        .expect("root fixture writable");
+        std::fs::write(
+            bundle_dir.join("sub/child.md"),
+            "---\ntype: Concept\ntitle: Child\n---\n",
+        )
+        .expect("child fixture writable");
+
+        // Empty TOC does not even write to stdout (succeeds with FailingWriter).
+        let mut empty_err = Vec::new();
+        let empty_code = run_with_env(
+            os_args(&["okfq", "toc"]),
+            || Ok(empty_dir),
+            || Err(SystemClockError::OutOfRange),
+            &mut FailingWriter,
+            &mut empty_err,
+        )
+        .expect("stderr writable");
+        assert_eq!(empty_code, ExitCode::from(EXIT_OK));
+        assert!(empty_err.is_empty());
+
+        // `--depth 0` lists direct concepts and unexpanded concept-bearing child directory names.
+        let mut depth0_out = Vec::new();
+        let mut depth0_err = Vec::new();
+        let depth0_code = run_with_env(
+            os_args(&["okfq", "toc", "--depth", "0"]),
+            || Ok(bundle_dir.clone()),
+            || Err(SystemClockError::OutOfRange),
+            &mut depth0_out,
+            &mut depth0_err,
+        )
+        .expect("stdout writable");
+        assert_eq!(depth0_code, ExitCode::from(EXIT_OK));
+        assert_eq!(
+            String::from_utf8(depth0_out).expect("UTF-8 stdout"),
+            "- [Root](root.md) - Top entry.\n- sub/\n"
+        );
+        assert!(depth0_err.is_empty());
+
+        // Invalid `<subdir>` exits 2 with empty stdout and diagnostic naming `<subdir>`.
+        let mut miss_out = Vec::new();
+        let mut miss_err = Vec::new();
+        let miss_code = run_with_env(
+            os_args(&["okfq", "toc", "no-such-dir"]),
+            || Ok(bundle_dir),
+            || Err(SystemClockError::OutOfRange),
+            &mut miss_out,
+            &mut miss_err,
+        )
+        .expect("stderr writable");
+        assert_eq!(miss_code, ExitCode::from(EXIT_OPERATIONAL_ERROR));
+        assert!(miss_out.is_empty());
+        let miss_err_text = String::from_utf8(miss_err).expect("UTF-8 stderr");
+        assert!(miss_err_text.contains("no-such-dir"));
     }
 }
