@@ -912,18 +912,7 @@ fn validate_timestamp(
         return;
     }
 
-    let extracted = match value {
-        YamlValue::String(text) => Some(text.as_str()),
-        YamlValue::Tagged { tag, value: inner } if is_yaml_timestamp_tag(tag) => {
-            match inner.as_ref() {
-                YamlValue::String(text) => Some(text.as_str()),
-                _ => None,
-            }
-        }
-        _ => None,
-    };
-
-    match extracted {
+    match value.as_timestamp_str() {
         Some(text) if is_okf_timestamp(text) => {}
         Some(text) => {
             let message = if is_stale_after {
@@ -964,16 +953,7 @@ fn validate_timestamp(
 /// Returns `true` when `value` is treated as equivalent to an absent key (`SPEC.md` Section 11.2):
 /// `null`, empty string `""`, or empty sequence `[]`.
 fn is_absent_value(value: &YamlValue) -> bool {
-    match value {
-        YamlValue::Null => true,
-        YamlValue::String(text) => text.is_empty(),
-        YamlValue::Sequence(items) => items.is_empty(),
-        _ => false,
-    }
-}
-
-fn is_yaml_timestamp_tag(tag: &str) -> bool {
-    matches!(tag, "tag:yaml.org,2002:timestamp" | "!!timestamp")
+    value.is_absent()
 }
 
 fn is_okf_version_string(text: &str) -> bool {

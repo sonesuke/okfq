@@ -1,5 +1,6 @@
 //! Pure OKF v0.3 parsing, validation, canonical YAML 1.2 frontmatter and Markdown/GFM table
-//! formatting, reference extraction, URI resolution, and dead-link checking core.
+//! formatting, reference extraction, URI resolution, dead-link checking, and concept filtering
+//! core.
 //!
 //! All modules under `core` operate exclusively on explicit in-memory inputs and return
 //! deterministic typed outputs without performing filesystem, environment, process, stdio, or
@@ -8,6 +9,7 @@
 pub mod bundle;
 pub mod bundle_format;
 pub mod deadlinks;
+pub mod find;
 pub mod frontmatter;
 pub mod frontmatter_format;
 pub mod markdown_format;
@@ -24,6 +26,10 @@ pub use crate::core::bundle_format::{
     FormattedBundle, FormattedDocument, FormattedFile, format_bundle, format_document,
 };
 pub use crate::core::deadlinks::{DeadLinkFinding, check_deadlinks};
+pub use crate::core::find::{
+    FindQuery, FindQueryError, MatchPattern, RawFindQuery, TrustTier, WhereErrorKind,
+    WherePredicate, compute_trust_tier, effective_status, find_concepts, is_concept_stale,
+};
 pub use crate::core::frontmatter::{
     FrontmatterError, FrontmatterSplit, YamlMapping, YamlValue, is_concept_frontmatter,
     parse_frontmatter, parse_frontmatter_yaml, split_frontmatter,
@@ -37,7 +43,9 @@ pub use crate::core::reference::{
     ExtractedReference, ReferenceKind, extract_document_references, extract_markdown_links,
     extract_okf_path_fields,
 };
-pub use crate::core::timestamp::{is_iso_full_date, is_okf_timestamp, is_rfc3339_date_time};
+pub use crate::core::timestamp::{
+    UtcTimestamp, is_iso_full_date, is_okf_timestamp, is_rfc3339_date_time, parse_okf_timestamp,
+};
 pub use crate::core::uri::{
     ResolvedReference, has_uri_scheme, is_rfc3986_relative_ref, resolve_uri_reference,
 };
