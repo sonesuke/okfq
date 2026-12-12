@@ -1,0 +1,1574 @@
+//! End-to-end CLI tests invoking the compiled `okfq` binary for
+//! `okfq toc [--bundle <path>] [<subdir>] [--depth <n>]`.
+//!
+//! Verifies every expected-value row in `docs/behaviors/toc.md`, every flow and requirement
+//! (`REQ-TOC-01` through `REQ-TOC-08`) in `docs/use-cases/show-toc.md`, operational and
+//! usage/query errors, strictly read-only repeatable execution, and this repository's `docs/`
+//! bundle.
+
+mod common;
+
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use crate::common::{TempDir, create_dir, fingerprint_tree, write_file};
+#[cfg(unix)]
+use crate::common::{UnreadableGuard, permission_bits_are_enforced, symlink};
+
+const OKFQ_BIN: &str = env!("CARGO_BIN_EXE_okfq");
+
+struct CliOutput {
+    code: Option<i32>,
+    stdout: String,
+    stderr: String,
+}
+
+fn run_okfq<I, S>(args: I, cwd: Option<&Path>) -> CliOutput
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    let mut command = Command::new(OKFQ_BIN);
+    command.args(args);
+    if let Some(dir) = cwd {
+        command.current_dir(dir);
+    }
+    let output = command.output().expect("okfq binary must execute");
+    CliOutput {
+        code: output.status.code(),
+        stdout: String::from_utf8(output.stdout).expect("stdout must be UTF-8"),
+        stderr: String::from_utf8(output.stderr).expect("stderr must be UTF-8"),
+    }
+}
+
+fn run_toc_bundle(bundle: &Path, extra_args: &[&str]) -> CliOutput {
+    let mut args: Vec<OsString> = vec![
+        OsString::from("toc"),
+        OsString::from("--bundle"),
+        bundle.as_os_str().to_os_string(),
+    ];
+    args.extend(extra_args.iter().map(OsString::from));
+    run_okfq(args, None)
+}
+
+fn run_toc_omitted(cwd: &Path, extra_args: &[&str]) -> CliOutput {
+    let mut args: Vec<&str> = vec!["toc"];
+    args.extend_from_slice(extra_args);
+    run_okfq(args, Some(cwd))
+}
+
+fn assert_empty_toc(output: &CliOutput) {
+    assert_eq!(
+        output.code,
+        Some(0),
+        "expected exit 0; stdout={:?}, stderr={:?}",
+        output.stdout,
+        output.stderr
+    );
+    assert!(
+        output.stdout.is_empty(),
+        "expected empty stdout, got {:?}",
+        output.stdout
+    );
+    assert!(
+        output.stderr.is_empty(),
+        "expected empty stderr, got {:?}",
+        output.stderr
+    );
+}
+
+fn assert_nested_toc(output: &CliOutput, expected_stdout: &str) {
+    assert_eq!(
+        output.code,
+        Some(0),
+        "expected exit 0; stdout={:?}, stderr={:?}",
+        output.stdout,
+        output.stderr
+    );
+    assert!(
+        output.stderr.is_empty(),
+        "expected empty stderr on nested TOC, got {:?}",
+        output.stderr
+    );
+    assert_eq!(
+        output.stdout, expected_stdout,
+        "unexpected nested Markdown TOC output"
+    );
+}
+
+fn assert_operational_error(output: &CliOutput, expected_substrings: &[&str]) {
+    assert_eq!(
+        output.code,
+        Some(2),
+        "expected exit 2; stdout={:?}, stderr={:?}",
+        output.stdout,
+        output.stderr
+    );
+    assert!(
+        output.stdout.is_empty(),
+        "operational error must emit nothing on stdout, got {:?}",
+        output.stdout
+    );
+    for needle in expected_substrings {
+        assert!(
+            output.stderr.contains(needle),
+            "expected stderr {:?} to contain {:?}",
+            output.stderr,
+            needle
+        );
+    }
+}
+
+fn assert_explicit_matches_omitted(bundle: &Path, extra_args: &[&str]) -> CliOutput {
+    let before = fingerprint_tree(bundle);
+    let explicit = run_toc_bundle(bundle, extra_args);
+    let omitted = run_toc_omitted(bundle, extra_args);
+    let after = fingerprint_tree(bundle);
+
+    assert_eq!(explicit.code, omitted.code);
+    assert_eq!(explicit.stdout, omitted.stdout);
+    assert_eq!(explicit.stderr, omitted.stderr);
+    assert_eq!(
+        after, before,
+        "okfq toc must be strictly read-only and never mutate the bundle"
+    );
+    explicit
+}
+
+fn concept_doc(title: Option<&str>, description: Option<&str>) -> String {
+    let mut yaml = String::from("---\ntype: Concept\n");
+    if let Some(title) = title {
+        yaml.push_str("title: ");
+        yaml.push_str(title);
+        yaml.push('\n');
+    }
+    if let Some(description) = description {
+        yaml.push_str("description: ");
+        yaml.push_str(description);
+        yaml.push('\n');
+    }
+    yaml.push_str("---\n\n# Body\n");
+    yaml
+}
+
+fn populate_nested_hierarchy(bundle_dir: &Path) {
+    write_file(
+        &bundle_dir.join("root.md"),
+        concept_doc(Some("\"Root Concept\""), Some("\"Top-level entry.\"")),
+    );
+    write_file(
+        &bundle_dir.join("a/alpha.md"),
+        concept_doc(Some("\"Alpha\""), None),
+    );
+    write_file(
+        &bundle_dir.join("a/b/beta.md"),
+        concept_doc(Some("\"Beta\""), Some("\"Second-level entry.\"")),
+    );
+    write_file(
+        &bundle_dir.join("a/b/c/gamma.md"),
+        concept_doc(Some("\"Gamma\""), Some("\"Third-level entry.\"")),
+    );
+    // Child directory `deep/` has no direct concepts and concepts only in a 3-level descendant,
+    // verifying `--depth 0` still lists `deep/` as concept-bearing.
+    write_file(
+        &bundle_dir.join("deep/x/y/leaf.md"),
+        concept_doc(Some("\"Deep Leaf\""), None),
+    );
+    write_file(
+        &bundle_dir.join("constraints/local/rust-toolset.md"),
+        concept_doc(
+            Some("\"Rust Toolset\""),
+            Some("\"Fixed repository-local Rust toolset.\""),
+        ),
+    );
+    write_file(
+        &bundle_dir.join("constraints/specifications/okf-v0-3-conformance.md"),
+        concept_doc(Some("\"OKF v0.3 Conformance\""), None),
+    );
+    // Sibling prefix directory verifies `<subdir>` scoping never leaks `constraints-extra/`.
+    write_file(
+        &bundle_dir.join("constraints-extra/other.md"),
+        concept_doc(Some("\"Other\""), None),
+    );
+}
+
+// -----------------------------------------------------------------------------
+// Operational errors: bundle path & filesystem I/O (Exit status 2, REQ-TOC-01,
+// REQ-TOC-07)
+// -----------------------------------------------------------------------------
+
+#[test]
+fn missing_path_exits_2_naming_bundle_path_on_stderr() {
+    let temp = TempDir::new("toc-missing-path");
+    let missing = temp.child("no-such-bundle");
+    let missing_str = missing.display().to_string();
+
+    assert_operational_error(
+        &run_toc_bundle(&missing, &[]),
+        &["--bundle path", &missing_str],
+    );
+
+    let mut eq_arg = OsString::from("--bundle=");
+    eq_arg.push(&missing);
+    assert_operational_error(
+        &run_okfq([OsStr::new("toc"), eq_arg.as_os_str()], None),
+        &["--bundle path", &missing_str],
+    );
+
+    assert_operational_error(&run_okfq(["toc", "--bundle", ""], None), &["--bundle path"]);
+    assert_operational_error(&run_okfq(["toc", "--bundle="], None), &["--bundle path"]);
+}
+
+#[test]
+fn non_directory_path_exits_2_naming_bundle_path_on_stderr() {
+    let temp = TempDir::new("toc-non-dir-path");
+    let readme = temp.child("README.md");
+    write_file(&readme, "# Not a bundle directory\n");
+    let readme_str = readme.display().to_string();
+
+    assert_operational_error(
+        &run_toc_bundle(&readme, &[]),
+        &["--bundle path", &readme_str],
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn omitted_bundle_with_removed_current_working_directory_exits_2() {
+    let temp = TempDir::new("toc-removed-cwd");
+    let doomed_dir = temp.child("doomed");
+    create_dir(&doomed_dir);
+
+    let raw_output = Command::new("sh")
+        .arg("-c")
+        .arg(r#"cd "$1" && rmdir "$1" && exec "$2" toc"#)
+        .arg("sh")
+        .arg(&doomed_dir)
+        .arg(OKFQ_BIN)
+        .output()
+        .expect("shell helper must execute okfq");
+
+    let output = CliOutput {
+        code: raw_output.status.code(),
+        stdout: String::from_utf8(raw_output.stdout).expect("stdout must be UTF-8"),
+        stderr: String::from_utf8(raw_output.stderr).expect("stderr must be UTF-8"),
+    };
+    assert_operational_error(&output, &["current working directory", "--bundle path"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn unreadable_bundle_root_files_and_inaccessible_cwd_exit_2_while_dot_and_external_are_unread() {
+    if !permission_bits_are_enforced() {
+        return;
+    }
+
+    // 1. Unreadable explicit `--bundle <path>`.
+    {
+        let temp = TempDir::new("toc-unreadable-root");
+        let bundle_dir = temp.child("locked-bundle");
+        create_dir(&bundle_dir);
+        let _guard = UnreadableGuard::new(bundle_dir.clone(), 0o700);
+        let bundle_str = bundle_dir.display().to_string();
+
+        assert_operational_error(
+            &run_toc_bundle(&bundle_dir, &[]),
+            &["--bundle path", &bundle_str],
+        );
+    }
+
+    // 2. Unreadable in-bundle `.md` file under target directory fails with exit 2 for default,
+    //    `existing subdirectory`, `--depth 0` (even when nested below depth 0), and omitted
+    //    `--bundle`, naming both `--bundle path` and the failing bundle-relative file path.
+    {
+        let temp = TempDir::new("toc-unreadable-md");
+        let bundle_dir = temp.child("bundle");
+        write_file(
+            &bundle_dir.join("root.md"),
+            concept_doc(Some("\"Root\""), None),
+        );
+        let locked_md = bundle_dir.join("constraints/deep/locked.md");
+        write_file(&locked_md, concept_doc(Some("\"Locked\""), None));
+        let _guard = UnreadableGuard::new(locked_md.clone(), 0o600);
+        let bundle_str = bundle_dir.display().to_string();
+        let canonical_bundle_str = bundle_dir
+            .canonicalize()
+            .expect("bundle dir canonicalizable")
+            .display()
+            .to_string();
+
+        assert_operational_error(
+            &run_toc_bundle(&bundle_dir, &[]),
+            &[&bundle_str, "constraints/deep/locked.md"],
+        );
+        assert_operational_error(
+            &run_toc_bundle(&bundle_dir, &["constraints"]),
+            &[&bundle_str, "constraints/deep/locked.md"],
+        );
+        assert_operational_error(
+            &run_toc_bundle(&bundle_dir, &["--depth", "0"]),
+            &[&bundle_str, "constraints/deep/locked.md"],
+        );
+        assert_operational_error(
+            &run_toc_omitted(&bundle_dir, &[]),
+            &[&canonical_bundle_str, "constraints/deep/locked.md"],
+        );
+        assert_operational_error(
+            &run_toc_omitted(&bundle_dir, &["constraints", "--depth", "0"]),
+            &[&canonical_bundle_str, "constraints/deep/locked.md"],
+        );
+    }
+
+    // 3. Unreadable `.md` inside a dot-path or behind an external-target symbolic link is never
+    //    read, so `okfq toc` still exits 0.
+    {
+        let temp = TempDir::new("toc-unreadable-excluded");
+        let bundle_dir = temp.child("bundle");
+        let outside_dir = temp.child("outside");
+        write_file(&bundle_dir.join("ok.md"), concept_doc(Some("\"Ok\""), None));
+        let hidden_locked = bundle_dir.join(".hidden/locked.md");
+        write_file(&hidden_locked, concept_doc(Some("\"Hidden\""), None));
+        let ext_locked = outside_dir.join("locked.md");
+        write_file(&ext_locked, concept_doc(Some("\"External\""), None));
+        symlink(&ext_locked, &bundle_dir.join("ext-link.md"));
+
+        let _hidden_guard = UnreadableGuard::new(hidden_locked, 0o600);
+        let _ext_guard = UnreadableGuard::new(ext_locked, 0o600);
+
+        assert_nested_toc(&run_toc_bundle(&bundle_dir, &[]), "- [Ok](ok.md)\n");
+    }
+
+    // 4. Inaccessible current working directory when `--bundle` is omitted.
+    {
+        let temp = TempDir::new("toc-inaccessible-cwd");
+        let locked_cwd = temp.child("locked-cwd");
+        create_dir(&locked_cwd);
+        let _restore = UnreadableGuard::new(locked_cwd.clone(), 0o700);
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&locked_cwd, std::fs::Permissions::from_mode(0o700))
+                .expect("permissions must be settable");
+        }
+
+        let raw_output = Command::new("sh")
+            .arg("-c")
+            .arg(r#"cd "$1" && chmod 000 "$1" && exec "$2" toc"#)
+            .arg("sh")
+            .arg(&locked_cwd)
+            .arg(OKFQ_BIN)
+            .output()
+            .expect("shell helper must execute okfq");
+
+        let output = CliOutput {
+            code: raw_output.status.code(),
+            stdout: String::from_utf8(raw_output.stdout).expect("stdout must be UTF-8"),
+            stderr: String::from_utf8(raw_output.stderr).expect("stderr must be UTF-8"),
+        };
+        assert_operational_error(&output, &["current working directory", "--bundle path"]);
+    }
+}
+
+#[test]
+fn non_utf8_markdown_file_exits_2_naming_bundle_and_relative_path() {
+    let temp = TempDir::new("toc-non-utf8");
+    let bundle_dir = temp.child("bundle");
+    write_file(&bundle_dir.join("ok.md"), concept_doc(Some("\"Ok\""), None));
+    let bad_md = bundle_dir.join("concepts/bad.md");
+    write_file(&bad_md, [0xff_u8, 0xfe, 0xfd]);
+    let bundle_str = bundle_dir.display().to_string();
+
+    assert_operational_error(
+        &run_toc_bundle(&bundle_dir, &[]),
+        &[&bundle_str, "concepts/bad.md", "UTF-8"],
+    );
+    assert_operational_error(
+        &run_toc_omitted(&bundle_dir, &[]),
+        &["concepts/bad.md", "UTF-8"],
+    );
+}
+
+// -----------------------------------------------------------------------------
+// Operational errors: invalid TOC options & CLI usage (Exit status 2,
+// REQ-TOC-03, REQ-TOC-07)
+// -----------------------------------------------------------------------------
+
+#[test]
+fn invalid_depth_and_usage_exit_2_for_explicit_and_omitted_bundle() {
+    let temp = TempDir::new("toc-invalid-options");
+    let bundle_dir = temp.child("docs");
+    populate_nested_hierarchy(&bundle_dir);
+
+    let cases: &[(&[&str], &[&str])] = &[
+        // invalid --depth
+        (&["--depth", "-1"], &["--depth", "'-1'"]),
+        (&["--depth=-2"], &["--depth", "'-2'"]),
+        (&["--depth", "-0"], &["--depth", "'-0'"]),
+        (&["--depth", "abc"], &["--depth", "'abc'"]),
+        (&["--depth", ""], &["--depth", "''"]),
+        (&["--depth="], &["--depth", "''"]),
+        (&["--depth", "+1"], &["--depth", "'+1'"]),
+        (&["--depth", "1.5"], &["--depth", "'1.5'"]),
+        (&["--depth", "-abc"], &["--depth", "'-abc'"]),
+        (
+            &["--depth", "999999999999999999999999999999"],
+            &["--depth", "999999999999999999999999999999"],
+        ),
+        // invalid --depth with an invalid <subdir> still fails from CLI alone
+        (&["no-such-dir", "--depth", "-1"], &["--depth", "'-1'"]),
+        // invalid usage: extra positional, missing flag values, duplicates, unknown flags
+        (
+            &["constraints", "behaviors"],
+            &["behaviors", "positional", "<subdir>"],
+        ),
+        (&["--depth"], &["--depth"]),
+        (&["--depth", "0", "--depth", "1"], &["--depth"]),
+        (&["--depth=0", "--depth=1"], &["--depth"]),
+        (&["--unknown"], &["--unknown"]),
+        (&["-d"], &["-d"]),
+        (&["--"], &["--"]),
+        (&["--check"], &["--check"]),
+        (&["--direction", "out"], &["--direction"]),
+        (&["--edge", "link"], &["--edge"]),
+        (&["--tag", "okfq"], &["--tag"]),
+        (&["--json"], &["--json"]),
+        (&["--write"], &["--write"]),
+    ];
+
+    let before = fingerprint_tree(&bundle_dir);
+    for (extra_args, expected_needles) in cases {
+        let explicit = run_toc_bundle(&bundle_dir, extra_args);
+        assert_operational_error(&explicit, expected_needles);
+
+        let omitted = run_toc_omitted(&bundle_dir, extra_args);
+        assert_operational_error(&omitted, expected_needles);
+    }
+
+    // Missing `--bundle` value, duplicate `--bundle`, and pre-subcommand flag.
+    assert_operational_error(
+        &run_okfq(["toc", "--bundle"], None),
+        &["missing value", "--bundle"],
+    );
+    assert_operational_error(
+        &run_okfq(["toc", "--bundle", "a", "--bundle=b"], None),
+        &["duplicate", "--bundle"],
+    );
+    assert_operational_error(
+        &run_okfq(["--depth", "1", "toc"], None),
+        &["unknown subcommand", "--depth"],
+    );
+
+    // Cross-subcommand non-regression: `links` still rejects `--depth 0` (`>= 1`), while
+    // `deadlinks`, `validate`, `format`, and `find` still reject `--depth`.
+    assert_operational_error(
+        &run_okfq(
+            [
+                OsStr::new("links"),
+                OsStr::new("--bundle"),
+                bundle_dir.as_os_str(),
+                OsStr::new("root"),
+                OsStr::new("--depth"),
+                OsStr::new("0"),
+            ],
+            None,
+        ),
+        &["--depth", "'0'"],
+    );
+    for subcommand in ["deadlinks", "validate", "format", "find"] {
+        assert_operational_error(
+            &run_okfq([subcommand, "--depth", "0"], None),
+            &["unexpected argument", "--depth"],
+        );
+    }
+
+    assert_eq!(fingerprint_tree(&bundle_dir), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn non_utf8_toc_arguments_exit_2_without_panicking_and_bundle_preserves_raw_bytes() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let temp = TempDir::new("toc-non-utf8-args");
+    let raw_value = OsStr::from_bytes(b"bad-\xff-value");
+
+    // Non-UTF-8 `<subdir>`.
+    let subdir_out = run_okfq(
+        [
+            OsStr::new("toc"),
+            OsStr::new("--bundle"),
+            temp.path().as_os_str(),
+            raw_value,
+        ],
+        None,
+    );
+    assert_operational_error(&subdir_out, &["<subdir>", "non-UTF-8"]);
+
+    // Non-UTF-8 `--depth` (both separate and `=` forms).
+    let depth_out = run_okfq(
+        [
+            OsStr::new("toc"),
+            OsStr::new("--bundle"),
+            temp.path().as_os_str(),
+            OsStr::new("--depth"),
+            raw_value,
+        ],
+        None,
+    );
+    assert_operational_error(&depth_out, &["--depth", "non-UTF-8"]);
+
+    let raw_depth_eq = OsStr::from_bytes(b"--depth=bad-\xff");
+    let depth_eq_out = run_okfq(
+        [
+            OsStr::new("toc"),
+            OsStr::new("--bundle"),
+            temp.path().as_os_str(),
+            raw_depth_eq,
+        ],
+        None,
+    );
+    assert_operational_error(&depth_eq_out, &["--depth", "non-UTF-8"]);
+
+    // Non-UTF-8 extra positional.
+    let extra_out = run_okfq(
+        [
+            OsStr::new("toc"),
+            OsStr::new("--bundle"),
+            temp.path().as_os_str(),
+            OsStr::new("constraints"),
+            raw_value,
+        ],
+        None,
+    );
+    assert_operational_error(&extra_out, &["positional", "<subdir>"]);
+
+    // Non-UTF-8 unknown flag.
+    let raw_flag = OsStr::from_bytes(b"--bad-\xff");
+    let flag_out = run_okfq([OsStr::new("toc"), raw_flag], None);
+    assert_operational_error(&flag_out, &["unexpected argument"]);
+
+    // Non-UTF-8 missing `--bundle` path does not panic and reports operational error.
+    let missing_raw = temp.path().join(OsStr::from_bytes(b"missing-\xff"));
+    let missing_out = run_okfq(
+        [
+            OsStr::new("toc"),
+            OsStr::new("--bundle"),
+            missing_raw.as_os_str(),
+        ],
+        None,
+    );
+    assert_operational_error(&missing_out, &["--bundle path"]);
+}
+
+// -----------------------------------------------------------------------------
+// Operational errors: invalid Target subdirectory (Exit status 2, REQ-TOC-02,
+// REQ-TOC-07)
+// -----------------------------------------------------------------------------
+
+#[test]
+fn invalid_target_subdirectories_exit_2_naming_subdir_and_reason() {
+    let temp = TempDir::new("toc-invalid-subdir");
+    let bundle_dir = temp.child("docs");
+    let outside_dir = temp.child("outside");
+
+    populate_nested_hierarchy(&bundle_dir);
+    create_dir(&bundle_dir.join("dir with spaces"));
+    write_file(&bundle_dir.join("index.md"), "# Bundle Index\n");
+    write_file(
+        &bundle_dir.join("constraints/index.md"),
+        "# Constraints Index\n",
+    );
+    write_file(&bundle_dir.join("log.md"), "# Log\n");
+    write_file(&bundle_dir.join("README.md"), "# Readme\n");
+    write_file(
+        &bundle_dir.join("malformed.md"),
+        "---\ntype: [broken\n---\n",
+    );
+    write_file(&bundle_dir.join("assets/diagram.png"), b"\x89PNG\r\n");
+    write_file(
+        &bundle_dir.join(".hidden/secret.md"),
+        concept_doc(Some("\"Hidden\""), None),
+    );
+    write_file(&bundle_dir.join(".schema/concept.json"), "{}\n");
+    write_file(
+        &bundle_dir.join("constraints/.hidden/secret.md"),
+        concept_doc(Some("\"Nested Hidden\""), None),
+    );
+
+    // External directory with invalid UTF-8 bytes to prove external targets are never read.
+    write_file(&outside_dir.join("invalid.md"), [0xff_u8, 0xfe]);
+    write_file(
+        &outside_dir.join("nested/ext.md"),
+        concept_doc(Some("\"External\""), None),
+    );
+    #[cfg(unix)]
+    {
+        symlink(&outside_dir, &bundle_dir.join("ext-dir"));
+        symlink(
+            outside_dir.join("invalid.md"),
+            &bundle_dir.join("ext-file.md"),
+        );
+    }
+
+    let cases: &[(&str, &str)] = &[
+        // missing subdirectory (including empty, case mismatch, invalid syntax, through file)
+        ("", "no in-bundle directory"),
+        ("no-such-dir", "no in-bundle directory"),
+        ("Constraints", "no in-bundle directory"),
+        ("constraints/Local", "no in-bundle directory"),
+        ("missing/local", "no in-bundle directory"),
+        (
+            "constraints/local/rust-toolset.md/child",
+            "no in-bundle directory",
+        ),
+        ("//", "no in-bundle directory"),
+        ("constraints//local", "no in-bundle directory"),
+        ("constraints#frag", "no in-bundle directory"),
+        ("dir%20with%20spaces", "no in-bundle directory"),
+        // file path (concept, reserved, non-concept, malformed, non-.md asset)
+        ("constraints/local/rust-toolset.md", "file"),
+        ("/constraints/local/rust-toolset.md", "file"),
+        ("./constraints/local/rust-toolset.md/", "file"),
+        ("index.md", "file"),
+        ("constraints/index.md", "file"),
+        ("log.md", "file"),
+        ("README.md", "file"),
+        ("malformed.md", "file"),
+        ("assets/diagram.png", "file"),
+        // dot-path
+        (".hidden", "dot-path"),
+        ("/.hidden", "dot-path"),
+        ("./.hidden/", "dot-path"),
+        (".schema", "dot-path"),
+        ("constraints/.hidden", "dot-path"),
+        ("...", "dot-path"),
+        // path outside bundle root (lexical escape)
+        ("..", "outside the bundle root"),
+        ("../", "outside the bundle root"),
+        ("/..", "outside the bundle root"),
+        ("./..", "outside the bundle root"),
+        ("../outside", "outside the bundle root"),
+        ("/../outside", "outside the bundle root"),
+        ("constraints/../../outside", "outside the bundle root"),
+    ];
+
+    let before = fingerprint_tree(&bundle_dir);
+    for (subdir, expected_reason) in cases {
+        let explicit = run_toc_bundle(&bundle_dir, &[subdir]);
+        assert_operational_error(&explicit, &[subdir, expected_reason]);
+
+        let omitted = run_toc_omitted(&bundle_dir, &[subdir]);
+        assert_operational_error(&omitted, &[subdir, expected_reason]);
+    }
+
+    #[cfg(unix)]
+    for ext_subdir in ["ext-dir", "ext-dir/", "ext-dir/nested", "ext-file.md"] {
+        let explicit = run_toc_bundle(&bundle_dir, &[ext_subdir]);
+        assert_operational_error(&explicit, &[ext_subdir, "outside the bundle root"]);
+
+        let omitted = run_toc_omitted(&bundle_dir, &[ext_subdir]);
+        assert_operational_error(&omitted, &[ext_subdir, "outside the bundle root"]);
+    }
+
+    assert_eq!(fingerprint_tree(&bundle_dir), before);
+}
+
+// -----------------------------------------------------------------------------
+// Empty & concept-free target directories (Exit status 0, empty stdout,
+// REQ-TOC-04, REQ-TOC-06)
+// -----------------------------------------------------------------------------
+
+#[test]
+fn empty_and_concept_free_target_directories_exit_0_with_empty_stdout() {
+    // 1. `no concepts` (empty bundle root, explicit & omitted, default & `--depth 0`).
+    {
+        let temp = TempDir::new("toc-empty-root");
+        let empty_dir = temp.child("empty");
+        create_dir(&empty_dir);
+
+        assert_empty_toc(&assert_explicit_matches_omitted(&empty_dir, &[]));
+        assert_empty_toc(&assert_explicit_matches_omitted(
+            &empty_dir,
+            &["--depth", "0"],
+        ));
+    }
+
+    // 2. `concept-free subdirectories only` (bundle root and `existing subdirectory`,
+    //    `default` and `--depth 0`).
+    {
+        let temp = TempDir::new("toc-concept-free-subdirs");
+        let bundle_dir = temp.child("docs");
+        create_dir(&bundle_dir.join("empty-dir/nested-empty"));
+        write_file(&bundle_dir.join("assets-only/diagram.png"), b"PNG");
+        write_file(
+            &bundle_dir.join("assets-only/sub/UPPER.MD"),
+            "---\ntype: Concept\n---\n",
+        );
+        write_file(
+            &bundle_dir.join("reserved-only/index.md"),
+            "---\ntype: Concept\ntitle: Ignored\n---\n",
+        );
+        write_file(&bundle_dir.join("non-concept-only/README.md"), "# Plain\n");
+
+        assert_empty_toc(&assert_explicit_matches_omitted(&bundle_dir, &[]));
+        assert_empty_toc(&assert_explicit_matches_omitted(
+            &bundle_dir,
+            &["--depth", "0"],
+        ));
+        assert_empty_toc(&assert_explicit_matches_omitted(
+            &bundle_dir,
+            &["--depth", "1"],
+        ));
+        assert_empty_toc(&assert_explicit_matches_omitted(
+            &bundle_dir,
+            &["empty-dir"],
+        ));
+        assert_empty_toc(&assert_explicit_matches_omitted(
+            &bundle_dir,
+            &["assets-only"],
+        ));
+        assert_empty_toc(&assert_explicit_matches_omitted(
+            &bundle_dir,
+            &["assets-only", "--depth", "0"],
+        ));
+    }
+
+    // 3. `excluded entries only` (reserved files, non-concept `.md`, assets, dot-paths,
+    //    external-target symlinks, malformed YAML frontmatter).
+    {
+        let temp = TempDir::new("toc-excluded-only");
+        let bundle_dir = temp.child("docs");
+        let outside_dir = temp.child("outside");
+
+        write_file(
+            &bundle_dir.join("index.md"),
+            "---\nokf_version: \"0.3\"\ntype: Concept\ntitle: Root Index\n---\n",
+        );
+        write_file(
+            &bundle_dir.join("log.md"),
+            "---\ntype: Concept\ntitle: Root Log\n---\n",
+        );
+        write_file(&bundle_dir.join("README.md"), "# No frontmatter\n");
+        write_file(&bundle_dir.join("null-type.md"), "---\ntype: null\n---\n");
+        write_file(&bundle_dir.join("empty-type.md"), "---\ntype: \"\"\n---\n");
+        write_file(&bundle_dir.join("ws-type.md"), "---\ntype: \"   \"\n---\n");
+        write_file(&bundle_dir.join("int-type.md"), "---\ntype: 123\n---\n");
+        write_file(
+            &bundle_dir.join("list-type.md"),
+            "---\ntype: [Concept]\n---\n",
+        );
+        write_file(&bundle_dir.join("asset.svg"), "<svg/>");
+        write_file(
+            &bundle_dir.join("UPPER.MD"),
+            concept_doc(Some("\"Upper\""), None),
+        );
+        write_file(
+            &bundle_dir.join(".dotfile.md"),
+            concept_doc(Some("\"Dotfile\""), None),
+        );
+        write_file(
+            &bundle_dir.join(".hidden/secret.md"),
+            concept_doc(Some("\"Hidden\""), None),
+        );
+        write_file(
+            &bundle_dir.join(".schema/schema.md"),
+            concept_doc(Some("\"Schema\""), None),
+        );
+        write_file(&bundle_dir.join("unclosed.md"), "---\ntype: Concept\n");
+        write_file(
+            &bundle_dir.join("bad-yaml.md"),
+            "---\ntype: [unclosed\n---\n",
+        );
+        write_file(
+            &bundle_dir.join("dup-key.md"),
+            "---\ntype: A\ntype: B\n---\n",
+        );
+        write_file(&bundle_dir.join("seq-root.md"), "---\n- item\n---\n");
+
+        write_file(
+            &outside_dir.join("ext-concept.md"),
+            concept_doc(Some("\"External\""), None),
+        );
+        write_file(&outside_dir.join("ext-invalid-utf8.md"), [0xff_u8, 0xfe]);
+        #[cfg(unix)]
+        {
+            symlink(
+                outside_dir.join("ext-concept.md"),
+                &bundle_dir.join("ext-concept.md"),
+            );
+            symlink(&outside_dir, &bundle_dir.join("ext-dir"));
+        }
+
+        assert_empty_toc(&assert_explicit_matches_omitted(&bundle_dir, &[]));
+        assert_empty_toc(&assert_explicit_matches_omitted(
+            &bundle_dir,
+            &["--depth", "0"],
+        ));
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Direct concepts, nested hierarchy, <subdir> scoping, and --depth levels
+// (REQ-TOC-02, REQ-TOC-03, REQ-TOC-05, REQ-TOC-06)
+// -----------------------------------------------------------------------------
+
+#[test]
+fn direct_concepts_only_at_root_and_subdir_emit_flat_sorted_markdown_list() {
+    let temp = TempDir::new("toc-direct-concepts");
+    let bundle_dir = temp.child("docs");
+
+    write_file(
+        &bundle_dir.join("zeta.md"),
+        concept_doc(Some("\"Zeta\""), Some("\"Last alphabetically.\"")),
+    );
+    write_file(
+        &bundle_dir.join("alpha.md"),
+        concept_doc(Some("\"Alpha\""), None),
+    );
+
+    let expected = "\
+- [Alpha](alpha.md)
+- [Zeta](zeta.md) - Last alphabetically.
+";
+    assert_nested_toc(&assert_explicit_matches_omitted(&bundle_dir, &[]), expected);
+    assert_nested_toc(
+        &assert_explicit_matches_omitted(&bundle_dir, &["--depth", "0"]),
+        expected,
+    );
+}
+
+#[test]
+fn nested_hierarchy_covers_unlimited_depth_0_1_2_and_subdir_scoping_and_arg_order() {
+    let temp = TempDir::new("toc-nested-hierarchy");
+    let bundle_dir = temp.child("docs");
+    populate_nested_hierarchy(&bundle_dir);
+    write_file(
+        &bundle_dir.join("-dash-dir/item.md"),
+        concept_doc(Some("\"Dash Item\""), None),
+    );
+    write_file(
+        &bundle_dir.join("dir with spaces/sub%20#1/note.md"),
+        concept_doc(Some("\"Special Dir Note\""), None),
+    );
+
+    // 1. Full bundle, omitted `--depth` (default unlimited), including root aliases `/`, `.`, `./`.
+    let expected_full = "\
+- -dash-dir/
+  - [Dash Item](-dash-dir/item.md)
+- a/
+  - [Alpha](a/alpha.md)
+  - b/
+    - [Beta](a/b/beta.md) - Second-level entry.
+    - c/
+      - [Gamma](a/b/c/gamma.md) - Third-level entry.
+- constraints/
+  - local/
+    - [Rust Toolset](constraints/local/rust-toolset.md) - Fixed repository-local Rust toolset.
+  - specifications/
+    - [OKF v0.3 Conformance](constraints/specifications/okf-v0-3-conformance.md)
+- constraints-extra/
+  - [Other](constraints-extra/other.md)
+- deep/
+  - x/
+    - y/
+      - [Deep Leaf](deep/x/y/leaf.md)
+- dir with spaces/
+  - sub%20#1/
+    - [Special Dir Note](dir with spaces/sub%20#1/note.md)
+- [Root Concept](root.md) - Top-level entry.
+";
+    assert_nested_toc(
+        &assert_explicit_matches_omitted(&bundle_dir, &[]),
+        expected_full,
+    );
+    for root_alias in ["/", ".", "./"] {
+        assert_nested_toc(
+            &assert_explicit_matches_omitted(&bundle_dir, &[root_alias]),
+            expected_full,
+        );
+    }
+
+    // 2. `--depth 0` (and `--depth=0`, `--depth 00`): direct concepts + unexpanded child dir
+    //    names, including `deep/` whose only concept lives 3 levels down.
+    let expected_depth_0 = "\
+- -dash-dir/
+- a/
+- constraints/
+- constraints-extra/
+- deep/
+- dir with spaces/
+- [Root Concept](root.md) - Top-level entry.
+";
+    assert_nested_toc(
+        &assert_explicit_matches_omitted(&bundle_dir, &["--depth", "0"]),
+        expected_depth_0,
+    );
+    assert_nested_toc(
+        &assert_explicit_matches_omitted(&bundle_dir, &["--depth=0"]),
+        expected_depth_0,
+    );
+    assert_nested_toc(
+        &assert_explicit_matches_omitted(&bundle_dir, &["--depth", "00"]),
+        expected_depth_0,
+    );
+
+    // 3. `--depth 1`: expands child directories, lists grandchild directory names unexpanded.
+    let expected_depth_1 = "\
+- -dash-dir/
+  - [Dash Item](-dash-dir/item.md)
+- a/
+  - [Alpha](a/alpha.md)
+  - b/
+- constraints/
+  - local/
+  - specifications/
+- constraints-extra/
+  - [Other](constraints-extra/other.md)
+- deep/
+  - x/
+- dir with spaces/
+  - sub%20#1/
+- [Root Concept](root.md) - Top-level entry.
+";
+    assert_nested_toc(
+        &assert_explicit_matches_omitted(&bundle_dir, &["--depth", "1"]),
+        expected_depth_1,
+    );
+
+    // 4. `--depth 2`: expands child & grandchild directories, lists great-grandchildren unexpanded.
+    let expected_depth_2 = "\
+- -dash-dir/
+  - [Dash Item](-dash-dir/item.md)
+- a/
+  - [Alpha](a/alpha.md)
+  - b/
+    - [Beta](a/b/beta.md) - Second-level entry.
+    - c/
+- constraints/
+  - local/
+    - [Rust Toolset](constraints/local/rust-toolset.md) - Fixed repository-local Rust toolset.
+  - specifications/
+    - [OKF v0.3 Conformance](constraints/specifications/okf-v0-3-conformance.md)
+- constraints-extra/
+  - [Other](constraints-extra/other.md)
+- deep/
+  - x/
+    - y/
+- dir with spaces/
+  - sub%20#1/
+    - [Special Dir Note](dir with spaces/sub%20#1/note.md)
+- [Root Concept](root.md) - Top-level entry.
+";
+    assert_nested_toc(
+        &assert_explicit_matches_omitted(&bundle_dir, &["--depth", "2"]),
+        expected_depth_2,
+    );
+
+    // 5. `--depth 3` and large depth match unlimited output identically.
+    assert_nested_toc(
+        &assert_explicit_matches_omitted(&bundle_dir, &["--depth", "3"]),
+        expected_full,
+    );
+    assert_nested_toc(
+        &assert_explicit_matches_omitted(&bundle_dir, &["--depth", "99"]),
+        expected_full,
+    );
+
+    // 6. `<subdir>` scoping keeps full bundle-relative concept paths and accepts optional leading
+    //    `/` or `./`, optional trailing `/`, dash-prefixed via `./-dash-dir` / `/-dash-dir`, and
+    //    literal special characters.
+    let expected_constraints = "\
+- local/
+  - [Rust Toolset](constraints/local/rust-toolset.md) - Fixed repository-local Rust toolset.
+- specifications/
+  - [OKF v0.3 Conformance](constraints/specifications/okf-v0-3-conformance.md)
+";
+    for variant in [
+        "constraints",
+        "/constraints",
+        "./constraints",
+        "constraints/",
+        "/constraints/",
+        "./constraints/",
+        "/constraints/./local/../",
+    ] {
+        assert_nested_toc(
+            &assert_explicit_matches_omitted(&bundle_dir, &[variant]),
+            expected_constraints,
+        );
+    }
+
+    assert_nested_toc(
+        &assert_explicit_matches_omitted(&bundle_dir, &["./constraints/local/"]),
+        "- [Rust Toolset](constraints/local/rust-toolset.md) - Fixed repository-local Rust toolset.\n",
+    );
+    assert_nested_toc(
+        &assert_explicit_matches_omitted(&bundle_dir, &["./-dash-dir"]),
+        "- [Dash Item](-dash-dir/item.md)\n",
+    );
+    assert_nested_toc(
+        &assert_explicit_matches_omitted(&bundle_dir, &["/-dash-dir"]),
+        "- [Dash Item](-dash-dir/item.md)\n",
+    );
+    assert_nested_toc(
+        &assert_explicit_matches_omitted(&bundle_dir, &["dir with spaces/sub%20#1"]),
+        "- [Special Dir Note](dir with spaces/sub%20#1/note.md)\n",
+    );
+
+    // 7. Combined `<subdir>` + `--depth 0` / `--depth 1` / `--depth 2`.
+    assert_nested_toc(
+        &assert_explicit_matches_omitted(&bundle_dir, &["constraints", "--depth", "0"]),
+        "- local/\n- specifications/\n",
+    );
+    assert_nested_toc(
+        &assert_explicit_matches_omitted(&bundle_dir, &["constraints", "--depth", "1"]),
+        expected_constraints,
+    );
+    assert_nested_toc(
+        &assert_explicit_matches_omitted(&bundle_dir, &["a", "--depth", "0"]),
+        "- [Alpha](a/alpha.md)\n- b/\n",
+    );
+    assert_nested_toc(
+        &assert_explicit_matches_omitted(&bundle_dir, &["a", "--depth", "1"]),
+        "- [Alpha](a/alpha.md)\n- b/\n  - [Beta](a/b/beta.md) - Second-level entry.\n  - c/\n",
+    );
+    assert_nested_toc(
+        &assert_explicit_matches_omitted(&bundle_dir, &["a", "--depth", "2"]),
+        "\
+- [Alpha](a/alpha.md)
+- b/
+  - [Beta](a/b/beta.md) - Second-level entry.
+  - c/
+    - [Gamma](a/b/c/gamma.md) - Third-level entry.
+",
+    );
+
+    // 8. Arbitrary CLI option/positional order, `--bundle=<path>`, and `--bundle .`.
+    let mut bundle_eq = OsString::from("--bundle=");
+    bundle_eq.push(&bundle_dir);
+    assert_nested_toc(
+        &run_okfq(
+            [
+                OsStr::new("toc"),
+                OsStr::new("--depth=1"),
+                OsStr::new("a"),
+                bundle_eq.as_os_str(),
+            ],
+            None,
+        ),
+        "- [Alpha](a/alpha.md)\n- b/\n  - [Beta](a/b/beta.md) - Second-level entry.\n  - c/\n",
+    );
+    assert_nested_toc(
+        &run_okfq(
+            ["toc", "--bundle", ".", "constraints", "--depth", "0"],
+            Some(&bundle_dir),
+        ),
+        "- local/\n- specifications/\n",
+    );
+}
+
+// -----------------------------------------------------------------------------
+// Nested hierarchy with concept-free subdirectories, excluded entries, and
+// symlinks (REQ-TOC-04, REQ-TOC-05)
+// -----------------------------------------------------------------------------
+
+#[test]
+fn nested_hierarchy_prunes_concept_free_subdirs_and_excludes_non_concepts_reserved_dots_and_ext_symlinks()
+ {
+    let temp = TempDir::new("toc-mixed-excluded");
+    let bundle_dir = temp.child("docs");
+    let outside_dir = temp.child("outside");
+
+    populate_nested_hierarchy(&bundle_dir);
+
+    // Case-distinct `Index.md` and `LOG.md` (placed in `a/`, which has no lowercase reserved
+    // `index.md` or `log.md` to avoid collisions on case-insensitive filesystems) are NOT reserved
+    // and MUST be included.
+    write_file(
+        &bundle_dir.join("a/Index.md"),
+        concept_doc(Some("\"Capital Index\""), None),
+    );
+    write_file(
+        &bundle_dir.join("a/LOG.md"),
+        concept_doc(Some("\"Capital Log\""), None),
+    );
+
+    // Concept-free subdirectories (single-level and nested).
+    create_dir(&bundle_dir.join("empty-dir/nested-empty"));
+    create_dir(&bundle_dir.join("constraints/empty-sub"));
+    write_file(&bundle_dir.join("assets-only/diagram.png"), b"PNG");
+    write_file(
+        &bundle_dir.join("assets-only/UPPER.MD"),
+        concept_doc(Some("\"Upper\""), None),
+    );
+
+    // Reserved files at root and subdirectories (even with concept-like frontmatter).
+    write_file(
+        &bundle_dir.join("index.md"),
+        "---\nokf_version: \"0.3\"\ntype: Concept\ntitle: Ignored Root Index\n---\n",
+    );
+    write_file(
+        &bundle_dir.join("constraints/index.md"),
+        "---\ntype: Concept\ntitle: Ignored Subdir Index\n---\n",
+    );
+    write_file(
+        &bundle_dir.join("constraints/log.md"),
+        "---\ntype: Concept\ntitle: Ignored Subdir Log\n---\n",
+    );
+    write_file(
+        &bundle_dir.join("log.md"),
+        "---\ntype: Concept\ntitle: Ignored Log\n---\n",
+    );
+
+    // Non-concept `.md` files and malformed frontmatter `.md` files.
+    write_file(&bundle_dir.join("README.md"), "# Readme\n");
+    write_file(
+        &bundle_dir.join("constraints/notes.md"),
+        "---\ntitle: No Type\n---\n",
+    );
+    write_file(
+        &bundle_dir.join("malformed-only/unclosed.md"),
+        "---\ntype: Concept\n",
+    );
+    write_file(
+        &bundle_dir.join("malformed-only/bad-yaml.md"),
+        "---\ntype: [broken\n---\n",
+    );
+    write_file(
+        &bundle_dir.join("constraints/dup-key.md"),
+        "---\ntype: A\ntype: B\n---\n",
+    );
+    write_file(
+        &bundle_dir.join("constraints/non-map.md"),
+        "---\n- item\n---\n",
+    );
+
+    // Dot-paths at root and nested.
+    write_file(
+        &bundle_dir.join(".dotfile.md"),
+        concept_doc(Some("\"Dotfile\""), None),
+    );
+    write_file(
+        &bundle_dir.join(".hidden/secret.md"),
+        concept_doc(Some("\"Hidden\""), None),
+    );
+    write_file(
+        &bundle_dir.join(".schema/concept.json"),
+        "{\"type\":\"object\"}\n",
+    );
+    write_file(
+        &bundle_dir.join("constraints/.secret/item.md"),
+        concept_doc(Some("\"Nested Secret\""), None),
+    );
+
+    // External-target symlinks (pointing to external concept and invalid UTF-8 file) + valid
+    // cyclic in-bundle symlink that must terminate cleanly without hanging.
+    write_file(
+        &outside_dir.join("ext.md"),
+        concept_doc(Some("\"External\""), None),
+    );
+    write_file(&outside_dir.join("bad-utf8.md"), [0xff_u8, 0xfe]);
+    #[cfg(unix)]
+    {
+        symlink(outside_dir.join("ext.md"), &bundle_dir.join("ext-link.md"));
+        symlink(&outside_dir, &bundle_dir.join("ext-dir"));
+        symlink(
+            bundle_dir.join("constraints"),
+            &bundle_dir.join("constraints/cycle-self"),
+        );
+    }
+
+    // At `default` (omitted `--depth`): full nested tree with all concept-free subdirs pruned
+    // and all excluded entries omitted.
+    assert_nested_toc(
+        &assert_explicit_matches_omitted(&bundle_dir, &[]),
+        "\
+- a/
+  - [Capital Index](a/Index.md)
+  - [Capital Log](a/LOG.md)
+  - [Alpha](a/alpha.md)
+  - b/
+    - [Beta](a/b/beta.md) - Second-level entry.
+    - c/
+      - [Gamma](a/b/c/gamma.md) - Third-level entry.
+- constraints/
+  - local/
+    - [Rust Toolset](constraints/local/rust-toolset.md) - Fixed repository-local Rust toolset.
+  - specifications/
+    - [OKF v0.3 Conformance](constraints/specifications/okf-v0-3-conformance.md)
+- constraints-extra/
+  - [Other](constraints-extra/other.md)
+- deep/
+  - x/
+    - y/
+      - [Deep Leaf](deep/x/y/leaf.md)
+- [Root Concept](root.md) - Top-level entry.
+",
+    );
+
+    // At `--depth 0`: zero concept-free subdirs, zero excluded entries, exact concept-bearing dirs.
+    assert_nested_toc(
+        &assert_explicit_matches_omitted(&bundle_dir, &["--depth", "0"]),
+        "\
+- a/
+- constraints/
+- constraints-extra/
+- deep/
+- [Root Concept](root.md) - Top-level entry.
+",
+    );
+
+    // At `--depth 1`: expands only concept-bearing children (including case-distinct `a/Index.md`
+    // and `a/LOG.md`), and excludes reserved `index.md`/`log.md`, `constraints/empty-sub`, and
+    // `constraints/.secret/`.
+    assert_nested_toc(
+        &assert_explicit_matches_omitted(&bundle_dir, &["--depth", "1"]),
+        "\
+- a/
+  - [Capital Index](a/Index.md)
+  - [Capital Log](a/LOG.md)
+  - [Alpha](a/alpha.md)
+  - b/
+- constraints/
+  - local/
+  - specifications/
+- constraints-extra/
+  - [Other](constraints-extra/other.md)
+- deep/
+  - x/
+- [Root Concept](root.md) - Top-level entry.
+",
+    );
+
+    // Scoped `<subdir>` (`/constraints`) with default unlimited depth.
+    assert_nested_toc(
+        &assert_explicit_matches_omitted(&bundle_dir, &["/constraints"]),
+        "\
+- local/
+  - [Rust Toolset](constraints/local/rust-toolset.md) - Fixed repository-local Rust toolset.
+- specifications/
+  - [OKF v0.3 Conformance](constraints/specifications/okf-v0-3-conformance.md)
+",
+    );
+}
+
+// -----------------------------------------------------------------------------
+// Concepts without title/description, whitespace collapsing, and sorting
+// (REQ-TOC-05)
+// -----------------------------------------------------------------------------
+
+#[test]
+fn handles_title_fallbacks_description_omissions_whitespace_collapsing_and_unicode_sorting() {
+    let temp = TempDir::new("toc-metadata-and-sorting");
+    let bundle_dir = temp.child("docs");
+
+    write_file(
+        &bundle_dir.join("01-full.md"),
+        "---\ntype: Concept\ntitle: Full Title\ndescription: Concise summary.\n---\n",
+    );
+    write_file(
+        &bundle_dir.join("02-absent-title.md"),
+        "---\ntype: Concept\ndescription: Has description only.\n---\n",
+    );
+    write_file(
+        &bundle_dir.join("03-absent-desc.md"),
+        "---\ntype: Concept\ntitle: Has Title Only\n---\n",
+    );
+    write_file(
+        &bundle_dir.join("04-both-absent.md"),
+        "---\ntype: Concept\n---\n",
+    );
+    write_file(
+        &bundle_dir.join("05-nulls.md"),
+        "---\ntype: Concept\ntitle: null\ndescription: ~\n---\n",
+    );
+    write_file(
+        &bundle_dir.join("06-empty-and-ws.md"),
+        "---\ntype: Concept\ntitle: \"   \\t\\n\\r\\n\u{3000} \"\ndescription: \"\"\n---\n",
+    );
+    write_file(
+        &bundle_dir.join("07-empty-lists.md"),
+        "---\ntype: Concept\ntitle: []\ndescription: []\n---\n",
+    );
+    write_file(
+        &bundle_dir.join("08-non-strings.md"),
+        "---\ntype: Concept\ntitle: 42\ndescription: true\n---\n",
+    );
+    write_file(
+        &bundle_dir.join("09-yaml12-plain.md"),
+        "---\ntype: Concept\ntitle: yes\ndescription: no\n---\n",
+    );
+    write_file(
+        &bundle_dir.join("10-multiline.md"),
+        "---\r\ntype: Concept\r\ntitle: \"  Title Line 1\\r\\n\\r\\n  Line 2  \"\r\ndescription: |\r\n  First line.\r\n\r\n  Second line.\r\n---\r\n",
+    );
+    write_file(
+        &bundle_dir.join("11-unicode-breaks.md"),
+        "---\ntype: Concept\ntitle: \" \u{65e5}\u{672c}\u{8a9e}\u{2028}\u{30bf}\u{30a4}\u{30c8}\u{30eb} \"\ndescription: \"Part A\u{0085}Part B\u{2029}Part C\"\n---\n",
+    );
+    write_file(
+        &bundle_dir.join("12-v0.3.spec.md"),
+        "---\ntype: Concept\ndescription: Multi-dot stem fallback.\n---\n",
+    );
+    // Mixed sibling sorting: Unicode code point of `<dir-name>` vs `<file-name>.md`.
+    // '-' (0x2D) < '.' (0x2E), 'B' (0x42) < 'a' (0x61), and ASCII < U+65E5.
+    write_file(
+        &bundle_dir.join("B/upper.md"),
+        concept_doc(Some("\"Upper Dir\""), None),
+    );
+    write_file(
+        &bundle_dir.join("foo/inside.md"),
+        concept_doc(Some("\"Inside Foo\""), None),
+    );
+    write_file(
+        &bundle_dir.join("foo-bar.md"),
+        concept_doc(Some("\"Foo Hyphen\""), None),
+    );
+    write_file(
+        &bundle_dir.join("foo.md"),
+        concept_doc(Some("\"Foo File\""), None),
+    );
+    write_file(
+        &bundle_dir.join("\u{65e5}\u{672c}\u{8a9e}.md"),
+        concept_doc(None, None),
+    );
+
+    assert_nested_toc(
+        &assert_explicit_matches_omitted(&bundle_dir, &[]),
+        "\
+- [Full Title](01-full.md) - Concise summary.
+- [02-absent-title](02-absent-title.md) - Has description only.
+- [Has Title Only](03-absent-desc.md)
+- [04-both-absent](04-both-absent.md)
+- [05-nulls](05-nulls.md)
+- [06-empty-and-ws](06-empty-and-ws.md)
+- [07-empty-lists](07-empty-lists.md)
+- [08-non-strings](08-non-strings.md)
+- [yes](09-yaml12-plain.md) - no
+- [Title Line 1 Line 2](10-multiline.md) - First line. Second line.
+- [\u{65e5}\u{672c}\u{8a9e} \u{30bf}\u{30a4}\u{30c8}\u{30eb}](11-unicode-breaks.md) - Part A Part B Part C
+- [12-v0.3.spec](12-v0.3.spec.md) - Multi-dot stem fallback.
+- B/
+  - [Upper Dir](B/upper.md)
+- foo/
+  - [Inside Foo](foo/inside.md)
+- [Foo Hyphen](foo-bar.md)
+- [Foo File](foo.md)
+- [\u{65e5}\u{672c}\u{8a9e}](\u{65e5}\u{672c}\u{8a9e}.md)
+",
+    );
+}
+
+// -----------------------------------------------------------------------------
+// Strictly read-only & repeated invocation determinism (REQ-TOC-08)
+// -----------------------------------------------------------------------------
+
+#[test]
+fn repeated_invocations_are_deterministic_and_leave_bundle_and_outside_unchanged() {
+    let temp = TempDir::new("toc-repeatable");
+    let bundle_dir = temp.child("docs");
+    let outside_dir = temp.child("outside");
+    populate_nested_hierarchy(&bundle_dir);
+    write_file(&outside_dir.join("sentinel.txt"), "untouched\n");
+
+    let before_all = fingerprint_tree(temp.path());
+
+    // Repeated invocation flow from `docs/use-cases/show-toc.md`:
+    // `toc --bundle ./docs constraints --depth 1 -> toc --bundle ./docs constraints --depth 1`
+    let first = run_toc_bundle(&bundle_dir, &["constraints", "--depth", "1"]);
+    let second = run_toc_bundle(&bundle_dir, &["constraints", "--depth", "1"]);
+    assert_eq!(first.code, Some(0));
+    assert_eq!(first.code, second.code);
+    assert_eq!(first.stdout, second.stdout);
+    assert_eq!(first.stderr, second.stderr);
+    assert!(first.stderr.is_empty());
+
+    // Repeated full-bundle omitted `--bundle` invocations also produce identical output.
+    let first_omitted = run_toc_omitted(&bundle_dir, &[]);
+    let second_omitted = run_toc_omitted(&bundle_dir, &[]);
+    assert_eq!(first_omitted.code, Some(0));
+    assert_eq!(first_omitted.code, second_omitted.code);
+    assert_eq!(first_omitted.stdout, second_omitted.stdout);
+    assert_eq!(first_omitted.stderr, second_omitted.stderr);
+
+    assert_eq!(
+        fingerprint_tree(temp.path()),
+        before_all,
+        "repeated okfq toc invocations must never create, modify, or delete any file"
+    );
+}
+
+// -----------------------------------------------------------------------------
+// Repository `docs/` bundle verification
+// -----------------------------------------------------------------------------
+
+#[test]
+fn repository_docs_bundle_produces_expected_toc_across_depths_and_subdirs() {
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let docs_dir = repo_root.join("docs");
+    let before = fingerprint_tree(&docs_dir);
+
+    let assert_valid_toc_format = |output: &CliOutput| {
+        assert_eq!(
+            output.code,
+            Some(0),
+            "expected exit 0; stdout={:?}, stderr={:?}",
+            output.stdout,
+            output.stderr
+        );
+        assert!(
+            output.stderr.is_empty(),
+            "expected empty stderr, got {:?}",
+            output.stderr
+        );
+        assert!(
+            output.stdout.ends_with('\n'),
+            "expected LF-terminated stdout, got {:?}",
+            output.stdout
+        );
+        assert!(
+            !output.stdout.contains('\r'),
+            "TOC output must use LF line endings only"
+        );
+        for line in output.stdout.lines() {
+            let leading_spaces = line.bytes().take_while(|byte| *byte == b' ').count();
+            assert_eq!(
+                leading_spaces % 2,
+                0,
+                "indentation must be a multiple of 2 spaces: {line:?}"
+            );
+            let trimmed = &line[leading_spaces..];
+            assert!(
+                trimmed.starts_with("- "),
+                "every TOC line must be a Markdown bullet: {line:?}"
+            );
+            assert!(
+                !line.contains("(index.md)")
+                    && !line.contains("/index.md)")
+                    && !line.contains("(log.md)")
+                    && !line.contains("/log.md)"),
+                "reserved files must never appear in TOC: {line:?}"
+            );
+        }
+    };
+
+    // 1. `--depth 0` (explicit `--bundle docs` and omitted `--bundle` with cwd `docs`).
+    let expected_depth_0 = "\
+- actors/
+- behaviors/
+- constraints/
+- designs/
+- use-cases/
+";
+    let depth_0 = run_okfq(
+        ["toc", "--bundle", "docs", "--depth", "0"],
+        Some(&repo_root),
+    );
+    let depth_0_omitted = run_toc_omitted(&docs_dir, &["--depth", "0"]);
+    assert_nested_toc(&depth_0, expected_depth_0);
+    assert_eq!(depth_0.stdout, depth_0_omitted.stdout);
+
+    // 2. `--depth 1` (expands top-level directories; leaves `constraints/local/` and
+    //    `constraints/specifications/` unexpanded).
+    let depth_1 = run_okfq(
+        ["toc", "--bundle", "docs", "--depth", "1"],
+        Some(&repo_root),
+    );
+    let depth_1_omitted = run_toc_omitted(&docs_dir, &["--depth", "1"]);
+    assert_valid_toc_format(&depth_1);
+    assert_eq!(depth_1.stdout, depth_1_omitted.stdout);
+    assert!(
+        depth_1
+            .stdout
+            .contains("  - [Developer](actors/developer.md) - ")
+    );
+    assert!(depth_1.stdout.contains("  - [toc](behaviors/toc.md) - "));
+    assert!(
+        depth_1
+            .stdout
+            .contains("- constraints/\n  - local/\n  - specifications/\n")
+    );
+    assert!(
+        !depth_1.stdout.contains("constraints/local/rust-toolset.md"),
+        "--depth 1 must not expand grandchild directory constraints/local/"
+    );
+    assert!(
+        depth_1
+            .stdout
+            .contains("  - [Show a Table of Contents for an OKF Bundle](use-cases/show-toc.md) - ")
+    );
+
+    // 3. Full bundle (omitted `--depth`) expands `constraints/local/` and
+    //    `constraints/specifications/` as well.
+    let full = run_okfq(["toc", "--bundle", "docs"], Some(&repo_root));
+    let full_omitted = run_toc_omitted(&docs_dir, &[]);
+    assert_valid_toc_format(&full);
+    assert_eq!(full.stdout, full_omitted.stdout);
+    assert!(
+        full.stdout
+            .contains("    - [Rust Toolset](constraints/local/rust-toolset.md) - ")
+    );
+    assert!(full.stdout.contains(
+        "    - [OKF v0.3 Conformance](constraints/specifications/okf-v0-3-conformance.md) - "
+    ));
+    assert!(full.stdout.contains("  - [toc](behaviors/toc.md) - "));
+    assert!(
+        full.stdout
+            .contains("  - [Show a Table of Contents for an OKF Bundle](use-cases/show-toc.md) - ")
+    );
+
+    // 4. `<subdir>` `constraints` (explicit, omitted, leading `/`, trailing `/`, `--depth 0`, and
+    //    `./constraints/local/`).
+    let constraints = run_okfq(["toc", "--bundle", "docs", "constraints"], Some(&repo_root));
+    let constraints_omitted = run_toc_omitted(&docs_dir, &["constraints"]);
+    let constraints_slash = run_okfq(
+        ["toc", "--bundle", "docs", "/constraints/"],
+        Some(&repo_root),
+    );
+    assert_valid_toc_format(&constraints);
+    assert_eq!(constraints.stdout, constraints_omitted.stdout);
+    assert_eq!(constraints.stdout, constraints_slash.stdout);
+    assert!(constraints.stdout.starts_with("- local/\n"));
+    assert!(
+        constraints
+            .stdout
+            .contains("  - [Rust Toolset](constraints/local/rust-toolset.md) - ")
+    );
+    assert!(
+        constraints
+            .stdout
+            .contains("- specifications/\n  - [OKF v0.3 Conformance](constraints/specifications/okf-v0-3-conformance.md) - ")
+    );
+    assert!(
+        !constraints.stdout.contains("actors/developer.md"),
+        "constraints <subdir> must not include concepts outside constraints/"
+    );
+
+    let constraints_depth_0 = run_okfq(
+        ["toc", "--bundle", "docs", "constraints", "--depth", "0"],
+        Some(&repo_root),
+    );
+    let constraints_depth_0_omitted = run_toc_omitted(&docs_dir, &["constraints", "--depth", "0"]);
+    assert_nested_toc(&constraints_depth_0, "- local/\n- specifications/\n");
+    assert_eq!(
+        constraints_depth_0.stdout,
+        constraints_depth_0_omitted.stdout
+    );
+
+    let constraints_local = run_okfq(
+        ["toc", "--bundle", "docs", "./constraints/local/"],
+        Some(&repo_root),
+    );
+    assert_valid_toc_format(&constraints_local);
+    assert!(
+        constraints_local
+            .stdout
+            .contains("- [Rust Toolset](constraints/local/rust-toolset.md) - ")
+    );
+
+    assert_eq!(
+        fingerprint_tree(&docs_dir),
+        before,
+        "running okfq toc against docs/ must never mutate docs/"
+    );
+}
