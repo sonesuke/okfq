@@ -1,5 +1,5 @@
-//! Pure OKF v0.3 parsing, validation, reference extraction, URI resolution, and dead-link
-//! checking core.
+//! Pure OKF v0.3 parsing, validation, canonical YAML 1.2 frontmatter formatting, reference
+//! extraction, URI resolution, and dead-link checking core.
 //!
 //! All modules under `core` operate exclusively on explicit in-memory inputs and return
 //! deterministic typed outputs without performing filesystem, environment, process, stdio, or
@@ -8,6 +8,7 @@
 pub mod bundle;
 pub mod deadlinks;
 pub mod frontmatter;
+pub mod frontmatter_format;
 pub mod reference;
 pub mod timestamp;
 pub mod uri;
@@ -21,6 +22,10 @@ pub use crate::core::deadlinks::{DeadLinkFinding, check_deadlinks};
 pub use crate::core::frontmatter::{
     FrontmatterError, FrontmatterSplit, YamlMapping, YamlValue, is_concept_frontmatter,
     parse_frontmatter, parse_frontmatter_yaml, split_frontmatter,
+};
+pub use crate::core::frontmatter_format::{
+    FormatError, FormatErrorCause, FormattedFrontmatter, extract_and_format_frontmatter,
+    format_frontmatter, format_frontmatter_block, format_frontmatter_yaml, format_yaml_mapping,
 };
 pub use crate::core::reference::{
     ExtractedReference, ReferenceKind, extract_document_references, extract_markdown_links,
