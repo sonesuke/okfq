@@ -1,4 +1,4 @@
-//! Typed operational errors of the read-only bundle filesystem adapter.
+//! Typed operational errors of the bundle filesystem adapter.
 
 use std::error::Error;
 use std::fmt;
@@ -24,11 +24,57 @@ impl fmt::Display for NotDirectoryKind {
     }
 }
 
-/// Operational failure while validating the `--bundle path` or loading a bundle from the local
-/// filesystem (`REQ-DL-01`, `REQ-DL-05`).
+/// Reason a write target was rejected by the bundle-confined Markdown writer
+/// (`docs/designs/bundle-root-path-isolation.md`, `REQ-FMT-07`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum WritePathRejection {
+    /// Path is empty, contains empty or NUL segments, or contains root, prefix, `.`, or `..`
+    /// traversal components.
+    InvalidRelativePath,
+    /// Path (or its canonical target inside the bundle root) contains a dot-path segment.
+    DotPath,
+    /// Path (or its canonical target) does not end with exact case-sensitive `.md`.
+    NotMarkdown,
+    /// Target does not exist (the writer only overwrites existing files and never creates files).
+    TargetNotFound,
+    /// Target (or its canonical target) is not a regular file.
+    NotRegularFile,
+    /// Target or an ancestor symbolic link resolved outside the canonical bundle root.
+    OutsideBundleRoot,
+    /// Target or an ancestor symbolic link could not be canonicalized (such as a dangling link or
+    /// symbolic link loop).
+    UnresolvableTarget,
+}
+
+impl fmt::Display for WritePathRejection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidRelativePath => {
+                f.write_str("path is not a valid normalized bundle-relative path")
+            }
+            Self::DotPath => f.write_str("dot-paths are excluded from bundle writes"),
+            Self::NotMarkdown => f.write_str("only in-bundle .md files may be written"),
+            Self::TargetNotFound => {
+                f.write_str("target file does not exist (writer never creates new files)")
+            }
+            Self::NotRegularFile => f.write_str("target is not a regular file"),
+            Self::OutsideBundleRoot => {
+                f.write_str("target resolves outside the canonical bundle root")
+            }
+            Self::UnresolvableTarget => {
+                f.write_str("target symbolic link could not be resolved inside the bundle root")
+            }
+        }
+    }
+}
+
+/// Operational failure while validating the `--bundle path`, loading a bundle, or writing a
+/// formatted in-bundle Markdown file on the local filesystem (`REQ-DL-01`, `REQ-DL-05`,
+/// `REQ-FMT-01`, `REQ-FMT-06`, `REQ-FMT-07`).
 ///
-/// Operational errors are distinct from bundle findings such as [`crate::DeadLinkFinding`]: every
-/// variant retains the failing filesystem path and, where an underlying cause exists, that cause.
+/// Operational errors are distinct from bundle findings such as [`crate::DeadLinkFinding`],
+/// [`crate::ValidationFinding`], and [`crate::FormatError`]: every variant retains the failing
+/// filesystem path and, where an underlying cause exists, that cause.
 #[derive(Debug)]
 pub enum OperationalError {
     /// The `--bundle path` does not exist on the local filesystem.
@@ -80,6 +126,24 @@ pub enum OperationalError {
         /// Underlying UTF-8 decoding error.
         source: Utf8Error,
     },
+    /// A write target violated the bundle-confined `.md` write boundary
+    /// (`docs/designs/bundle-root-path-isolation.md`, `REQ-FMT-07`).
+    WriteTargetRejected {
+        /// Failing path (rooted at the caller-supplied `--bundle path` when associated with a
+        /// [`crate::BundleRoot`], or the raw candidate path during lexical validation).
+        path: PathBuf,
+        /// Specific boundary rule that rejected the target.
+        reason: WritePathRejection,
+        /// Underlying I/O error when target inspection or canonicalization failed.
+        source: Option<io::Error>,
+    },
+    /// An existing validated in-bundle `.md` file could not be written.
+    FileUnwritable {
+        /// Path of the file that could not be written, rooted at the caller-supplied `--bundle path`.
+        path: PathBuf,
+        /// Underlying I/O error reported by the filesystem.
+        source: io::Error,
+    },
 }
 
 impl OperationalError {
@@ -97,7 +161,9 @@ impl OperationalError {
             | Self::DirectoryUnreadable { path, .. }
             | Self::EntryUnreadable { path, .. }
             | Self::FileUnreadable { path, .. }
-            | Self::FileNotUtf8 { path, .. } => path,
+            | Self::FileNotUtf8 { path, .. }
+            | Self::WriteTargetRejected { path, .. }
+            | Self::FileUnwritable { path, .. } => path,
         }
     }
 }
@@ -138,6 +204,25 @@ impl fmt::Display for OperationalError {
                 "Markdown file '{}' is not valid UTF-8: {source}",
                 path.display()
             ),
+            Self::WriteTargetRejected {
+                path,
+                reason,
+                source: Some(source),
+            } => write!(
+                f,
+                "refused to write '{}': {reason}: {source}",
+                path.display()
+            ),
+            Self::WriteTargetRejected {
+                path,
+                reason,
+                source: None,
+            } => write!(f, "refused to write '{}': {reason}", path.display()),
+            Self::FileUnwritable { path, source } => write!(
+                f,
+                "cannot write Markdown file '{}': {source}",
+                path.display()
+            ),
         }
     }
 }
@@ -149,8 +234,12 @@ impl Error for OperationalError {
             | Self::BundleRootUnreadable { source, .. }
             | Self::DirectoryUnreadable { source, .. }
             | Self::EntryUnreadable { source, .. }
-            | Self::FileUnreadable { source, .. } => Some(source),
+            | Self::FileUnreadable { source, .. }
+            | Self::FileUnwritable { source, .. } => Some(source),
             Self::FileNotUtf8 { source, .. } => Some(source),
+            Self::WriteTargetRejected { source, .. } => {
+                source.as_ref().map(|err| err as &(dyn Error + 'static))
+            }
             Self::BundleRootNotDirectory { .. } => None,
         }
     }
@@ -163,7 +252,7 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::str;
 
-    use super::{NotDirectoryKind, OperationalError};
+    use super::{NotDirectoryKind, OperationalError, WritePathRejection};
 
     #[test]
     fn all_variants_retain_path_display_context_and_source() {
@@ -236,6 +325,32 @@ mod tests {
                 "./docs/bad.md",
                 true,
             ),
+            (
+                OperationalError::WriteTargetRejected {
+                    path: PathBuf::from("./docs/.hidden/note.md"),
+                    reason: WritePathRejection::DotPath,
+                    source: None,
+                },
+                "./docs/.hidden/note.md",
+                false,
+            ),
+            (
+                OperationalError::WriteTargetRejected {
+                    path: PathBuf::from("./docs/dangling.md"),
+                    reason: WritePathRejection::UnresolvableTarget,
+                    source: Some(io::Error::new(io::ErrorKind::NotFound, "dangling")),
+                },
+                "./docs/dangling.md",
+                true,
+            ),
+            (
+                OperationalError::FileUnwritable {
+                    path: PathBuf::from("./docs/readonly.md"),
+                    source: io_err(),
+                },
+                "./docs/readonly.md",
+                true,
+            ),
         ];
 
         for (error, expected_path, has_source) in cases {
@@ -246,6 +361,19 @@ mod tests {
                 "display '{rendered}' must include '{expected_path}'"
             );
             assert_eq!(error.source().is_some(), has_source);
+        }
+
+        // Cover every WritePathRejection display message.
+        for reason in [
+            WritePathRejection::InvalidRelativePath,
+            WritePathRejection::DotPath,
+            WritePathRejection::NotMarkdown,
+            WritePathRejection::TargetNotFound,
+            WritePathRejection::NotRegularFile,
+            WritePathRejection::OutsideBundleRoot,
+            WritePathRejection::UnresolvableTarget,
+        ] {
+            assert!(!reason.to_string().is_empty());
         }
     }
 }
