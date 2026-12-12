@@ -5,6 +5,8 @@ pub mod core;
 
 pub use crate::bundle::{BundleRoot, NotDirectoryKind, OperationalError, load_bundle};
 
+pub use crate::core::bundle::{SchemaEntry, is_json_path};
+
 pub use crate::core::{
     BundleSnapshot, ConceptGraph, DeadLinkFinding, Depth, DepthErrorKind, EdgeFilter, EdgeKind,
     ExtractedReference, FindQuery, FindQueryError, FormatError, FormatErrorCause, FormattedBundle,
