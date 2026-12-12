@@ -31,6 +31,7 @@
             cargo-deny
             clippy
             rustfmt
+            (pkgs.python3.withPackages (ps: [ ps.pyyaml ]))
           ];
         in
         {
