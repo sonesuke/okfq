@@ -264,16 +264,23 @@ pub fn extract_and_format_frontmatter<'a>(
 /// YAML 1.2, not a mapping, or contains duplicate keys.
 pub fn format_frontmatter(path: &str, content: &str) -> Result<String, FormatError> {
     let formatted = extract_and_format_frontmatter(path, content)?;
-    let Some(mut block) = formatted.frontmatter else {
-        return Ok(formatted.body.to_owned());
+    Ok(compose_document(formatted.frontmatter, formatted.body))
+}
+
+/// Composes an optional canonical frontmatter block (`"---\n...\n---\n"`) and a Markdown body
+/// into one document: a single blank line separates the closing `---` from a non-empty body, and
+/// leading blank lines of `body` are removed. Without frontmatter, `body` is returned verbatim.
+pub(crate) fn compose_document(frontmatter: Option<String>, body: &str) -> String {
+    let Some(mut block) = frontmatter else {
+        return body.to_owned();
     };
 
-    let body = strip_leading_blank_lines(formatted.body);
+    let body = strip_leading_blank_lines(body);
     if !body.is_empty() {
         block.push('\n');
         block.push_str(body);
     }
-    Ok(block)
+    block
 }
 
 fn classify_reserved_frontmatter_policy(bundle_relative_path: &str) -> ReservedFrontmatterPolicy {
