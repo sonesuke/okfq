@@ -59,3 +59,6 @@ jobs:
 
       - name: Check docs deadlinks
         run: nix develop .#ci --command cargo run --locked -- deadlinks --bundle docs
+
+      - name: Check docs formatting
+        run: nix develop .#ci --command cargo run --locked -- format --check --bundle docs

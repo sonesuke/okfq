@@ -2,7 +2,10 @@
 type: Actor
 title: Developer
 description: A human developer who uses okfq to check an OKF bundle.
-tags: [actor, developer, okfq]
+tags:
+  - actor
+  - developer
+  - okfq
 ---
 
 # Developer

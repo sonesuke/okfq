@@ -2,7 +2,11 @@
 type: Use Case
 title: Show Installed Version of okfq
 description: Developer displays the installed okfq semantic version on standard output without accessing the filesystem by running version, --version, or -V.
-tags: [okfq, use-case, version, cli]
+tags:
+  - okfq
+  - use-case
+  - version
+  - cli
 ---
 
 # Show Installed Version of okfq
@@ -18,39 +22,39 @@ A [`Developer`](../actors/developer.md) inspects the installed `okfq` semantic v
 
 State factors and levels are defined in [`version`](../behaviors/version.md); level definitions, guards, preconditions, and expected values live there and are not repeated here.
 
-| Factor | Levels |
-| --- | --- |
-| `Invocation form` | `okfq version`, `okfq --version`, `okfq -V`, `okfq version --help`, `okfq version -h`, `invalid arguments` |
-| `Working directory` | `existing directory`, `unresolvable current working directory` |
-| `Exit status` | `not run`, `0`, `2` |
-| `Standard output` | `not run`, `version line`, `subcommand help`, `empty` |
-| `Standard error` | `not run`, `empty`, `invalid invocation diagnostic` |
+| Factor              | Levels                                                                                                     |
+| ------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `Invocation form`   | `okfq version`, `okfq --version`, `okfq -V`, `okfq version --help`, `okfq version -h`, `invalid arguments` |
+| `Working directory` | `existing directory`, `unresolvable current working directory`                                             |
+| `Exit status`       | `not run`, `0`, `2`                                                                                        |
+| `Standard output`   | `not run`, `version line`, `subcommand help`, `empty`                                                      |
+| `Standard error`    | `not run`, `empty`, `invalid invocation diagnostic`                                                        |
 
 - [`Developer`](../actors/developer.md) (`alice`) is the flow subject and not a state factor of [`version`](../behaviors/version.md), because `okfq` does not vary behavior by developer identity.
 
 ## Flow
 
-| Subject | Starting state (`Invocation form`; `Working directory`; `Exit status`; `Standard output`; `Standard error`) | Behavior sequence | Expected ending state (`Invocation form`; `Working directory`; `Exit status`; `Standard output`; `Standard error`) |
-| --- | --- | --- | --- |
-| `alice` | `okfq version`; `existing directory`; `not run`; `not run`; `not run` | [`version`](../behaviors/version.md) (`okfq version`) | `okfq version`; `existing directory`; `0`; `version line`; `empty` |
-| `alice` | `okfq --version`; `existing directory`; `not run`; `not run`; `not run` | [`version`](../behaviors/version.md) (`okfq --version`) | `okfq --version`; `existing directory`; `0`; `version line`; `empty` |
-| `alice` | `okfq -V`; `existing directory`; `not run`; `not run`; `not run` | [`version`](../behaviors/version.md) (`okfq -V`) | `okfq -V`; `existing directory`; `0`; `version line`; `empty` |
-| `alice` | `okfq version --help`; `existing directory`; `not run`; `not run`; `not run` | [`version`](../behaviors/version.md) (`okfq version --help`) | `okfq version --help`; `existing directory`; `0`; `subcommand help`; `empty` |
-| `alice` | `okfq version -h`; `existing directory`; `not run`; `not run`; `not run` | [`version`](../behaviors/version.md) (`okfq version -h`) | `okfq version -h`; `existing directory`; `0`; `subcommand help`; `empty` |
-| `alice` | `okfq version`; `unresolvable current working directory`; `not run`; `not run`; `not run` | [`version`](../behaviors/version.md) (`okfq version`) | `okfq version`; `unresolvable current working directory`; `0`; `version line`; `empty` |
-| `alice` | `okfq --version`; `unresolvable current working directory`; `not run`; `not run`; `not run` | [`version`](../behaviors/version.md) (`okfq --version`) | `okfq --version`; `unresolvable current working directory`; `0`; `version line`; `empty` |
-| `alice` | `okfq -V`; `unresolvable current working directory`; `not run`; `not run`; `not run` | [`version`](../behaviors/version.md) (`okfq -V`) | `okfq -V`; `unresolvable current working directory`; `0`; `version line`; `empty` |
-| `alice` | `okfq version --help`; `unresolvable current working directory`; `not run`; `not run`; `not run` | [`version`](../behaviors/version.md) (`okfq version --help`) | `okfq version --help`; `unresolvable current working directory`; `0`; `subcommand help`; `empty` |
-| `alice` | `okfq version -h`; `unresolvable current working directory`; `not run`; `not run`; `not run` | [`version`](../behaviors/version.md) (`okfq version -h`) | `okfq version -h`; `unresolvable current working directory`; `0`; `subcommand help`; `empty` |
-| `alice` | `invalid arguments` (`okfq version extra`); `existing directory`; `not run`; `not run`; `not run` | [`version`](../behaviors/version.md) (`okfq version extra`) | `invalid arguments` (`okfq version extra`); `existing directory`; `2`; `empty`; `invalid invocation diagnostic` |
-| `alice` | `invalid arguments` (`okfq --version extra`); `existing directory`; `not run`; `not run`; `not run` | [`version`](../behaviors/version.md) (`okfq --version extra`) | `invalid arguments` (`okfq --version extra`); `existing directory`; `2`; `empty`; `invalid invocation diagnostic` |
-| `alice` | `invalid arguments` (`okfq -V extra`); `existing directory`; `not run`; `not run`; `not run` | [`version`](../behaviors/version.md) (`okfq -V extra`) | `invalid arguments` (`okfq -V extra`); `existing directory`; `2`; `empty`; `invalid invocation diagnostic` |
-| `alice` | `invalid arguments` (`okfq version --bundle ./docs`); `existing directory`; `not run`; `not run`; `not run` | [`version`](../behaviors/version.md) (`okfq version --bundle ./docs`) | `invalid arguments` (`okfq version --bundle ./docs`); `existing directory`; `2`; `empty`; `invalid invocation diagnostic` |
-| `alice` | `invalid arguments` (`okfq --version --help`); `existing directory`; `not run`; `not run`; `not run` | [`version`](../behaviors/version.md) (`okfq --version --help`) | `invalid arguments` (`okfq --version --help`); `existing directory`; `2`; `empty`; `invalid invocation diagnostic` |
-| `alice` | `invalid arguments` (`okfq version --help extra`); `existing directory`; `not run`; `not run`; `not run` | [`version`](../behaviors/version.md) (`okfq version --help extra`) | `invalid arguments` (`okfq version --help extra`); `existing directory`; `2`; `empty`; `invalid invocation diagnostic` |
-| `alice` | `invalid arguments` (`okfq version extra`); `unresolvable current working directory`; `not run`; `not run`; `not run` | [`version`](../behaviors/version.md) (`okfq version extra`) | `invalid arguments` (`okfq version extra`); `unresolvable current working directory`; `2`; `empty`; `invalid invocation diagnostic` |
-| `alice` | `okfq version`; `existing directory`; `not run`; `not run`; `not run` | [`version`](../behaviors/version.md) (`okfq version`) -> [`version`](../behaviors/version.md) (`okfq version`) | `okfq version`; `existing directory`; `0`; `version line`; `empty` |
-| `alice` | `okfq --version`; `existing directory`; `not run`; `not run`; `not run` | [`version`](../behaviors/version.md) (`okfq --version`) -> [`version`](../behaviors/version.md) (`okfq --version`) | `okfq --version`; `existing directory`; `0`; `version line`; `empty` |
+| Subject | Starting state (`Invocation form`; `Working directory`; `Exit status`; `Standard output`; `Standard error`)           | Behavior sequence                                                                                                  | Expected ending state (`Invocation form`; `Working directory`; `Exit status`; `Standard output`; `Standard error`)                  |
+| ------- | --------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `alice` | `okfq version`; `existing directory`; `not run`; `not run`; `not run`                                                 | [`version`](../behaviors/version.md) (`okfq version`)                                                              | `okfq version`; `existing directory`; `0`; `version line`; `empty`                                                                  |
+| `alice` | `okfq --version`; `existing directory`; `not run`; `not run`; `not run`                                               | [`version`](../behaviors/version.md) (`okfq --version`)                                                            | `okfq --version`; `existing directory`; `0`; `version line`; `empty`                                                                |
+| `alice` | `okfq -V`; `existing directory`; `not run`; `not run`; `not run`                                                      | [`version`](../behaviors/version.md) (`okfq -V`)                                                                   | `okfq -V`; `existing directory`; `0`; `version line`; `empty`                                                                       |
+| `alice` | `okfq version --help`; `existing directory`; `not run`; `not run`; `not run`                                          | [`version`](../behaviors/version.md) (`okfq version --help`)                                                       | `okfq version --help`; `existing directory`; `0`; `subcommand help`; `empty`                                                        |
+| `alice` | `okfq version -h`; `existing directory`; `not run`; `not run`; `not run`                                              | [`version`](../behaviors/version.md) (`okfq version -h`)                                                           | `okfq version -h`; `existing directory`; `0`; `subcommand help`; `empty`                                                            |
+| `alice` | `okfq version`; `unresolvable current working directory`; `not run`; `not run`; `not run`                             | [`version`](../behaviors/version.md) (`okfq version`)                                                              | `okfq version`; `unresolvable current working directory`; `0`; `version line`; `empty`                                              |
+| `alice` | `okfq --version`; `unresolvable current working directory`; `not run`; `not run`; `not run`                           | [`version`](../behaviors/version.md) (`okfq --version`)                                                            | `okfq --version`; `unresolvable current working directory`; `0`; `version line`; `empty`                                            |
+| `alice` | `okfq -V`; `unresolvable current working directory`; `not run`; `not run`; `not run`                                  | [`version`](../behaviors/version.md) (`okfq -V`)                                                                   | `okfq -V`; `unresolvable current working directory`; `0`; `version line`; `empty`                                                   |
+| `alice` | `okfq version --help`; `unresolvable current working directory`; `not run`; `not run`; `not run`                      | [`version`](../behaviors/version.md) (`okfq version --help`)                                                       | `okfq version --help`; `unresolvable current working directory`; `0`; `subcommand help`; `empty`                                    |
+| `alice` | `okfq version -h`; `unresolvable current working directory`; `not run`; `not run`; `not run`                          | [`version`](../behaviors/version.md) (`okfq version -h`)                                                           | `okfq version -h`; `unresolvable current working directory`; `0`; `subcommand help`; `empty`                                        |
+| `alice` | `invalid arguments` (`okfq version extra`); `existing directory`; `not run`; `not run`; `not run`                     | [`version`](../behaviors/version.md) (`okfq version extra`)                                                        | `invalid arguments` (`okfq version extra`); `existing directory`; `2`; `empty`; `invalid invocation diagnostic`                     |
+| `alice` | `invalid arguments` (`okfq --version extra`); `existing directory`; `not run`; `not run`; `not run`                   | [`version`](../behaviors/version.md) (`okfq --version extra`)                                                      | `invalid arguments` (`okfq --version extra`); `existing directory`; `2`; `empty`; `invalid invocation diagnostic`                   |
+| `alice` | `invalid arguments` (`okfq -V extra`); `existing directory`; `not run`; `not run`; `not run`                          | [`version`](../behaviors/version.md) (`okfq -V extra`)                                                             | `invalid arguments` (`okfq -V extra`); `existing directory`; `2`; `empty`; `invalid invocation diagnostic`                          |
+| `alice` | `invalid arguments` (`okfq version --bundle ./docs`); `existing directory`; `not run`; `not run`; `not run`           | [`version`](../behaviors/version.md) (`okfq version --bundle ./docs`)                                              | `invalid arguments` (`okfq version --bundle ./docs`); `existing directory`; `2`; `empty`; `invalid invocation diagnostic`           |
+| `alice` | `invalid arguments` (`okfq --version --help`); `existing directory`; `not run`; `not run`; `not run`                  | [`version`](../behaviors/version.md) (`okfq --version --help`)                                                     | `invalid arguments` (`okfq --version --help`); `existing directory`; `2`; `empty`; `invalid invocation diagnostic`                  |
+| `alice` | `invalid arguments` (`okfq version --help extra`); `existing directory`; `not run`; `not run`; `not run`              | [`version`](../behaviors/version.md) (`okfq version --help extra`)                                                 | `invalid arguments` (`okfq version --help extra`); `existing directory`; `2`; `empty`; `invalid invocation diagnostic`              |
+| `alice` | `invalid arguments` (`okfq version extra`); `unresolvable current working directory`; `not run`; `not run`; `not run` | [`version`](../behaviors/version.md) (`okfq version extra`)                                                        | `invalid arguments` (`okfq version extra`); `unresolvable current working directory`; `2`; `empty`; `invalid invocation diagnostic` |
+| `alice` | `okfq version`; `existing directory`; `not run`; `not run`; `not run`                                                 | [`version`](../behaviors/version.md) (`okfq version`) -> [`version`](../behaviors/version.md) (`okfq version`)     | `okfq version`; `existing directory`; `0`; `version line`; `empty`                                                                  |
+| `alice` | `okfq --version`; `existing directory`; `not run`; `not run`; `not run`                                               | [`version`](../behaviors/version.md) (`okfq --version`) -> [`version`](../behaviors/version.md) (`okfq --version`) | `okfq --version`; `existing directory`; `0`; `version line`; `empty`                                                                |
 
 - Each flow starts with `Exit status` = `not run`, `Standard output` = `not run`, and `Standard error` = `not run`, satisfies the guards and preconditions of [`version`](../behaviors/version.md) at every step, and leaves `Invocation form` and `Working directory` unchanged.
 - The version display flows cover `okfq version`, `okfq --version`, and `okfq -V` under both `existing directory` and `unresolvable current working directory`, verifying byte-for-byte identical `version line` (`okfq <version>`) on standard output with empty standard error and `Exit status` `0`.

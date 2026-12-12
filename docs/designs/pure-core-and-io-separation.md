@@ -2,7 +2,12 @@
 type: Design Rule
 title: Pure Core and I/O Separation
 description: Source-level rule separating pure OKF parsing, checking, formatting, and index document extraction modules from CLI, filesystem, and index I/O adapter modules in okfq.
-tags: [okfq, design-rule, rust, architecture, separation]
+tags:
+  - okfq
+  - design-rule
+  - rust
+  - architecture
+  - separation
 ---
 
 # Pure Core and I/O Separation
