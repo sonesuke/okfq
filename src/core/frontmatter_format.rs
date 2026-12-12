@@ -553,7 +553,7 @@ fn emit_inline_value(out: &mut String, value: &YamlValue) {
     }
 }
 
-fn emit_float(out: &mut String, value: f64) {
+pub(crate) fn emit_float(out: &mut String, value: f64) {
     if value.is_nan() {
         out.push_str(".nan");
     } else if value.is_infinite() {

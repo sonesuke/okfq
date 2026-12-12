@@ -121,6 +121,38 @@ pub enum YamlValue {
     Tagged { tag: String, value: Box<Self> },
 }
 
+impl YamlValue {
+    /// Returns `true` when this value is equivalent to an absent key per OKF v0.3 Section 11.2:
+    /// `null`, empty string `""`, or empty sequence `[]`.
+    #[must_use]
+    pub fn is_absent(&self) -> bool {
+        match self {
+            Self::Null => true,
+            Self::String(text) => text.is_empty(),
+            Self::Sequence(items) => items.is_empty(),
+            _ => false,
+        }
+    }
+
+    /// Extracts raw timestamp text from a YAML string or YAML timestamp-tagged scalar
+    /// (`tag:yaml.org,2002:timestamp` or `!!timestamp`) without validating RFC 3339 syntax.
+    #[must_use]
+    pub fn as_timestamp_str(&self) -> Option<&str> {
+        match self {
+            Self::String(text) => Some(text.as_str()),
+            Self::Tagged { tag, value: inner }
+                if matches!(tag.as_str(), "tag:yaml.org,2002:timestamp" | "!!timestamp") =>
+            {
+                match inner.as_ref() {
+                    Self::String(text) => Some(text.as_str()),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+}
+
 /// Splits an OKF v0.3 frontmatter block from `content`.
 ///
 /// Per OKF v0.3 Section 4, frontmatter MUST begin on line 1 with exact `---` and end at the next line

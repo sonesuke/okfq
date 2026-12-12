@@ -6,5 +6,6 @@ license = "MIT"
 
 [dependencies]
 pulldown-cmark = { version = "0.13", default-features = false }
+regex = "1"
 saphyr = { version = "0.4", default-features = false }
 unicode-width = { version = "0.2", default-features = false }

@@ -1,11 +1,14 @@
 //! Thin CLI adapter wiring `okfq deadlinks [--bundle <path>]`, `okfq validate [--bundle <path>]`,
-//! and `okfq format [--bundle <path>] [--check]` to `okfq::bundle` and `okfq::core`.
+//! `okfq format [--bundle <path>] [--check]`, and
+//! `okfq find [--bundle <path>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale]`
+//! to `okfq::bundle` and `okfq::core`.
 //!
 //! This adapter handles command-line argument parsing, resolving omitted `--bundle` to the current
-//! working directory (`.`), delegating read-only bundle loading, pure core checking/formatting,
-//! and scoped bundle-confined writing (solely in `format` write mode) to the library, formatting
-//! findings to standard output and operational errors to standard error, and mapping outcomes to
-//! exit statuses `0`, `1`, and `2` without panicking.
+//! working directory (`.`), reading the current UTC timestamp once per `find` invocation via
+//! `std::time::SystemTime::now()`, delegating read-only bundle loading, pure core checking /
+//! formatting / filtering, and scoped bundle-confined writing (solely in `format` write mode) to
+//! the library, formatting output to standard output and operational errors to standard error, and
+//! mapping outcomes to exit statuses `0`, `1`, and `2` without panicking.
 
 mod args;
 
@@ -16,14 +19,18 @@ use std::fmt;
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use okfq::bundle::write_formatted_bundle;
 use okfq::{
-    BundleRoot, BundleSnapshot, DeadLinkFinding, FormatError, OperationalError, ValidationFinding,
-    check_deadlinks, format_bundle, load_bundle, validate_bundle,
+    BundleRoot, BundleSnapshot, DeadLinkFinding, FindQuery, FindQueryError, FormatError,
+    OperationalError, UtcTimestamp, ValidationFinding, check_deadlinks, find_concepts,
+    format_bundle, load_bundle, validate_bundle,
 };
 
 use crate::cli::args::{Command, USAGE, UsageError, parse_args};
+
+const NANOS_PER_SECOND: u32 = 1_000_000_000;
 
 /// Exit status when the command succeeds with no blocking findings (or warnings only for
 /// `validate`).
@@ -69,6 +76,7 @@ enum CommandOutcome {
     Deadlinks(Vec<DeadLinkFinding>),
     Validate(Vec<ValidationFinding>),
     Format(Vec<FormatFinding>),
+    Find(Vec<String>),
 }
 
 /// Validated bundle root and in-memory snapshot loaded for one CLI invocation.
@@ -78,11 +86,34 @@ struct LoadedBundle {
     used_default_cwd: bool,
 }
 
+/// Operational failure while converting the host system clock into a [`UtcTimestamp`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SystemClockError {
+    /// System clock value lies outside the representable UTC timestamp range.
+    OutOfRange,
+}
+
+impl fmt::Display for SystemClockError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::OutOfRange => {
+                f.write_str("system clock timestamp is outside representable UTC range")
+            }
+        }
+    }
+}
+
+impl Error for SystemClockError {}
+
 /// Operational or CLI usage failure surfaced by the thin CLI adapter (exit status `2`).
 #[derive(Debug)]
 enum CliError {
     /// Invalid CLI invocation.
     Usage(UsageError),
+    /// Invalid `find` filter query arguments (`docs/behaviors/find.md`, `REQ-FIND-06`).
+    FindQuery(FindQueryError),
+    /// The host system clock could not be converted into a UTC timestamp.
+    SystemClock(SystemClockError),
     /// The current working directory could not be resolved or read when `--bundle` was omitted.
     CurrentDirUnresolvable {
         path: Option<PathBuf>,
@@ -96,6 +127,8 @@ impl fmt::Display for CliError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Usage(error) => write!(f, "error: {error}\n{USAGE}"),
+            Self::FindQuery(error) => write!(f, "error: {error}"),
+            Self::SystemClock(error) => write!(f, "error: cannot read current UTC time: {error}"),
             Self::CurrentDirUnresolvable { path: None, source } => write!(
                 f,
                 "error: cannot resolve current working directory for --bundle path (default '.'): {source}"
@@ -117,6 +150,8 @@ impl Error for CliError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Usage(error) => Some(error),
+            Self::FindQuery(error) => Some(error),
+            Self::SystemClock(error) => Some(error),
             Self::CurrentDirUnresolvable { source, .. } => Some(source),
             Self::Bundle(error) => Some(error),
         }
@@ -127,11 +162,12 @@ impl Error for CliError {
 /// writers.
 ///
 /// Returns `Ok(ExitCode)` with status `0` (no blocking findings, including `validate` warnings
-/// written to `stdout` and `format` write mode when all in-bundle `.md` files format cleanly),
+/// written to `stdout`, `format` write mode when all in-bundle `.md` files format cleanly, and
+/// every valid `find` invocation with zero or more matching concept paths written to `stdout`),
 /// `1` (blocking findings written to `stdout`: broken links for `deadlinks`, conformance errors
 /// alongside any warnings for `validate`, unformatted files in `format --check`, or formatting
-/// errors for `format`), or `2` (operational or CLI usage diagnostic written to `stderr`).
-/// Returns `Err(io::Error)` only if writing diagnostics to `stderr` itself fails.
+/// errors for `format`), or `2` (operational, `find` query, or CLI usage diagnostic written to
+/// `stderr`). Returns `Err(io::Error)` only if writing diagnostics to `stderr` itself fails.
 pub fn run<I, WOut, WErr>(
     args: I,
     stdout: &mut WOut,
@@ -142,22 +178,30 @@ where
     WOut: Write,
     WErr: Write,
 {
-    run_with_cwd(args, env::current_dir, stdout, stderr)
+    run_with_env(
+        args,
+        env::current_dir,
+        current_utc_timestamp,
+        stdout,
+        stderr,
+    )
 }
 
-fn run_with_cwd<I, FCwd, WOut, WErr>(
+fn run_with_env<I, FCwd, FNow, WOut, WErr>(
     args: I,
     get_cwd: FCwd,
+    get_now: FNow,
     stdout: &mut WOut,
     stderr: &mut WErr,
 ) -> Result<ExitCode, io::Error>
 where
     I: IntoIterator<Item = OsString>,
     FCwd: FnOnce() -> io::Result<PathBuf>,
+    FNow: FnOnce() -> Result<UtcTimestamp, SystemClockError>,
     WOut: Write,
     WErr: Write,
 {
-    let outcome = match execute(args, get_cwd) {
+    let outcome = match execute(args, get_cwd, get_now) {
         Ok(outcome) => outcome,
         Err(error) => {
             writeln!(stderr, "{error}")?;
@@ -168,7 +212,7 @@ where
 
     match outcome {
         CommandOutcome::Deadlinks(findings) => {
-            emit_findings(&findings, EXIT_FINDINGS, stdout, stderr)
+            emit_lines(&findings, EXIT_FINDINGS, "findings", stdout, stderr)
         }
         CommandOutcome::Validate(findings) => {
             let exit_code = if findings.iter().any(ValidationFinding::is_error) {
@@ -176,16 +220,20 @@ where
             } else {
                 EXIT_OK
             };
-            emit_findings(&findings, exit_code, stdout, stderr)
+            emit_lines(&findings, exit_code, "findings", stdout, stderr)
         }
-        CommandOutcome::Format(findings) => emit_findings(&findings, EXIT_FINDINGS, stdout, stderr),
+        CommandOutcome::Format(findings) => {
+            emit_lines(&findings, EXIT_FINDINGS, "findings", stdout, stderr)
+        }
+        CommandOutcome::Find(paths) => emit_lines(&paths, EXIT_OK, "concept paths", stdout, stderr),
     }
 }
 
-fn execute<I, FCwd>(args: I, get_cwd: FCwd) -> Result<CommandOutcome, CliError>
+fn execute<I, FCwd, FNow>(args: I, get_cwd: FCwd, get_now: FNow) -> Result<CommandOutcome, CliError>
 where
     I: IntoIterator<Item = OsString>,
     FCwd: FnOnce() -> io::Result<PathBuf>,
+    FNow: FnOnce() -> Result<UtcTimestamp, SystemClockError>,
 {
     let command = parse_args(args).map_err(CliError::Usage)?;
 
@@ -223,6 +271,50 @@ where
                     .collect();
                 Ok(CommandOutcome::Format(findings))
             }
+        }
+        Command::Find { bundle, query } => {
+            // Validate filter arguments from the command line before touching the filesystem
+            // (`docs/behaviors/find.md`).
+            let query = FindQuery::from_raw(query).map_err(CliError::FindQuery)?;
+            let loaded = load_command_bundle(bundle, get_cwd)?;
+            let now = get_now().map_err(CliError::SystemClock)?;
+            Ok(CommandOutcome::Find(find_concepts(
+                &loaded.snapshot,
+                &query,
+                now,
+            )))
+        }
+    }
+}
+
+fn current_utc_timestamp() -> Result<UtcTimestamp, SystemClockError> {
+    system_time_to_utc(SystemTime::now())
+}
+
+fn system_time_to_utc(time: SystemTime) -> Result<UtcTimestamp, SystemClockError> {
+    match time.duration_since(UNIX_EPOCH) {
+        Ok(duration) => {
+            let unix_seconds =
+                i64::try_from(duration.as_secs()).map_err(|_| SystemClockError::OutOfRange)?;
+            UtcTimestamp::from_unix_secs_nanos(unix_seconds, duration.subsec_nanos())
+                .ok_or(SystemClockError::OutOfRange)
+        }
+        Err(before_epoch) => {
+            let delta = before_epoch.duration();
+            let secs = delta.as_secs();
+            let nanos = delta.subsec_nanos();
+            let (unix_i128, subsec_nanos) = if nanos == 0 {
+                (-i128::from(secs), 0)
+            } else {
+                let subsec_nanos = NANOS_PER_SECOND
+                    .checked_sub(nanos)
+                    .ok_or(SystemClockError::OutOfRange)?;
+                (-(i128::from(secs) + 1), subsec_nanos)
+            };
+            let unix_seconds =
+                i64::try_from(unix_i128).map_err(|_| SystemClockError::OutOfRange)?;
+            UtcTimestamp::from_unix_secs_nanos(unix_seconds, subsec_nanos)
+                .ok_or(SystemClockError::OutOfRange)
         }
     }
 }
@@ -269,9 +361,10 @@ fn map_bundle_error(error: OperationalError, used_default_cwd: bool) -> CliError
     CliError::Bundle(error)
 }
 
-fn emit_findings<T, WOut, WErr>(
-    findings: &[T],
+fn emit_lines<T, WOut, WErr>(
+    lines: &[T],
     non_empty_exit: u8,
+    kind_label: &str,
     stdout: &mut WOut,
     stderr: &mut WErr,
 ) -> Result<ExitCode, io::Error>
@@ -280,14 +373,14 @@ where
     WOut: Write,
     WErr: Write,
 {
-    if findings.is_empty() {
+    if lines.is_empty() {
         return Ok(ExitCode::from(EXIT_OK));
     }
 
-    if let Err(io_err) = write_findings(stdout, findings) {
+    if let Err(io_err) = write_lines(stdout, lines) {
         writeln!(
             stderr,
-            "error: failed to write findings to standard output: {io_err}"
+            "error: failed to write {kind_label} to standard output: {io_err}"
         )?;
         stderr.flush()?;
         return Ok(ExitCode::from(EXIT_OPERATIONAL_ERROR));
@@ -296,9 +389,9 @@ where
     Ok(ExitCode::from(non_empty_exit))
 }
 
-fn write_findings<T: fmt::Display>(stdout: &mut impl Write, findings: &[T]) -> io::Result<()> {
-    for finding in findings {
-        writeln!(stdout, "{finding}")?;
+fn write_lines<T: fmt::Display>(stdout: &mut impl Write, lines: &[T]) -> io::Result<()> {
+    for line in lines {
+        writeln!(stdout, "{line}")?;
     }
     stdout.flush()
 }
@@ -310,11 +403,32 @@ mod tests {
     use std::io;
     use std::path::PathBuf;
     use std::process::ExitCode;
+    use std::time::{Duration, UNIX_EPOCH};
 
-    use super::{CliError, EXIT_FINDINGS, EXIT_OK, EXIT_OPERATIONAL_ERROR, run_with_cwd};
+    use okfq::{FindQueryError, UtcTimestamp};
+
+    use super::{
+        CliError, EXIT_FINDINGS, EXIT_OK, EXIT_OPERATIONAL_ERROR, SystemClockError,
+        current_utc_timestamp, run_with_env, system_time_to_utc,
+    };
 
     fn os_args(values: &[&str]) -> Vec<OsString> {
         values.iter().map(OsString::from).collect()
+    }
+
+    fn run_with_cwd<I, FCwd, WOut, WErr>(
+        args: I,
+        get_cwd: FCwd,
+        stdout: &mut WOut,
+        stderr: &mut WErr,
+    ) -> Result<ExitCode, io::Error>
+    where
+        I: IntoIterator<Item = OsString>,
+        FCwd: FnOnce() -> io::Result<PathBuf>,
+        WOut: io::Write,
+        WErr: io::Write,
+    {
+        run_with_env(args, get_cwd, current_utc_timestamp, stdout, stderr)
     }
 
     struct FailingWriter;
@@ -336,6 +450,8 @@ mod tests {
             vec!["okfq", "validate"],
             vec!["okfq", "format"],
             vec!["okfq", "format", "--check"],
+            vec!["okfq", "find"],
+            vec!["okfq", "find", "--tag", "okfq"],
         ] {
             let mut stdout = Vec::new();
             let mut stderr = Vec::new();
@@ -365,7 +481,7 @@ mod tests {
 
     #[test]
     fn invalid_usage_exits_2_with_usage_on_stderr_and_empty_stdout() {
-        for subcommand in ["deadlinks", "validate", "format"] {
+        for subcommand in ["deadlinks", "validate", "format", "find"] {
             let mut stdout = Vec::new();
             let mut stderr = Vec::new();
 
@@ -383,6 +499,7 @@ mod tests {
             assert!(err_text.contains("--unknown"));
             assert!(err_text.contains("usage: okfq <deadlinks|validate> [--bundle <path>]"));
             assert!(err_text.contains("okfq format [--bundle <path>] [--check]"));
+            assert!(err_text.contains("okfq find [--bundle <path>]"));
         }
     }
 
@@ -397,6 +514,15 @@ mod tests {
         assert!(rendered.contains("/gone"));
         assert!(rendered.contains("current working directory"));
         assert!(rendered.contains("--bundle path"));
+
+        let query_err = CliError::FindQuery(FindQueryError::RegexWithoutMatch);
+        assert!(query_err.source().is_some());
+        assert!(query_err.to_string().contains("--regex"));
+        assert!(query_err.to_string().contains("--match"));
+
+        let clock_err = CliError::SystemClock(SystemClockError::OutOfRange);
+        assert!(clock_err.source().is_some());
+        assert!(clock_err.to_string().contains("current UTC time"));
     }
 
     struct TempTestDir(PathBuf);
@@ -470,7 +596,7 @@ mod tests {
         std::fs::write(unformatted_dir.join("note.md"), "#   Heading\n")
             .expect("unformatted fixture writable");
 
-        let cases: [(&[&str], &PathBuf, u8, &str); 5] = [
+        let cases: [(&[&str], &PathBuf, u8, &str); 6] = [
             (
                 &["deadlinks"],
                 &deadlinks_dir,
@@ -500,6 +626,12 @@ mod tests {
                 &errors_dir,
                 EXIT_FINDINGS,
                 "bad.md: invalid YAML 1.2 frontmatter:",
+            ),
+            (
+                &["find", "--type", "Actor"],
+                &docs_dir,
+                EXIT_OK,
+                "actors/developer.md\n",
             ),
         ];
 
@@ -647,5 +779,125 @@ mod tests {
             std::fs::read_to_string(&invalid_path).expect("invalid readable"),
             "---\ntype: A\ntype: B\n---\n"
         );
+    }
+
+    #[test]
+    fn system_time_to_utc_handles_epoch_post_epoch_and_pre_epoch_without_panicking() {
+        assert_eq!(
+            system_time_to_utc(UNIX_EPOCH),
+            Ok(UtcTimestamp::parse("1970-01-01T00:00:00Z").expect("valid"))
+        );
+
+        let post_epoch = UNIX_EPOCH + Duration::new(1, 500_000_000);
+        assert_eq!(
+            system_time_to_utc(post_epoch),
+            Ok(UtcTimestamp::parse("1970-01-01T00:00:01.5Z").expect("valid"))
+        );
+
+        if let Some(one_sec_before) = UNIX_EPOCH.checked_sub(Duration::from_secs(1)) {
+            assert_eq!(
+                system_time_to_utc(one_sec_before),
+                Ok(UtcTimestamp::parse("1969-12-31T23:59:59Z").expect("valid"))
+            );
+        }
+
+        if let Some(subsec_before) = UNIX_EPOCH.checked_sub(Duration::new(1, 250_000_000)) {
+            assert_eq!(
+                system_time_to_utc(subsec_before),
+                Ok(UtcTimestamp::parse("1969-12-31T23:59:58.75Z").expect("valid"))
+            );
+        }
+
+        if let Some(one_ns_before) = UNIX_EPOCH.checked_sub(Duration::from_nanos(1)) {
+            assert_eq!(
+                system_time_to_utc(one_ns_before),
+                Ok(UtcTimestamp::parse("1969-12-31T23:59:59.999999999Z").expect("valid"))
+            );
+        }
+
+        assert!(current_utc_timestamp().is_ok());
+    }
+
+    #[test]
+    fn find_validates_query_before_touching_filesystem_and_injects_explicit_now_and_handles_clock_error()
+     {
+        // Invalid query fails from CLI alone without resolving cwd or reading the bundle.
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let query_fail_code = run_with_env(
+            os_args(&["okfq", "find", "--trust", "verified"]),
+            || Err(io::Error::new(io::ErrorKind::NotFound, "cwd must not run")),
+            || Err(SystemClockError::OutOfRange),
+            &mut stdout,
+            &mut stderr,
+        )
+        .expect("stderr writable");
+        assert_eq!(query_fail_code, ExitCode::from(EXIT_OPERATIONAL_ERROR));
+        assert!(stdout.is_empty());
+        let query_err = String::from_utf8(stderr).expect("UTF-8 stderr");
+        assert!(query_err.contains("--trust"));
+        assert!(query_err.contains("verified"));
+
+        // Clock failure reports operational error on stderr and exits 2 with empty stdout.
+        let temp = TempTestDir(
+            std::env::temp_dir().join(format!("okfq-cli-find-clock-{}", std::process::id())),
+        );
+        let bundle_dir = temp.0.join("bundle");
+        std::fs::create_dir_all(&bundle_dir).expect("bundle dir creatable");
+        std::fs::write(
+            bundle_dir.join("boundary.md"),
+            "---\ntype: Concept\nstale_after: 2026-06-30\n---\n",
+        )
+        .expect("boundary fixture writable");
+
+        let mut clock_out = Vec::new();
+        let mut clock_err = Vec::new();
+        let clock_code = run_with_env(
+            os_args(&["okfq", "find", "--stale"]),
+            || Ok(bundle_dir.clone()),
+            || Err(SystemClockError::OutOfRange),
+            &mut clock_out,
+            &mut clock_err,
+        )
+        .expect("stderr writable");
+        assert_eq!(clock_code, ExitCode::from(EXIT_OPERATIONAL_ERROR));
+        assert!(clock_out.is_empty());
+        let clock_err_text = String::from_utf8(clock_err).expect("UTF-8 stderr");
+        assert!(clock_err_text.contains("current UTC time"));
+
+        // Explicit `now` injected once per invocation governs exact `--stale` boundary.
+        let before = UtcTimestamp::parse("2026-06-29T23:59:59Z").expect("valid");
+        let at_boundary = UtcTimestamp::parse("2026-06-30T00:00:00Z").expect("valid");
+
+        let mut before_out = Vec::new();
+        let mut before_err = Vec::new();
+        let before_code = run_with_env(
+            os_args(&["okfq", "find", "--stale"]),
+            || Ok(bundle_dir.clone()),
+            || Ok(before),
+            &mut before_out,
+            &mut before_err,
+        )
+        .expect("stdout writable");
+        assert_eq!(before_code, ExitCode::from(EXIT_OK));
+        assert!(before_out.is_empty());
+        assert!(before_err.is_empty());
+
+        let mut at_out = Vec::new();
+        let mut at_err = Vec::new();
+        let at_code = run_with_env(
+            os_args(&["okfq", "find", "--stale"]),
+            || Ok(bundle_dir),
+            || Ok(at_boundary),
+            &mut at_out,
+            &mut at_err,
+        )
+        .expect("stdout writable");
+        assert_eq!(at_code, ExitCode::from(EXIT_OK));
+        assert_eq!(
+            String::from_utf8(at_out).expect("UTF-8 stdout"),
+            "boundary.md\n"
+        );
+        assert!(at_err.is_empty());
     }
 }
