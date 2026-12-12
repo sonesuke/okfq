@@ -31,3 +31,8 @@ jobs:
 
       - name: Check GitHub Actions workflows
         run: nix develop --command actionlint
+
+      - name: Check Terraform files
+        run: |
+          nix develop --command terraform fmt -check -recursive bootstrap
+          nix develop --command tflint --chdir=bootstrap

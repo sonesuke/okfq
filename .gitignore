@@ -1,5 +1,6 @@
 # Terraform
 .terraform/
+**/*.backup
 
 # Nix / direnv
 .direnv/
