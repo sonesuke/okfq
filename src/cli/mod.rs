@@ -1,8 +1,8 @@
-//! Thin CLI adapter wiring `okfq deadlinks [--bundle <path>]` to `okfq::bundle` and
-//! `okfq::core`.
+//! Thin CLI adapter wiring `okfq deadlinks [--bundle <path>]` and `okfq validate [--bundle <path>]`
+//! to `okfq::bundle` and `okfq::core`.
 //!
 //! This adapter handles command-line argument parsing, resolving omitted `--bundle` to the current
-//! working directory (`.`), delegating filesystem loading and dead-link checking to the library,
+//! working directory (`.`), delegating filesystem loading and pure bundle checking to the library,
 //! formatting findings to standard output and operational errors to standard error, and mapping
 //! outcomes to exit statuses `0`, `1`, and `2` without panicking.
 
@@ -16,18 +16,29 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use okfq::{BundleRoot, DeadLinkFinding, OperationalError, check_deadlinks, load_bundle};
+use okfq::{
+    BundleRoot, BundleSnapshot, DeadLinkFinding, OperationalError, ValidationFinding,
+    check_deadlinks, load_bundle, validate_bundle,
+};
 
 use crate::cli::args::{Command, USAGE, UsageError, parse_args};
 
-/// Exit status when the bundle check succeeds with no broken in-bundle links.
-pub const EXIT_NO_FINDINGS: u8 = 0;
+/// Exit status when the command succeeds with no blocking findings (or warnings only for
+/// `validate`).
+pub const EXIT_OK: u8 = 0;
 
-/// Exit status when the bundle check reports one or more broken in-bundle links.
-pub const EXIT_DEAD_LINKS: u8 = 1;
+/// Exit status when the command reports blocking bundle findings (broken in-bundle links for
+/// `deadlinks`, or one or more conformance errors for `validate`).
+pub const EXIT_FINDINGS: u8 = 1;
 
 /// Exit status when an operational error or invalid CLI invocation occurs.
 pub const EXIT_OPERATIONAL_ERROR: u8 = 2;
+
+/// Typed result of executing a parsed CLI subcommand against a loaded bundle snapshot.
+enum CommandOutcome {
+    Deadlinks(Vec<DeadLinkFinding>),
+    Validate(Vec<ValidationFinding>),
+}
 
 /// Operational or CLI usage failure surfaced by the thin CLI adapter (exit status `2`).
 #[derive(Debug)]
@@ -77,9 +88,11 @@ impl Error for CliError {
 /// Runs the `okfq` CLI with process arguments and explicit standard output / standard error
 /// writers.
 ///
-/// Returns `Ok(ExitCode)` with status `0` (no findings), `1` (dead-link findings written to
-/// `stdout`), or `2` (operational or CLI usage diagnostic written to `stderr`). Returns
-/// `Err(io::Error)` only if writing diagnostics to `stderr` itself fails.
+/// Returns `Ok(ExitCode)` with status `0` (no blocking findings, including `validate` warnings
+/// written to `stdout`), `1` (blocking findings written to `stdout`: broken links for `deadlinks`,
+/// or conformance errors alongside any warnings for `validate`), or `2` (operational or CLI usage
+/// diagnostic written to `stderr`). Returns `Err(io::Error)` only if writing diagnostics to
+/// `stderr` itself fails.
 pub fn run<I, WOut, WErr>(
     args: I,
     stdout: &mut WOut,
@@ -105,8 +118,8 @@ where
     WOut: Write,
     WErr: Write,
 {
-    let findings = match execute_deadlinks(args, get_cwd) {
-        Ok(findings) => findings,
+    let outcome = match execute(args, get_cwd) {
+        Ok(outcome) => outcome,
         Err(error) => {
             writeln!(stderr, "{error}")?;
             stderr.flush()?;
@@ -114,29 +127,47 @@ where
         }
     };
 
-    if findings.is_empty() {
-        return Ok(ExitCode::from(EXIT_NO_FINDINGS));
+    match outcome {
+        CommandOutcome::Deadlinks(findings) => {
+            emit_findings(&findings, EXIT_FINDINGS, stdout, stderr)
+        }
+        CommandOutcome::Validate(findings) => {
+            let exit_code = if findings.iter().any(ValidationFinding::is_error) {
+                EXIT_FINDINGS
+            } else {
+                EXIT_OK
+            };
+            emit_findings(&findings, exit_code, stdout, stderr)
+        }
     }
-
-    if let Err(io_err) = write_findings(stdout, &findings) {
-        writeln!(
-            stderr,
-            "error: failed to write findings to standard output: {io_err}"
-        )?;
-        stderr.flush()?;
-        return Ok(ExitCode::from(EXIT_OPERATIONAL_ERROR));
-    }
-
-    Ok(ExitCode::from(EXIT_DEAD_LINKS))
 }
 
-fn execute_deadlinks<I, FCwd>(args: I, get_cwd: FCwd) -> Result<Vec<DeadLinkFinding>, CliError>
+fn execute<I, FCwd>(args: I, get_cwd: FCwd) -> Result<CommandOutcome, CliError>
 where
     I: IntoIterator<Item = OsString>,
     FCwd: FnOnce() -> io::Result<PathBuf>,
 {
-    let Command::Deadlinks { bundle } = parse_args(args).map_err(CliError::Usage)?;
+    let command = parse_args(args).map_err(CliError::Usage)?;
 
+    match command {
+        Command::Deadlinks { bundle } => {
+            let snapshot = load_command_bundle(bundle, get_cwd)?;
+            Ok(CommandOutcome::Deadlinks(check_deadlinks(&snapshot)))
+        }
+        Command::Validate { bundle } => {
+            let snapshot = load_command_bundle(bundle, get_cwd)?;
+            Ok(CommandOutcome::Validate(validate_bundle(&snapshot)))
+        }
+    }
+}
+
+fn load_command_bundle<FCwd>(
+    bundle: Option<PathBuf>,
+    get_cwd: FCwd,
+) -> Result<BundleSnapshot, CliError>
+where
+    FCwd: FnOnce() -> io::Result<PathBuf>,
+{
     let (bundle_path, used_default_cwd) = match bundle {
         Some(path) => (path, false),
         None => {
@@ -148,9 +179,7 @@ where
 
     let root =
         BundleRoot::new(&bundle_path).map_err(|error| map_bundle_error(error, used_default_cwd))?;
-    let snapshot = load_bundle(&root).map_err(|error| map_bundle_error(error, used_default_cwd))?;
-
-    Ok(check_deadlinks(&snapshot))
+    load_bundle(&root).map_err(|error| map_bundle_error(error, used_default_cwd))
 }
 
 fn map_bundle_error(error: OperationalError, used_default_cwd: bool) -> CliError {
@@ -169,7 +198,34 @@ fn map_bundle_error(error: OperationalError, used_default_cwd: bool) -> CliError
     CliError::Bundle(error)
 }
 
-fn write_findings(stdout: &mut impl Write, findings: &[DeadLinkFinding]) -> io::Result<()> {
+fn emit_findings<T, WOut, WErr>(
+    findings: &[T],
+    non_empty_exit: u8,
+    stdout: &mut WOut,
+    stderr: &mut WErr,
+) -> Result<ExitCode, io::Error>
+where
+    T: fmt::Display,
+    WOut: Write,
+    WErr: Write,
+{
+    if findings.is_empty() {
+        return Ok(ExitCode::from(EXIT_OK));
+    }
+
+    if let Err(io_err) = write_findings(stdout, findings) {
+        writeln!(
+            stderr,
+            "error: failed to write findings to standard output: {io_err}"
+        )?;
+        stderr.flush()?;
+        return Ok(ExitCode::from(EXIT_OPERATIONAL_ERROR));
+    }
+
+    Ok(ExitCode::from(non_empty_exit))
+}
+
+fn write_findings<T: fmt::Display>(stdout: &mut impl Write, findings: &[T]) -> io::Result<()> {
     for finding in findings {
         writeln!(stdout, "{finding}")?;
     }
@@ -184,9 +240,7 @@ mod tests {
     use std::path::PathBuf;
     use std::process::ExitCode;
 
-    use super::{
-        CliError, EXIT_DEAD_LINKS, EXIT_NO_FINDINGS, EXIT_OPERATIONAL_ERROR, run_with_cwd,
-    };
+    use super::{CliError, EXIT_FINDINGS, EXIT_OK, EXIT_OPERATIONAL_ERROR, run_with_cwd};
 
     fn os_args(values: &[&str]) -> Vec<OsString> {
         values.iter().map(OsString::from).collect()
@@ -206,49 +260,53 @@ mod tests {
 
     #[test]
     fn unresolvable_current_dir_exits_2_and_reports_diagnostic_to_stderr() {
-        let mut stdout = Vec::new();
-        let mut stderr = Vec::new();
+        for subcommand in ["deadlinks", "validate"] {
+            let mut stdout = Vec::new();
+            let mut stderr = Vec::new();
 
-        let code = run_with_cwd(
-            os_args(&["okfq", "deadlinks"]),
-            || Err(io::Error::new(io::ErrorKind::NotFound, "cwd removed")),
-            &mut stdout,
-            &mut stderr,
-        )
-        .expect("writing to Vec stderr must succeed");
+            let code = run_with_cwd(
+                os_args(&["okfq", subcommand]),
+                || Err(io::Error::new(io::ErrorKind::NotFound, "cwd removed")),
+                &mut stdout,
+                &mut stderr,
+            )
+            .expect("writing to Vec stderr must succeed");
 
-        assert_eq!(code, ExitCode::from(EXIT_OPERATIONAL_ERROR));
-        assert!(stdout.is_empty());
-        let err_text = String::from_utf8(stderr).expect("UTF-8 stderr");
-        assert!(
-            err_text.contains("current working directory"),
-            "diagnostic should identify unresolvable current working directory: {err_text}"
-        );
-        assert!(
-            err_text.contains("--bundle path"),
-            "diagnostic should name --bundle path: {err_text}"
-        );
-        assert!(err_text.contains("cwd removed"));
+            assert_eq!(code, ExitCode::from(EXIT_OPERATIONAL_ERROR));
+            assert!(stdout.is_empty());
+            let err_text = String::from_utf8(stderr).expect("UTF-8 stderr");
+            assert!(
+                err_text.contains("current working directory"),
+                "diagnostic should identify unresolvable current working directory: {err_text}"
+            );
+            assert!(
+                err_text.contains("--bundle path"),
+                "diagnostic should name --bundle path: {err_text}"
+            );
+            assert!(err_text.contains("cwd removed"));
+        }
     }
 
     #[test]
     fn invalid_usage_exits_2_with_usage_on_stderr_and_empty_stdout() {
-        let mut stdout = Vec::new();
-        let mut stderr = Vec::new();
+        for subcommand in ["deadlinks", "validate"] {
+            let mut stdout = Vec::new();
+            let mut stderr = Vec::new();
 
-        let code = run_with_cwd(
-            os_args(&["okfq", "deadlinks", "--unknown"]),
-            || Ok(PathBuf::from(".")),
-            &mut stdout,
-            &mut stderr,
-        )
-        .expect("writing to Vec stderr must succeed");
+            let code = run_with_cwd(
+                os_args(&["okfq", subcommand, "--unknown"]),
+                || Ok(PathBuf::from(".")),
+                &mut stdout,
+                &mut stderr,
+            )
+            .expect("writing to Vec stderr must succeed");
 
-        assert_eq!(code, ExitCode::from(EXIT_OPERATIONAL_ERROR));
-        assert!(stdout.is_empty());
-        let err_text = String::from_utf8(stderr).expect("UTF-8 stderr");
-        assert!(err_text.contains("--unknown"));
-        assert!(err_text.contains("usage: okfq deadlinks [--bundle <path>]"));
+            assert_eq!(code, ExitCode::from(EXIT_OPERATIONAL_ERROR));
+            assert!(stdout.is_empty());
+            let err_text = String::from_utf8(stderr).expect("UTF-8 stderr");
+            assert!(err_text.contains("--unknown"));
+            assert!(err_text.contains("usage: okfq <deadlinks|validate> [--bundle <path>]"));
+        }
     }
 
     #[test]
@@ -280,25 +338,28 @@ mod tests {
     #[test]
     fn broken_stdout_while_writing_findings_reports_operational_error_on_stderr() {
         let docs_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("docs");
-        let mut stdout = Vec::new();
-        let mut stderr = Vec::new();
-        let ok_code = run_with_cwd(
-            vec![
-                OsString::from("okfq"),
-                OsString::from("deadlinks"),
-                OsString::from("--bundle"),
-                docs_dir.into_os_string(),
-            ],
-            || Ok(PathBuf::from(".")),
-            &mut stdout,
-            &mut stderr,
-        )
-        .expect("writing to Vec must succeed");
-        assert_eq!(ok_code, ExitCode::from(EXIT_NO_FINDINGS));
-        assert!(stdout.is_empty());
-        assert!(stderr.is_empty());
+        for subcommand in ["deadlinks", "validate"] {
+            let mut stdout = Vec::new();
+            let mut stderr = Vec::new();
+            let ok_code = run_with_cwd(
+                vec![
+                    OsString::from("okfq"),
+                    OsString::from(subcommand),
+                    OsString::from("--bundle"),
+                    docs_dir.as_os_str().to_os_string(),
+                ],
+                || Ok(PathBuf::from(".")),
+                &mut stdout,
+                &mut stderr,
+            )
+            .expect("writing to Vec must succeed");
+            assert_eq!(ok_code, ExitCode::from(EXIT_OK));
+            assert!(stdout.is_empty());
+            assert!(stderr.is_empty());
+        }
 
         // Verify broken stderr propagates Err without panicking.
+        let mut stdout = Vec::new();
         let err_result = run_with_cwd(
             os_args(&["okfq"]),
             || Ok(PathBuf::from(".")),
@@ -307,50 +368,132 @@ mod tests {
         );
         assert!(err_result.is_err());
 
-        // Verify broken stdout while writing findings returns exit 2 and reports to stderr.
+        // Verify broken stdout while writing findings returns exit 2 and reports to stderr for
+        // deadlinks, validate warnings-only, and validate conformance errors.
         let temp = TempTestDir(
             std::env::temp_dir().join(format!("okfq-cli-broken-stdout-{}", std::process::id())),
         );
-        std::fs::create_dir_all(&temp.0).expect("temp dir creatable");
-        std::fs::write(temp.0.join("index.md"), "See [broken](missing.md).\n")
-            .expect("fixture writable");
-
-        let mut err_buf = Vec::new();
-        let fail_code = run_with_cwd(
-            vec![
-                OsString::from("okfq"),
-                OsString::from("deadlinks"),
-                OsString::from("--bundle"),
-                temp.0.as_os_str().to_os_string(),
-            ],
-            || Ok(PathBuf::from(".")),
-            &mut FailingWriter,
-            &mut err_buf,
+        let deadlinks_dir = temp.0.join("deadlinks");
+        let warnings_dir = temp.0.join("warnings");
+        let errors_dir = temp.0.join("errors");
+        std::fs::create_dir_all(&deadlinks_dir).expect("deadlinks dir creatable");
+        std::fs::create_dir_all(&warnings_dir).expect("warnings dir creatable");
+        std::fs::create_dir_all(&errors_dir).expect("errors dir creatable");
+        std::fs::write(
+            deadlinks_dir.join("index.md"),
+            "See [broken](missing.md).\n",
         )
-        .expect("writing error to Vec stderr must succeed");
+        .expect("deadlinks fixture writable");
+        std::fs::write(warnings_dir.join("README.md"), "# Plain non-concept\n")
+            .expect("warnings fixture writable");
+        std::fs::write(errors_dir.join("bad.md"), "---\ntype: [unclosed\n---\n")
+            .expect("errors fixture writable");
 
-        let mut ok_out = Vec::new();
-        let mut ok_err = Vec::new();
-        let dead_code = run_with_cwd(
-            vec![
-                OsString::from("okfq"),
-                OsString::from("deadlinks"),
-                OsString::from("--bundle"),
-                temp.0.as_os_str().to_os_string(),
-            ],
-            || Ok(PathBuf::from(".")),
-            &mut ok_out,
-            &mut ok_err,
-        )
-        .expect("writing findings to Vec must succeed");
+        for (subcommand, dir, expected_ok_code, expected_substring) in [
+            (
+                "deadlinks",
+                &deadlinks_dir,
+                EXIT_FINDINGS,
+                "index.md: markdown link: missing.md\n",
+            ),
+            (
+                "validate",
+                &warnings_dir,
+                EXIT_OK,
+                "README.md: warning: non-concept .md file:",
+            ),
+            (
+                "validate",
+                &errors_dir,
+                EXIT_FINDINGS,
+                "bad.md: error: invalid YAML frontmatter:",
+            ),
+        ] {
+            let mut err_buf = Vec::new();
+            let fail_code = run_with_cwd(
+                vec![
+                    OsString::from("okfq"),
+                    OsString::from(subcommand),
+                    OsString::from("--bundle"),
+                    dir.as_os_str().to_os_string(),
+                ],
+                || Ok(PathBuf::from(".")),
+                &mut FailingWriter,
+                &mut err_buf,
+            )
+            .expect("writing error to Vec stderr must succeed");
 
-        assert_eq!(fail_code, ExitCode::from(EXIT_OPERATIONAL_ERROR));
-        assert!(String::from_utf8_lossy(&err_buf).contains("broken pipe"));
-        assert_eq!(dead_code, ExitCode::from(EXIT_DEAD_LINKS));
-        assert_eq!(
-            String::from_utf8(ok_out).expect("UTF-8 stdout"),
-            "index.md: markdown link: missing.md\n"
+            let mut ok_out = Vec::new();
+            let mut ok_err = Vec::new();
+            let ok_code = run_with_cwd(
+                vec![
+                    OsString::from("okfq"),
+                    OsString::from(subcommand),
+                    OsString::from("--bundle"),
+                    dir.as_os_str().to_os_string(),
+                ],
+                || Ok(PathBuf::from(".")),
+                &mut ok_out,
+                &mut ok_err,
+            )
+            .expect("writing findings to Vec must succeed");
+
+            assert_eq!(fail_code, ExitCode::from(EXIT_OPERATIONAL_ERROR));
+            assert!(String::from_utf8_lossy(&err_buf).contains("broken pipe"));
+            assert_eq!(ok_code, ExitCode::from(expected_ok_code));
+            let rendered = String::from_utf8(ok_out).expect("UTF-8 stdout");
+            assert!(
+                rendered.contains(expected_substring),
+                "expected stdout {rendered:?} to contain {expected_substring:?}"
+            );
+            assert!(ok_err.is_empty());
+        }
+    }
+
+    #[test]
+    fn validate_maps_warnings_only_to_0_and_errors_with_warnings_to_1() {
+        let temp = TempTestDir(
+            std::env::temp_dir().join(format!("okfq-cli-validate-exit-{}", std::process::id())),
         );
-        assert!(ok_err.is_empty());
+        let warn_dir = temp.0.join("warn-only");
+        let mixed_dir = temp.0.join("err-and-warn");
+        std::fs::create_dir_all(&warn_dir).expect("warn dir creatable");
+        std::fs::create_dir_all(&mixed_dir).expect("mixed dir creatable");
+
+        std::fs::write(warn_dir.join("README.md"), "# Non-concept\n")
+            .expect("warn fixture writable");
+        std::fs::write(mixed_dir.join("README.md"), "# Non-concept\n")
+            .expect("mixed warn fixture writable");
+        std::fs::write(mixed_dir.join("dup.md"), "---\ntype: A\ntype: B\n---\n")
+            .expect("mixed error fixture writable");
+
+        let mut warn_out = Vec::new();
+        let mut warn_err = Vec::new();
+        let warn_code = run_with_cwd(
+            os_args(&["okfq", "validate"]),
+            || Ok(warn_dir.clone()),
+            &mut warn_out,
+            &mut warn_err,
+        )
+        .expect("writing warnings must succeed");
+        assert_eq!(warn_code, ExitCode::from(EXIT_OK));
+        assert!(warn_err.is_empty());
+        let warn_text = String::from_utf8(warn_out).expect("UTF-8 stdout");
+        assert!(warn_text.contains("README.md: warning: non-concept .md file:"));
+
+        let mut mixed_out = Vec::new();
+        let mut mixed_err = Vec::new();
+        let mixed_code = run_with_cwd(
+            os_args(&["okfq", "validate"]),
+            || Ok(mixed_dir.clone()),
+            &mut mixed_out,
+            &mut mixed_err,
+        )
+        .expect("writing mixed findings must succeed");
+        assert_eq!(mixed_code, ExitCode::from(EXIT_FINDINGS));
+        assert!(mixed_err.is_empty());
+        let mixed_text = String::from_utf8(mixed_out).expect("UTF-8 stdout");
+        assert!(mixed_text.contains("README.md: warning: non-concept .md file:"));
+        assert!(mixed_text.contains("dup.md: error: duplicate frontmatter keys:"));
     }
 }

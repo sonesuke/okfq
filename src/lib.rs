@@ -7,11 +7,12 @@ pub use crate::bundle::{BundleRoot, NotDirectoryKind, OperationalError, load_bun
 
 pub use crate::core::{
     BundleSnapshot, DeadLinkFinding, ExtractedReference, FrontmatterError, FrontmatterSplit,
-    ReferenceKind, ResolvedReference, YamlMapping, YamlValue, check_deadlinks,
-    extract_document_references, extract_markdown_links, extract_okf_path_fields,
-    has_dot_path_segment, has_uri_scheme, is_concept_frontmatter, is_dot_path_segment,
-    is_markdown_path, is_reserved_filename, is_rfc3986_relative_ref, parse_frontmatter,
-    parse_frontmatter_yaml, resolve_uri_reference, split_frontmatter,
+    ReferenceKind, ResolvedReference, ValidationFinding, ValidationRule, ValidationSeverity,
+    YamlMapping, YamlValue, check_deadlinks, extract_document_references, extract_markdown_links,
+    extract_okf_path_fields, has_dot_path_segment, has_uri_scheme, is_concept_frontmatter,
+    is_dot_path_segment, is_iso_full_date, is_markdown_path, is_okf_timestamp,
+    is_reserved_filename, is_rfc3339_date_time, is_rfc3986_relative_ref, parse_frontmatter,
+    parse_frontmatter_yaml, resolve_uri_reference, split_frontmatter, validate_bundle,
 };
 
 /// Returns the `okfq` package name.
