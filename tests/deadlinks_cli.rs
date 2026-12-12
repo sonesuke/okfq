@@ -1,0 +1,876 @@
+//! End-to-end CLI tests invoking the compiled `okfq` binary for `okfq deadlinks [--bundle <path>]`.
+//!
+//! Verifies every expected-value row in `docs/behaviors/deadlinks.md`, every flow and requirement
+//! (`REQ-DL-01` through `REQ-DL-07`) in `docs/use-cases/check-deadlinks.md`, operational errors
+//! and invalid CLI usage, read-only repeatability, and this repository's `docs/` bundle.
+
+mod common;
+
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use crate::common::{TempDir, create_dir, fingerprint_tree, write_file};
+#[cfg(unix)]
+use crate::common::{UnreadableGuard, permission_bits_are_enforced, symlink};
+
+const OKFQ_BIN: &str = env!("CARGO_BIN_EXE_okfq");
+
+struct CliOutput {
+    code: Option<i32>,
+    stdout: String,
+    stderr: String,
+}
+
+fn run_okfq<I, S>(args: I, cwd: Option<&Path>) -> CliOutput
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    let mut command = Command::new(OKFQ_BIN);
+    command.args(args);
+    if let Some(dir) = cwd {
+        command.current_dir(dir);
+    }
+    let output = command.output().expect("okfq binary must execute");
+    CliOutput {
+        code: output.status.code(),
+        stdout: String::from_utf8(output.stdout).expect("stdout must be UTF-8"),
+        stderr: String::from_utf8(output.stderr).expect("stderr must be UTF-8"),
+    }
+}
+
+fn run_deadlinks_bundle(bundle: &Path) -> CliOutput {
+    run_okfq(
+        [
+            OsStr::new("deadlinks"),
+            OsStr::new("--bundle"),
+            bundle.as_os_str(),
+        ],
+        None,
+    )
+}
+
+fn run_deadlinks_omitted(cwd: &Path) -> CliOutput {
+    run_okfq(["deadlinks"], Some(cwd))
+}
+
+fn assert_no_findings(output: &CliOutput) {
+    assert_eq!(
+        output.code,
+        Some(0),
+        "expected exit 0; stdout={:?}, stderr={:?}",
+        output.stdout,
+        output.stderr
+    );
+    assert!(
+        output.stdout.is_empty(),
+        "expected empty stdout, got {:?}",
+        output.stdout
+    );
+    assert!(
+        output.stderr.is_empty(),
+        "expected empty stderr, got {:?}",
+        output.stderr
+    );
+}
+
+fn assert_dead_link_findings(output: &CliOutput, expected_lines: &[&str]) {
+    assert_eq!(
+        output.code,
+        Some(1),
+        "expected exit 1; stdout={:?}, stderr={:?}",
+        output.stdout,
+        output.stderr
+    );
+    assert!(
+        output.stderr.is_empty(),
+        "expected empty stderr on dead-link findings, got {:?}",
+        output.stderr
+    );
+    let actual_lines: Vec<&str> = output.stdout.lines().collect();
+    assert_eq!(actual_lines, expected_lines);
+}
+
+fn assert_operational_error(output: &CliOutput, expected_substrings: &[&str]) {
+    assert_eq!(
+        output.code,
+        Some(2),
+        "expected exit 2; stdout={:?}, stderr={:?}",
+        output.stdout,
+        output.stderr
+    );
+    assert!(
+        output.stdout.is_empty(),
+        "operational error must report no bundle findings on stdout, got {:?}",
+        output.stdout
+    );
+    for needle in expected_substrings {
+        assert!(
+            output.stderr.contains(needle),
+            "expected stderr {:?} to contain {:?}",
+            output.stderr,
+            needle
+        );
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Operational errors & CLI usage (Exit status 2, REQ-DL-01, REQ-DL-05)
+// -----------------------------------------------------------------------------
+
+#[test]
+fn missing_path_exits_2_naming_bundle_path_on_stderr() {
+    let temp = TempDir::new("cli-missing-path");
+    let missing = temp.child("no-such-bundle");
+    let missing_str = missing.display().to_string();
+
+    let output = run_deadlinks_bundle(&missing);
+    assert_operational_error(&output, &["--bundle path", &missing_str]);
+
+    // Also verify `--bundle=<path>` equals form.
+    let mut eq_arg = std::ffi::OsString::from("--bundle=");
+    eq_arg.push(&missing);
+    let eq_output = run_okfq([OsStr::new("deadlinks"), eq_arg.as_os_str()], None);
+    assert_operational_error(&eq_output, &["--bundle path", &missing_str]);
+}
+
+#[test]
+fn non_directory_path_exits_2_naming_bundle_path_on_stderr() {
+    let temp = TempDir::new("cli-non-dir-path");
+    let readme = temp.child("README.md");
+    write_file(&readme, "# Not a bundle directory\n");
+    let readme_str = readme.display().to_string();
+
+    let output = run_deadlinks_bundle(&readme);
+    assert_operational_error(&output, &["--bundle path", &readme_str]);
+}
+
+#[cfg(unix)]
+#[test]
+fn omitted_bundle_with_removed_current_working_directory_exits_2() {
+    let temp = TempDir::new("cli-removed-cwd");
+    let doomed_dir = temp.child("doomed");
+    create_dir(&doomed_dir);
+
+    let raw_output = Command::new("sh")
+        .arg("-c")
+        .arg(r#"cd "$1" && rmdir "$1" && exec "$2" deadlinks"#)
+        .arg("sh")
+        .arg(&doomed_dir)
+        .arg(OKFQ_BIN)
+        .output()
+        .expect("shell helper must execute okfq");
+
+    let output = CliOutput {
+        code: raw_output.status.code(),
+        stdout: String::from_utf8(raw_output.stdout).expect("stdout must be UTF-8"),
+        stderr: String::from_utf8(raw_output.stderr).expect("stderr must be UTF-8"),
+    };
+    assert_operational_error(&output, &["current working directory", "--bundle path"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn unreadable_bundle_root_file_and_inaccessible_cwd_exit_2() {
+    if !permission_bits_are_enforced() {
+        return;
+    }
+
+    // Unreadable explicit `--bundle <path>`.
+    {
+        let temp = TempDir::new("cli-unreadable-root");
+        let bundle_dir = temp.child("locked-bundle");
+        create_dir(&bundle_dir);
+        let _guard = UnreadableGuard::new(bundle_dir.clone(), 0o700);
+        let bundle_str = bundle_dir.display().to_string();
+
+        let output = run_deadlinks_bundle(&bundle_dir);
+        assert_operational_error(&output, &["--bundle path", &bundle_str]);
+    }
+
+    // Unreadable in-bundle `.md` file.
+    {
+        let temp = TempDir::new("cli-unreadable-md");
+        let bundle_dir = temp.child("bundle");
+        let locked_md = bundle_dir.join("locked.md");
+        write_file(&locked_md, "# Locked\n");
+        let _guard = UnreadableGuard::new(locked_md.clone(), 0o600);
+        let locked_str = locked_md.display().to_string();
+
+        let output = run_deadlinks_bundle(&bundle_dir);
+        assert_operational_error(&output, &[&locked_str]);
+    }
+
+    // Inaccessible current working directory when `--bundle` is omitted.
+    {
+        let temp = TempDir::new("cli-inaccessible-cwd");
+        let locked_cwd = temp.child("locked-cwd");
+        create_dir(&locked_cwd);
+        let _restore = UnreadableGuard::new(locked_cwd.clone(), 0o700);
+        // Restore temporarily so the subshell can `cd` into it before removing permissions.
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&locked_cwd, std::fs::Permissions::from_mode(0o700))
+                .expect("permissions must be settable");
+        }
+
+        let raw_output = Command::new("sh")
+            .arg("-c")
+            .arg(r#"cd "$1" && chmod 000 "$1" && exec "$2" deadlinks"#)
+            .arg("sh")
+            .arg(&locked_cwd)
+            .arg(OKFQ_BIN)
+            .output()
+            .expect("shell helper must execute okfq");
+
+        let output = CliOutput {
+            code: raw_output.status.code(),
+            stdout: String::from_utf8(raw_output.stdout).expect("stdout must be UTF-8"),
+            stderr: String::from_utf8(raw_output.stderr).expect("stderr must be UTF-8"),
+        };
+        assert_operational_error(&output, &["current working directory", "--bundle path"]);
+    }
+}
+
+#[test]
+fn non_utf8_markdown_file_exits_2_naming_failing_path() {
+    let temp = TempDir::new("cli-non-utf8");
+    let bundle_dir = temp.child("bundle");
+    let bad_md = bundle_dir.join("bad.md");
+    write_file(&bad_md, [0xff_u8, 0xfe, 0xfd]);
+    let bad_str = bad_md.display().to_string();
+
+    let output = run_deadlinks_bundle(&bundle_dir);
+    assert_operational_error(&output, &[&bad_str, "UTF-8"]);
+}
+
+#[test]
+fn invalid_cli_usage_exits_2_without_panicking() {
+    let cases: &[(&[&str], &[&str])] = &[
+        (&[], &["missing subcommand", "--bundle <path>"]),
+        (&["validate"], &["unknown subcommand", "validate"]),
+        (&["--bundle", "docs", "deadlinks"], &["unknown subcommand"]),
+        (&["deadlinks", "--bundle"], &["missing value", "--bundle"]),
+        (
+            &["deadlinks", "--bundle", "a", "--bundle", "b"],
+            &["duplicate", "--bundle"],
+        ),
+        (
+            &["deadlinks", "--unknown"],
+            &["unexpected argument", "--unknown"],
+        ),
+        (
+            &["deadlinks", "extra-positional"],
+            &["unexpected argument", "extra-positional"],
+        ),
+        (&["deadlinks", "--bundle", ""], &["--bundle path"]),
+    ];
+
+    for (args, expected_needles) in cases {
+        let output = run_okfq(*args, None);
+        assert_operational_error(&output, expected_needles);
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Clean bundles (Exit status 0, no findings, REQ-DL-01..REQ-DL-06)
+// -----------------------------------------------------------------------------
+
+#[test]
+fn no_references_empty_and_plain_markdown_exit_0_with_no_findings() {
+    let empty_temp = TempDir::new("cli-no-refs-empty");
+    assert_no_findings(&run_deadlinks_bundle(empty_temp.path()));
+    assert_no_findings(&run_deadlinks_omitted(empty_temp.path()));
+
+    let temp = TempDir::new("cli-no-refs-plain");
+    let plain_dir = temp.child("plain");
+    write_file(&plain_dir.join("index.md"), "# Bundle\n\nPlain prose.\n");
+    write_file(
+        &plain_dir.join("concepts/metric.md"),
+        "---\ntype: Metric\ntitle: Revenue\n---\n\n# Revenue\n",
+    );
+    write_file(&plain_dir.join("notes.md"), "Non-concept without links.\n");
+
+    assert_no_findings(&run_deadlinks_bundle(&plain_dir));
+    assert_no_findings(&run_deadlinks_omitted(&plain_dir));
+}
+
+#[test]
+fn valid_root_relative_targets_exit_0_both_explicit_and_omitted() {
+    let temp = TempDir::new("cli-valid-root-rel");
+    let bundle_dir = temp.child("docs");
+    create_dir(&bundle_dir.join("empty-dir"));
+    write_file(&bundle_dir.join("assets/diagram.png"), b"PNG");
+    write_file(&bundle_dir.join("README.md"), "# Non-concept\n");
+    write_file(
+        &bundle_dir.join("actors/developer.md"),
+        "---\ntype: Actor\ntitle: Developer\n---\n\n# Developer\n",
+    );
+    write_file(
+        &bundle_dir.join("use-cases/check.md"),
+        "\
+---
+type: Use Case
+resource: /assets/diagram.png
+sources:
+  - resource: /actors/developer.md
+  - resource: /README.md
+computation: /assets/diagram.png
+executor:
+  resource: /actors/developer.md
+attester:
+  resource: /actors/
+superseded_by: /use-cases/check.md#section
+---
+
+See [root](/), [dev](/actors/developer.md#actor), [readme](/README.md),
+[asset](/assets/diagram.png), [dir](/actors/), and [empty](/empty-dir).
+",
+    );
+
+    assert_no_findings(&run_deadlinks_bundle(&bundle_dir));
+    assert_no_findings(&run_deadlinks_omitted(&bundle_dir));
+
+    // Confirm `--bundle=<path>` and `--bundle .` produce identical results.
+    let mut eq_arg = std::ffi::OsString::from("--bundle=");
+    eq_arg.push(&bundle_dir);
+    assert_no_findings(&run_okfq(
+        [OsStr::new("deadlinks"), eq_arg.as_os_str()],
+        None,
+    ));
+    assert_no_findings(&run_okfq(["deadlinks", "--bundle", "."], Some(&bundle_dir)));
+}
+
+#[test]
+fn valid_file_relative_targets_exit_0_both_explicit_and_omitted() {
+    let temp = TempDir::new("cli-valid-file-rel");
+    let bundle_dir = temp.child("docs");
+    create_dir(&bundle_dir.join("tables/archive"));
+    write_file(&bundle_dir.join("tables/schema.sql"), "SELECT 1;\n");
+    write_file(
+        &bundle_dir.join("tables/orders.md"),
+        "---\ntype: Table\n---\n\n# Orders\n\nSee [self](#orders) and [sub](archive/).\n",
+    );
+    write_file(
+        &bundle_dir.join("metrics/gmv.md"),
+        "\
+---
+type: Metric
+resource: ../tables/schema.sql
+sources:
+  - resource: ../tables/orders.md
+  - resource: ./gmv.md#definition
+computation: ../tables/schema.sql
+executor:
+  resource: ../tables/
+attester:
+  resource: ../tables/orders.md
+superseded_by: ./gmv.md
+---
+
+See [orders](../tables/orders.md), [self](#top), [here](./), [up](../),
+[sub](../tables/archive/), and [ref][sql].
+
+[sql]: ../tables/schema.sql
+",
+    );
+
+    assert_no_findings(&run_deadlinks_bundle(&bundle_dir));
+    assert_no_findings(&run_deadlinks_omitted(&bundle_dir));
+}
+
+#[test]
+fn valid_percent_encoded_targets_exit_0() {
+    let temp = TempDir::new("cli-valid-percent");
+    let bundle_dir = temp.child("docs");
+    write_file(
+        &bundle_dir.join("my concept.md"),
+        "---\ntype: Concept\n---\n\n# My Concept\n",
+    );
+    write_file(&bundle_dir.join("assets/report 2026.txt"), "ok\n");
+    write_file(
+        &bundle_dir.join("guides/intro.md"),
+        "\
+---
+type: Guide
+resource: /assets/report%202026.txt
+sources:
+  - resource: ../my%20concept.md
+---
+
+See [concept](../my%20concept.md#top) and [report](/assets/report%202026.txt).
+",
+    );
+
+    assert_no_findings(&run_deadlinks_bundle(&bundle_dir));
+    assert_no_findings(&run_deadlinks_omitted(&bundle_dir));
+}
+
+#[test]
+fn external_urls_and_scope_descriptors_exit_0() {
+    let temp = TempDir::new("cli-external-and-scope");
+    let urls_dir = temp.child("urls");
+    write_file(
+        &urls_dir.join("spec.md"),
+        "\
+---
+type: Constraint
+resource: https://example.com/resource
+sources:
+  - resource: https://github.com/open-knowledge-format/open-knowledge-format/blob/main/SPEC.md
+  - resource: mailto:maintainer@example.com
+computation: s3://bucket/query.sql
+executor:
+  resource: urn:okf:executor:duckdb
+attester:
+  resource: http://localhost:8080/attester
+superseded_by: https://example.com/v2
+---
+
+Read [spec](https://example.com/spec#links) or email [us](mailto:alice@example.com).
+",
+    );
+    assert_no_findings(&run_deadlinks_bundle(&urls_dir));
+
+    let scope_dir = temp.child("scope");
+    write_file(
+        &scope_dir.join("metrics/queries.md"),
+        "\
+---
+type: Metric
+sources:
+  - resource: all queries in BigQuery project X
+  - resource: production Postgres <orders> table (Q1 2026)
+---
+
+# Queries
+",
+    );
+    write_file(
+        &scope_dir.join("metrics/single.md"),
+        "\
+---
+type: Metric
+sources:
+  resource: all queries in BigQuery project X
+---
+
+# Single
+",
+    );
+    assert_no_findings(&run_deadlinks_bundle(&scope_dir));
+}
+
+#[test]
+fn paths_resolving_outside_bundle_root_via_dotdot_and_external_symlinks_exit_0() {
+    let temp = TempDir::new("cli-outside-root");
+    let bundle_dir = temp.child("docs");
+    let outside_dir = temp.child("outside");
+    write_file(
+        &outside_dir.join("external.md"),
+        "[broken-outside](never-read.md)\n",
+    );
+    write_file(
+        &outside_dir.join("nested/query.sql"),
+        "SELECT 'never read';\n",
+    );
+
+    write_file(
+        &bundle_dir.join("index.md"),
+        "See [dotdot](../README.md) and [root-dotdot](/../Cargo.toml).\n",
+    );
+    write_file(
+        &bundle_dir.join("a/b/concept.md"),
+        "\
+---
+type: Concept
+resource: ../../../outside/schema.sql
+sources:
+  - resource: ../../../outside/source.md
+computation: /../outside/query.sql
+executor:
+  resource: ../../../../runner
+attester:
+  resource: ../../../attester.md
+superseded_by: ../../../v2.md
+---
+
+See [dotdot-link](../../../Cargo.toml#package).
+",
+    );
+
+    #[cfg(unix)]
+    {
+        symlink(
+            outside_dir.join("external.md"),
+            &bundle_dir.join("ext-file.md"),
+        );
+        symlink(&outside_dir, &bundle_dir.join("sub/ext dir"));
+        write_file(
+            &bundle_dir.join("symlink-refs.md"),
+            "\
+---
+type: Attested Computation
+resource: /ext-file.md
+sources:
+  - resource: sub/ext%20dir/external.md
+computation: /sub/ext%20dir/nested/query.sql
+executor:
+  resource: sub/ext%20dir/
+attester:
+  resource: ext-file.md
+superseded_by: /sub/ext%20dir/v2.md
+---
+
+See [ext-file](ext-file.md), [ext-dir](sub/ext%20dir/),
+[ext-nested](/sub/ext%20dir/nested/query.sql#line), and [ext-missing-inside](sub/ext%20dir/not-checked.md).
+",
+        );
+    }
+
+    assert_no_findings(&run_deadlinks_bundle(&bundle_dir));
+    assert_no_findings(&run_deadlinks_omitted(&bundle_dir));
+}
+
+#[test]
+fn excluded_dot_path_and_excluded_external_symlink_with_broken_references_exit_0() {
+    let temp = TempDir::new("cli-excluded-boundaries");
+
+    // 1. Excluded dot-path with broken reference.
+    let dot_bundle = temp.child("dot-bundle");
+    write_file(&dot_bundle.join("index.md"), "See [ok](ok.md).\n");
+    write_file(&dot_bundle.join("ok.md"), "---\ntype: Concept\n---\n# OK\n");
+    write_file(
+        &dot_bundle.join(".hidden/broken.md"),
+        "---\ntype: Concept\nresource: /missing.md\n---\n\n[broken](missing.md)\n",
+    );
+    assert_no_findings(&run_deadlinks_bundle(&dot_bundle));
+
+    // 2. Excluded external-target symbolic link with broken reference (Unix).
+    #[cfg(unix)]
+    {
+        let ext_bundle = temp.child("ext-bundle");
+        let outside_dir = temp.child("outside");
+        write_file(&ext_bundle.join("index.md"), "See [ok](ok.md).\n");
+        write_file(&ext_bundle.join("ok.md"), "---\ntype: Concept\n---\n# OK\n");
+        write_file(
+            &outside_dir.join("broken.md"),
+            "---\ntype: Concept\nresource: /missing.md\n---\n\n[broken](missing.md)\n",
+        );
+        symlink(
+            outside_dir.join("broken.md"),
+            &ext_bundle.join("ext-broken.md"),
+        );
+        symlink(&outside_dir, &ext_bundle.join("ext-dir"));
+        assert_no_findings(&run_deadlinks_bundle(&ext_bundle));
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Broken in-bundle targets (Exit status 1, dead-link findings, REQ-DL-02..REQ-DL-05)
+// -----------------------------------------------------------------------------
+
+#[test]
+fn broken_markdown_link_target_exits_1_both_explicit_and_omitted() {
+    let temp = TempDir::new("cli-broken-md");
+    let bundle_dir = temp.child("docs");
+    write_file(
+        &bundle_dir.join("index.md"),
+        "\
+See [rel](missing.md), [root](/sub/missing.md#sec), [ref][missing-ref],
+`[code-span](ignored.md)`, and [[ignored-wikilink]].
+
+[missing-ref]: ref-missing.md
+",
+    );
+    write_file(
+        &bundle_dir.join("log.md"),
+        "# Log\n\n## 2026-12-12\n\nSee [log-broken](missing-from-log.md).\n",
+    );
+    write_file(
+        &bundle_dir.join("notes.md"),
+        "Non-concept [broken](missing-note.md).\n",
+    );
+
+    let expected = &[
+        "index.md: markdown link: missing.md",
+        "index.md: markdown link: /sub/missing.md#sec",
+        "index.md: markdown link: ref-missing.md",
+        "log.md: markdown link: missing-from-log.md",
+        "notes.md: markdown link: missing-note.md",
+    ];
+    assert_dead_link_findings(&run_deadlinks_bundle(&bundle_dir), expected);
+    assert_dead_link_findings(&run_deadlinks_omitted(&bundle_dir), expected);
+}
+
+#[test]
+fn broken_okf_path_field_targets_report_each_field_kind() {
+    let temp = TempDir::new("cli-broken-okf-fields");
+    let bundle_dir = temp.child("docs");
+    write_file(
+        &bundle_dir.join("concepts/calc.md"),
+        "\
+---
+type: Attested Computation
+resource: /missing/resource.sql
+sources:
+  - resource: ../missing/source.md
+computation: ./missing.sql
+executor:
+  resource: /missing/executor.md
+attester:
+  resource: /missing/attester.md
+superseded_by: ./missing-v2.md
+---
+
+# Calc
+",
+    );
+    write_file(
+        &bundle_dir.join("concepts/bare.md"),
+        "\
+---
+type: Concept
+sources:
+  resource: ./missing-bare.md
+---
+
+# Bare
+",
+    );
+
+    let expected = &[
+        "concepts/bare.md: sources[].resource: ./missing-bare.md",
+        "concepts/calc.md: resource: /missing/resource.sql",
+        "concepts/calc.md: sources[].resource: ../missing/source.md",
+        "concepts/calc.md: computation: ./missing.sql",
+        "concepts/calc.md: executor.resource: /missing/executor.md",
+        "concepts/calc.md: attester.resource: /missing/attester.md",
+        "concepts/calc.md: superseded_by: ./missing-v2.md",
+    ];
+    assert_dead_link_findings(&run_deadlinks_bundle(&bundle_dir), expected);
+    assert_dead_link_findings(&run_deadlinks_omitted(&bundle_dir), expected);
+}
+
+#[test]
+fn case_mismatched_target_exits_1_case_sensitively() {
+    let temp = TempDir::new("cli-case-mismatch");
+    let bundle_dir = temp.child("docs");
+    write_file(
+        &bundle_dir.join("Actors/Developer.md"),
+        "---\ntype: Actor\n---\n\n# Developer\n",
+    );
+    write_file(
+        &bundle_dir.join("UseCases/Check.md"),
+        "\
+---
+type: Use Case
+resource: /actors/Developer.md
+---
+
+See [wrong-case](../Actors/developer.md).
+",
+    );
+
+    #[cfg(unix)]
+    {
+        let outside_dir = temp.child("outside");
+        write_file(&outside_dir.join("doc.md"), "# External\n");
+        symlink(&outside_dir, &bundle_dir.join("ExtDir"));
+        write_file(
+            &bundle_dir.join("ExtRef.md"),
+            "See [exact](ExtDir/doc.md) and [wrong-case-ext](extdir/doc.md).\n",
+        );
+    }
+
+    let expected: Vec<&str> = if cfg!(unix) {
+        vec![
+            "ExtRef.md: markdown link: extdir/doc.md",
+            "UseCases/Check.md: resource: /actors/Developer.md",
+            "UseCases/Check.md: markdown link: ../Actors/developer.md",
+        ]
+    } else {
+        vec![
+            "UseCases/Check.md: resource: /actors/Developer.md",
+            "UseCases/Check.md: markdown link: ../Actors/developer.md",
+        ]
+    };
+    assert_dead_link_findings(&run_deadlinks_bundle(&bundle_dir), &expected);
+}
+
+#[test]
+fn percent_decoded_missing_target_and_target_inside_dot_path_exit_1() {
+    let temp = TempDir::new("cli-percent-and-dot-target");
+
+    // 1. Percent-decoded missing target.
+    let percent_dir = temp.child("percent");
+    write_file(
+        &percent_dir.join("index.md"),
+        "See [missing](my%20missing%20concept.md).\n",
+    );
+    write_file(
+        &percent_dir.join("concept.md"),
+        "---\ntype: Concept\nresource: /assets/no%20such%20file.csv\n---\n# Concept\n",
+    );
+    assert_dead_link_findings(
+        &run_deadlinks_bundle(&percent_dir),
+        &[
+            "concept.md: resource: /assets/no%20such%20file.csv",
+            "index.md: markdown link: my%20missing%20concept.md",
+        ],
+    );
+
+    // 2. Target inside dot-path (even when the dot-path file exists on disk).
+    let dot_target_dir = temp.child("dot-target");
+    write_file(&dot_target_dir.join(".hidden/note.md"), "# Hidden\n");
+    write_file(
+        &dot_target_dir.join("doc.md"),
+        "\
+---
+type: Concept
+resource: /.hidden/note.md
+---
+
+See [rel](.hidden/note.md) and [encoded](/%2Ehidden/note.md).
+",
+    );
+    assert_dead_link_findings(
+        &run_deadlinks_bundle(&dot_target_dir),
+        &[
+            "doc.md: resource: /.hidden/note.md",
+            "doc.md: markdown link: .hidden/note.md",
+            "doc.md: markdown link: /%2Ehidden/note.md",
+        ],
+    );
+}
+
+#[test]
+fn mixed_valid_external_and_broken_targets_reports_only_broken_targets() {
+    let temp = TempDir::new("cli-mixed");
+    let bundle_dir = temp.child("docs");
+    let outside_dir = temp.child("outside");
+    write_file(
+        &outside_dir.join("ext.md"),
+        "[broken-outside](missing.md)\n",
+    );
+
+    write_file(
+        &bundle_dir.join("actors/developer.md"),
+        "---\ntype: Actor\n---\n\n# Developer\n",
+    );
+    write_file(
+        &bundle_dir.join(".hidden/ignored.md"),
+        "[bad](missing.md)\n",
+    );
+
+    #[cfg(unix)]
+    symlink(&outside_dir, &bundle_dir.join("ext-link"));
+
+    let ext_symlink_markdown = if cfg!(unix) {
+        ", [ext-sym-root](/ext-link/ext.md), [ext-sym-rel](../ext-link/ext.md)"
+    } else {
+        ""
+    };
+    write_file(
+        &bundle_dir.join("behaviors/deadlinks.md"),
+        format!(
+            "\
+---
+type: Behavior
+resource: /actors/developer.md
+sources:
+  - resource: https://example.com/spec
+  - resource: all queries in BigQuery project X
+  - resource: ../missing-source.md
+  - resource: ../../../outside.md
+---
+
+See [dev](../actors/developer.md), [url](https://example.com), [dotdot](../../outside.md),
+[frag](#top){ext_symlink_markdown}, and [broken](missing-link.md).
+"
+        ),
+    );
+    write_file(
+        &bundle_dir.join("index.md"),
+        "See [behaviors](behaviors/) and [missing](/does-not-exist.md).\n",
+    );
+
+    let expected = &[
+        "behaviors/deadlinks.md: sources[].resource: ../missing-source.md",
+        "behaviors/deadlinks.md: markdown link: missing-link.md",
+        "index.md: markdown link: /does-not-exist.md",
+    ];
+    assert_dead_link_findings(&run_deadlinks_bundle(&bundle_dir), expected);
+    assert_dead_link_findings(&run_deadlinks_omitted(&bundle_dir), expected);
+}
+
+// -----------------------------------------------------------------------------
+// Read-only and repeatable execution (REQ-DL-07) & Repository docs/ self-check
+// -----------------------------------------------------------------------------
+
+#[test]
+fn read_only_and_repeatable_execution_leaves_bundle_unchanged() {
+    let temp = TempDir::new("cli-repeatable");
+    let clean_dir = temp.child("clean");
+    write_file(&clean_dir.join("index.md"), "See [dev](actors/dev.md).\n");
+    write_file(
+        &clean_dir.join("actors/dev.md"),
+        "---\ntype: Actor\n---\n\n# Dev\n",
+    );
+
+    let clean_before = fingerprint_tree(&clean_dir);
+    let first_clean = run_deadlinks_bundle(&clean_dir);
+    let second_clean = run_deadlinks_bundle(&clean_dir);
+    let clean_after = fingerprint_tree(&clean_dir);
+
+    assert_no_findings(&first_clean);
+    assert_no_findings(&second_clean);
+    assert_eq!(first_clean.code, second_clean.code);
+    assert_eq!(first_clean.stdout, second_clean.stdout);
+    assert_eq!(first_clean.stderr, second_clean.stderr);
+    assert_eq!(
+        clean_after, clean_before,
+        "okfq deadlinks must leave all files and metadata unchanged"
+    );
+
+    let broken_dir = temp.child("broken");
+    write_file(
+        &broken_dir.join("index.md"),
+        "See [broken](missing.md) and [also](/nope.md).\n",
+    );
+    let broken_before = fingerprint_tree(&broken_dir);
+    let first_broken = run_deadlinks_omitted(&broken_dir);
+    let second_broken = run_deadlinks_omitted(&broken_dir);
+    let broken_after = fingerprint_tree(&broken_dir);
+
+    let expected = &[
+        "index.md: markdown link: missing.md",
+        "index.md: markdown link: /nope.md",
+    ];
+    assert_dead_link_findings(&first_broken, expected);
+    assert_dead_link_findings(&second_broken, expected);
+    assert_eq!(first_broken.code, second_broken.code);
+    assert_eq!(first_broken.stdout, second_broken.stdout);
+    assert_eq!(first_broken.stderr, second_broken.stderr);
+    assert_eq!(
+        broken_after, broken_before,
+        "okfq deadlinks must leave broken bundles unchanged across repeated invocations"
+    );
+}
+
+#[test]
+fn repository_docs_bundle_passes_with_explicit_bundle_and_omitted_cwd() {
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let docs_dir = repo_root.join("docs");
+    let before = fingerprint_tree(&docs_dir);
+
+    let explicit = run_okfq(["deadlinks", "--bundle", "docs"], Some(&repo_root));
+    assert_no_findings(&explicit);
+
+    let omitted = run_deadlinks_omitted(&docs_dir);
+    assert_no_findings(&omitted);
+
+    let after = fingerprint_tree(&docs_dir);
+    assert_eq!(after, before, "checking docs/ must not mutate docs/");
+}

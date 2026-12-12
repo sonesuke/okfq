@@ -1,4 +1,18 @@
-//! Pure core library for `okfq`.
+//! Library for `okfq`: a pure OKF core and a read-only bundle filesystem adapter.
+
+pub mod bundle;
+pub mod core;
+
+pub use crate::bundle::{BundleRoot, NotDirectoryKind, OperationalError, load_bundle};
+
+pub use crate::core::{
+    BundleSnapshot, DeadLinkFinding, ExtractedReference, FrontmatterError, FrontmatterSplit,
+    ReferenceKind, ResolvedReference, YamlMapping, YamlValue, check_deadlinks,
+    extract_document_references, extract_markdown_links, extract_okf_path_fields,
+    has_dot_path_segment, has_uri_scheme, is_concept_frontmatter, is_dot_path_segment,
+    is_markdown_path, is_reserved_filename, is_rfc3986_relative_ref, parse_frontmatter,
+    parse_frontmatter_yaml, resolve_uri_reference, split_frontmatter,
+};
 
 /// Returns the `okfq` package name.
 #[must_use]
