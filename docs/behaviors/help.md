@@ -29,6 +29,7 @@ tags: [okfq, behavior, help, cli]
 | `Topic` | `links` | `Invocation form` is `okfq help <subcommand>`, `okfq <subcommand> --help`, or `okfq <subcommand> -h` |
 | `Topic` | `toc` | `Invocation form` is `okfq help <subcommand>`, `okfq <subcommand> --help`, or `okfq <subcommand> -h` |
 | `Topic` | `help` | `Invocation form` is `okfq help <subcommand>`, `okfq <subcommand> --help`, or `okfq <subcommand> -h` |
+| `Topic` | `version` | `Invocation form` is `okfq help <subcommand>`, `okfq <subcommand> --help`, or `okfq <subcommand> -h` |
 | `Topic` | `unknown topic` | `Invocation form` is `okfq help <subcommand>`, `okfq <subcommand> --help`, or `okfq <subcommand> -h` |
 | `Working directory` | `existing directory` | Always valid |
 | `Working directory` | `unresolvable current working directory` | Always valid |
@@ -50,7 +51,7 @@ tags: [okfq, behavior, help, cli]
   - `bare okfq` passes zero arguments after the executable name.
   - `invalid arguments` passes extra unexpected arguments or flags on any help invocation, including extra positional arguments after `help <subcommand>` (such as `okfq help deadlinks extra` or `okfq help help extra`), unexpected flags after `help` (such as `okfq help --bundle ./docs`, `okfq help --unknown`, or `okfq help deadlinks --help`), extra arguments or flags after top-level `--help` or `-h` (such as `okfq --help extra` or `okfq -h extra`), or extra arguments or flags alongside `<subcommand> --help` or `<subcommand> -h` (such as `okfq deadlinks --help extra`, `okfq deadlinks -h --bundle ./docs`, or `okfq help --help extra`).
 - `Topic` levels:
-  - Supported subcommands are matched case-sensitively against the exact lowercase ASCII names `deadlinks`, `validate`, `format`, `find`, `links`, `toc`, and `help`.
+  - Supported subcommands are matched case-sensitively against the exact lowercase ASCII names `deadlinks`, `validate`, `format`, `find`, `links`, `toc`, `help`, and `version`.
   - `unknown topic` supplies any other non-flag token to `okfq help <subcommand>` (including an empty string, a case-mismatched subcommand name such as `DEADLINKS`, or a non-UTF-8 argument) or any unrecognized subcommand name before `--help` or `-h` (such as `okfq unknown --help` or `okfq unknown -h`), handled without panicking.
 - `Working directory` levels:
   - `existing directory` runs from a resolvable current working directory (whether or not it contains an OKF bundle, non-bundle files, or unreadable files).
@@ -85,6 +86,9 @@ tags: [okfq, behavior, help, cli]
 | `okfq help <subcommand>` | `help` | `existing directory` | `0` | `subcommand help` | `empty` |
 | `okfq <subcommand> --help` | `help` | `existing directory` | `0` | `subcommand help` | `empty` |
 | `okfq <subcommand> -h` | `help` | `existing directory` | `0` | `subcommand help` | `empty` |
+| `okfq help <subcommand>` | `version` | `existing directory` | `0` | `subcommand help` | `empty` |
+| `okfq <subcommand> --help` | `version` | `existing directory` | `0` | `subcommand help` | `empty` |
+| `okfq <subcommand> -h` | `version` | `existing directory` | `0` | `subcommand help` | `empty` |
 | `okfq help <subcommand>` | `unknown topic` | `existing directory` | `2` | `empty` | `invalid invocation diagnostic` |
 | `okfq <subcommand> --help` | `unknown topic` | `existing directory` | `2` | `empty` | `invalid invocation diagnostic` |
 | `okfq <subcommand> -h` | `unknown topic` | `existing directory` | `2` | `empty` | `invalid invocation diagnostic` |
@@ -102,7 +106,7 @@ tags: [okfq, behavior, help, cli]
 
 - Every row starts from `Exit status` = `not run`, `Standard output` = `not run`, and `Standard error` = `not run`; in the expected state, `Invocation form`, `Topic`, and `Working directory` remain unchanged.
 - For every `Invocation form` and `Topic` level (not only the representative `unresolvable current working directory` rows shown above), `unresolvable current working directory` yields the exact same `Exit status`, `Standard output`, and `Standard error` as `existing directory`, because `help` never resolves the current working directory or accesses the filesystem.
-- `global help` emits UTF-8 text terminated by LF on standard output containing the top-level usage synopsis, global help flags (`--help`, `-h`), concise descriptions for all seven supported subcommands (`deadlinks`, `validate`, `format`, `find`, `links`, `toc`, and `help`), and guidance for viewing subcommand help (`okfq help <subcommand>` or `okfq <subcommand> --help`). `okfq help`, `okfq --help`, and `okfq -h` produce byte-for-byte identical standard output.
+- `global help` emits UTF-8 text terminated by LF on standard output containing the top-level usage synopsis, global flags (`--help`, `-h`, `--version`, `-V`), concise descriptions for all eight supported subcommands (`deadlinks`, `validate`, `format`, `find`, `links`, `toc`, `help`, and `version`), and guidance for viewing subcommand help (`okfq help <subcommand>` or `okfq <subcommand> --help`). `okfq help`, `okfq --help`, and `okfq -h` produce byte-for-byte identical standard output.
 - `subcommand help` emits UTF-8 text terminated by LF on standard output for the selected supported `Topic`, containing that subcommand's usage synopsis, concise summary, every supported option and positional argument with its default value (plus `--help` and `-h`), and every documented exit status (`0`, `1` where applicable, and `2`) with its meaning:
   - `deadlinks`: synopsis `okfq deadlinks [--bundle <path>]`, `--bundle <path>` defaulting to `.`, read-only in-bundle link and OKF path-field verification summary, and exit statuses `0`, `1`, and `2`.
   - `validate`: synopsis `okfq validate [--bundle <path>]`, `--bundle <path>` defaulting to `.`, read-only OKF v0.3 bundle conformance summary, and exit statuses `0`, `1`, and `2`.
@@ -111,6 +115,7 @@ tags: [okfq, behavior, help, cli]
   - `links`: synopsis `okfq links [--bundle <path>] <concept> [--depth <n>] [--direction <dir>] [--edge <kind>]`, `--bundle <path>` defaulting to `.`, required `<concept>`, `--depth <n>` defaulting to `1`, `--direction <dir>` defaulting to `both`, and `--edge <kind>` defaulting to `all`, read-only concept-to-concept graph traversal summary, and exit statuses `0` and `2`.
   - `toc`: synopsis `okfq toc [--bundle <path>] [<subdir>] [--depth <n>]`, `--bundle <path>` defaulting to `.`, optional `<subdir>` defaulting to the bundle root, and optional `--depth <n>` defaulting to unlimited expansion, read-only nested Markdown table-of-contents summary, and exit statuses `0` and `2`.
   - `help`: synopses `okfq help [<subcommand>]`, `okfq --help`, `okfq -h`, `okfq <subcommand> --help`, and `okfq <subcommand> -h`, optional `<subcommand>` defaulting to global help, filesystem-independent CLI help summary, and exit statuses `0` and `2`.
+  - `version`: synopses `okfq version`, `okfq --version`, and `okfq -V`, no options or positional arguments beyond `--help` and `-h`, filesystem-independent semantic version display summary, and exit statuses `0` and `2`.
   - For each supported `Topic`, `okfq help <subcommand>`, `okfq <subcommand> --help`, and `okfq <subcommand> -h` produce byte-for-byte identical standard output.
 - `empty` writes zero bytes to the stream.
 - `invalid invocation diagnostic` writes UTF-8 text terminated by LF to standard error (with `empty` standard output and `Exit status` = `2`): for `unknown topic`, the diagnostic names the unrecognized subcommand topic and guides the developer to `okfq help`; for `invalid arguments`, the diagnostic names the offending unexpected argument or flag and guides the developer to `okfq help`.
