@@ -7,14 +7,16 @@ pub use crate::bundle::{BundleRoot, NotDirectoryKind, OperationalError, load_bun
 
 pub use crate::core::{
     BundleSnapshot, DeadLinkFinding, ExtractedReference, FormatError, FormatErrorCause,
-    FormattedFrontmatter, FrontmatterError, FrontmatterSplit, ReferenceKind, ResolvedReference,
-    ValidationFinding, ValidationRule, ValidationSeverity, YamlMapping, YamlValue, check_deadlinks,
+    FormattedBundle, FormattedDocument, FormattedFile, FormattedFrontmatter, FrontmatterError,
+    FrontmatterSplit, ReferenceKind, ResolvedReference, ValidationFinding, ValidationRule,
+    ValidationSeverity, YamlMapping, YamlValue, check_deadlinks, display_width,
     extract_and_format_frontmatter, extract_document_references, extract_markdown_links,
-    extract_okf_path_fields, format_frontmatter, format_frontmatter_block, format_frontmatter_yaml,
-    format_yaml_mapping, has_dot_path_segment, has_uri_scheme, is_concept_frontmatter,
-    is_dot_path_segment, is_iso_full_date, is_markdown_path, is_okf_timestamp,
-    is_reserved_filename, is_rfc3339_date_time, is_rfc3986_relative_ref, parse_frontmatter,
-    parse_frontmatter_yaml, resolve_uri_reference, split_frontmatter, validate_bundle,
+    extract_okf_path_fields, format_bundle, format_document, format_frontmatter,
+    format_frontmatter_block, format_frontmatter_yaml, format_markdown_body, format_yaml_mapping,
+    has_dot_path_segment, has_uri_scheme, is_concept_frontmatter, is_dot_path_segment,
+    is_iso_full_date, is_markdown_path, is_okf_timestamp, is_reserved_filename,
+    is_rfc3339_date_time, is_rfc3986_relative_ref, parse_frontmatter, parse_frontmatter_yaml,
+    resolve_uri_reference, split_frontmatter, validate_bundle,
 };
 
 /// Returns the `okfq` package name.
