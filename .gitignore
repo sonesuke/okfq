@@ -1,0 +1,10 @@
+# Terraform
+.terraform/
+
+# Nix / direnv
+.direnv/
+result
+result-*
+
+# macOS
+.DS_Store
