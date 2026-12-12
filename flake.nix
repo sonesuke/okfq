@@ -28,18 +28,32 @@
         );
     in
     {
-      devShells = forAllSystems (pkgs: {
-        default = pkgs.mkShellNoCC {
-          packages = with pkgs; [
+      devShells = forAllSystems (
+        pkgs:
+        let
+          ciPackages = with pkgs; [
             terraform
             tflint
             nixfmt
             statix
             deadnix
             actionlint
+            rustc
+            cargo
+            clippy
+            rustfmt
           ];
-        };
-      });
+        in
+        {
+          ci = pkgs.mkShell {
+            packages = ciPackages;
+          };
+
+          default = pkgs.mkShell {
+            packages = ciPackages ++ [ pkgs.rust-analyzer ];
+          };
+        }
+      );
 
       formatter = forAllSystems (pkgs: pkgs.nixfmt-tree);
     };
