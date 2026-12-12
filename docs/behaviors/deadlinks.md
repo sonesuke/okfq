@@ -1,37 +1,39 @@
 ---
 type: Behavior
 title: deadlinks
-description: Expected behavior of okfq deadlinks for checking in-bundle Markdown links and OKF path fields under the bundle root specified with --bundle and reporting broken targets.
+description: Expected behavior of okfq deadlinks for checking in-bundle Markdown links and OKF path fields under the bundle root specified with --bundle or the current working directory when --bundle is omitted, and reporting broken targets.
 tags: [okfq, behavior, deadlinks, links]
 ---
 
 # deadlinks
 
-`okfq deadlinks --bundle <path>` checks in-bundle Markdown links and OKF path fields under the bundle root specified with `--bundle` without modifying files.
+`okfq deadlinks [--bundle <path>]` checks in-bundle Markdown links and OKF path fields under the bundle root without modifying files. When `--bundle <path>` is provided, `<path>` is used as the bundle root; when `--bundle` is omitted, the current working directory (`.`) is used as the bundle root (equivalent to `--bundle .`).
 
 ## Factors and Levels
 
 | Factor | Level | Guard |
 | --- | --- | --- |
 | `--bundle path` | `existing directory` | Always valid |
+| `--bundle path` | `omitted` | Always valid |
+| `--bundle path` | `omitted (unresolvable current working directory)` | Always valid |
 | `--bundle path` | `missing path` | Always valid |
 | `--bundle path` | `non-directory path` | Always valid |
-| `Bundle references` | `not applicable` | `--bundle path` is not `existing directory` |
-| `Bundle references` | `no references` | `--bundle path` is `existing directory` |
-| `Bundle references` | `valid root-relative targets` | `--bundle path` is `existing directory` |
-| `Bundle references` | `valid file-relative targets` | `--bundle path` is `existing directory` |
-| `Bundle references` | `valid percent-encoded targets` | `--bundle path` is `existing directory` |
-| `Bundle references` | `external URLs` | `--bundle path` is `existing directory` |
-| `Bundle references` | `scope descriptors` | `--bundle path` is `existing directory` |
-| `Bundle references` | `paths resolving outside bundle root` | `--bundle path` is `existing directory` |
-| `Bundle references` | `excluded dot-path with broken reference` | `--bundle path` is `existing directory` |
-| `Bundle references` | `excluded external-target symbolic link with broken reference` | `--bundle path` is `existing directory` |
-| `Bundle references` | `broken Markdown link target` | `--bundle path` is `existing directory` |
-| `Bundle references` | `broken OKF path field target` | `--bundle path` is `existing directory` |
-| `Bundle references` | `case-mismatched target` | `--bundle path` is `existing directory` |
-| `Bundle references` | `percent-decoded missing target` | `--bundle path` is `existing directory` |
-| `Bundle references` | `target inside dot-path` | `--bundle path` is `existing directory` |
-| `Bundle references` | `mixed valid, external, and broken targets` | `--bundle path` is `existing directory` |
+| `Bundle references` | `not applicable` | `--bundle path` is neither `existing directory` nor `omitted` |
+| `Bundle references` | `no references` | `--bundle path` is `existing directory` or `omitted` |
+| `Bundle references` | `valid root-relative targets` | `--bundle path` is `existing directory` or `omitted` |
+| `Bundle references` | `valid file-relative targets` | `--bundle path` is `existing directory` or `omitted` |
+| `Bundle references` | `valid percent-encoded targets` | `--bundle path` is `existing directory` or `omitted` |
+| `Bundle references` | `external URLs` | `--bundle path` is `existing directory` or `omitted` |
+| `Bundle references` | `scope descriptors` | `--bundle path` is `existing directory` or `omitted` |
+| `Bundle references` | `paths resolving outside bundle root` | `--bundle path` is `existing directory` or `omitted` |
+| `Bundle references` | `excluded dot-path with broken reference` | `--bundle path` is `existing directory` or `omitted` |
+| `Bundle references` | `excluded external-target symbolic link with broken reference` | `--bundle path` is `existing directory` or `omitted` |
+| `Bundle references` | `broken Markdown link target` | `--bundle path` is `existing directory` or `omitted` |
+| `Bundle references` | `broken OKF path field target` | `--bundle path` is `existing directory` or `omitted` |
+| `Bundle references` | `case-mismatched target` | `--bundle path` is `existing directory` or `omitted` |
+| `Bundle references` | `percent-decoded missing target` | `--bundle path` is `existing directory` or `omitted` |
+| `Bundle references` | `target inside dot-path` | `--bundle path` is `existing directory` or `omitted` |
+| `Bundle references` | `mixed valid, external, and broken targets` | `--bundle path` is `existing directory` or `omitted` |
 | `Exit status` | `not run` | Initial state before invocation |
 | `Exit status` | `0` | Output state after invocation |
 | `Exit status` | `1` | Output state after invocation |
@@ -41,7 +43,7 @@ tags: [okfq, behavior, deadlinks, links]
 | `Findings` | `dead-link findings` | Output state after invocation |
 | `Findings` | `operational error` | Output state after invocation |
 
-- `--bundle path`: `existing directory` resolves to a directory used as the bundle root; `missing path` does not exist; `non-directory path` exists and is not a directory (such as a regular file).
+- `--bundle path`: `existing directory` specifies `--bundle <path>` where `<path>` resolves to a directory used as the bundle root; `omitted` omits `--bundle` and resolves the current working directory (`.`) to an existing directory used as the bundle root (equivalent to `--bundle .`); `omitted (unresolvable current working directory)` omits `--bundle` when the current working directory cannot be resolved (for example, a removed or inaccessible current working directory); `missing path` specifies `--bundle <path>` where `<path>` does not exist; `non-directory path` specifies `--bundle <path>` where `<path>` exists and is not a directory (such as a regular file).
 - Traversal boundary: dot-paths (files or directories whose names start with `.`, OKF v0.3 §3.2) are excluded from the bundle and not scanned; symbolic links pointing outside the bundle root (OKF v0.3 §3.2) are not followed and not scanned.
 - Checked reference sources:
   - Markdown links: CommonMark inline links (`[text](target)`) and reference-style links across every in-bundle `.md` file (concepts, reserved files `index.md` and `log.md`, and non-concept `.md` files); non-OKF syntaxes such as `[[wikilinks]]` and code spans are not Markdown links (OKF v0.3 §6.1).
@@ -79,6 +81,7 @@ tags: [okfq, behavior, deadlinks, links]
 | --- | --- | --- | --- |
 | `missing path` | `not applicable` | `2` | `operational error` |
 | `non-directory path` | `not applicable` | `2` | `operational error` |
+| `omitted (unresolvable current working directory)` | `not applicable` | `2` | `operational error` |
 | `existing directory` | `no references` | `0` | `no findings` |
 | `existing directory` | `valid root-relative targets` | `0` | `no findings` |
 | `existing directory` | `valid file-relative targets` | `0` | `no findings` |
@@ -94,8 +97,12 @@ tags: [okfq, behavior, deadlinks, links]
 | `existing directory` | `percent-decoded missing target` | `1` | `dead-link findings` |
 | `existing directory` | `target inside dot-path` | `1` | `dead-link findings` |
 | `existing directory` | `mixed valid, external, and broken targets` | `1` | `dead-link findings` |
+| `omitted` | `valid root-relative targets` | `0` | `no findings` |
+| `omitted` | `valid file-relative targets` | `0` | `no findings` |
+| `omitted` | `broken Markdown link target` | `1` | `dead-link findings` |
 
 - Every row starts from `Exit status` = `not run` and `Findings` = `not run`; in the expected state, `--bundle path` and `Bundle references` remain unchanged.
+- For every in-bundle level of `Bundle references` (not only the representative `omitted` rows shown above), `omitted` uses the current working directory (`.`) as the bundle root (equivalent to `--bundle .`) and yields the same `Exit status` and `Findings` as `existing directory`.
 - Each finding in `dead-link findings` reports the bundle-relative source file path, the reference kind (Markdown link or specific OKF path field name), and the unresolved target value.
 - For `mixed valid, external, and broken targets`, `dead-link findings` reports only the broken in-bundle targets and omits valid in-bundle targets, external URLs, scope descriptors, and paths resolving outside the bundle root.
-- For `operational error` (`Exit status` = `2`), `deadlinks` writes a diagnostic naming `--bundle path` to standard error and reports no bundle findings.
+- For `operational error` (`Exit status` = `2`), `deadlinks` writes a diagnostic to standard error and reports no bundle findings: for `missing path` and `non-directory path`, the diagnostic names `--bundle path`; for `omitted (unresolvable current working directory)`, the diagnostic identifies the unresolvable current working directory.
