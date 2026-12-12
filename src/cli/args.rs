@@ -1,19 +1,21 @@
 //! Command-line argument parsing for `okfq <deadlinks|validate> [--bundle <path>]`,
-//! `okfq format [--bundle <path>] [--check]`, and
-//! `okfq find [--bundle <path>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale]`.
+//! `okfq format [--bundle <path>] [--check]`,
+//! `okfq find [--bundle <path>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale]`,
+//! and `okfq links [--bundle <path>] <concept> [--depth <n>] [--direction <dir>] [--edge <kind>]`.
 
 use std::error::Error;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::path::PathBuf;
 
-use okfq::RawFindQuery;
+use okfq::{RawFindQuery, RawLinksQuery};
 
 /// Canonical CLI usage reported on invalid invocation.
 pub const USAGE: &str = "\
 usage: okfq <deadlinks|validate> [--bundle <path>]
        okfq format [--bundle <path>] [--check]
-       okfq find [--bundle <path>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale]";
+       okfq find [--bundle <path>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale]
+       okfq links [--bundle <path>] <concept> [--depth <n>] [--direction <dir>] [--edge <kind>]";
 
 /// Parsed `okfq` CLI command.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,6 +38,12 @@ pub enum Command {
         bundle: Option<PathBuf>,
         query: RawFindQuery,
     },
+    /// Traverse concept-to-concept edges under `bundle` (or the current working directory `.` when
+    /// `None`) starting from `query.concept`, strictly read-only.
+    Links {
+        bundle: Option<PathBuf>,
+        query: RawLinksQuery,
+    },
 }
 
 /// Typed CLI argument-parsing error for invalid invocations.
@@ -57,6 +65,12 @@ pub enum UsageError {
     DuplicateFlag { flag: &'static str },
     /// A UTF-8 text flag received a non-UTF-8 argument value.
     NonUtf8FlagValue { flag: &'static str, value: String },
+    /// The required `<concept>` positional argument for `links` was omitted.
+    MissingConcept,
+    /// More than one positional `<concept>` argument was provided to `links`.
+    ExtraPositionalArgument { argument: String },
+    /// The `<concept>` positional argument received a non-UTF-8 value.
+    NonUtf8Concept { value: String },
     /// An unrecognized flag or positional argument was provided after the subcommand.
     UnexpectedArgument { argument: String },
 }
@@ -65,12 +79,12 @@ impl fmt::Display for UsageError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::MissingCommand => f.write_str(
-                "missing subcommand (expected 'deadlinks', 'validate', 'format', or 'find')",
+                "missing subcommand (expected 'deadlinks', 'validate', 'format', 'find', or 'links')",
             ),
             Self::UnknownCommand { command } => {
                 write!(
                     f,
-                    "unknown subcommand '{command}' (expected 'deadlinks', 'validate', 'format', or 'find')"
+                    "unknown subcommand '{command}' (expected 'deadlinks', 'validate', 'format', 'find', or 'links')"
                 )
             }
             Self::MissingBundlePath => f.write_str("missing value for --bundle path"),
@@ -80,6 +94,14 @@ impl fmt::Display for UsageError {
             Self::DuplicateFlag { flag } => write!(f, "duplicate {flag} option"),
             Self::NonUtf8FlagValue { flag, value } => {
                 write!(f, "non-UTF-8 value '{value}' for {flag}")
+            }
+            Self::MissingConcept => f.write_str("missing required <concept> positional argument"),
+            Self::ExtraPositionalArgument { argument } => write!(
+                f,
+                "unexpected extra positional argument '{argument}' (expected a single <concept>)"
+            ),
+            Self::NonUtf8Concept { value } => {
+                write!(f, "non-UTF-8 value '{value}' for <concept>")
             }
             Self::UnexpectedArgument { argument } => {
                 write!(f, "unexpected argument '{argument}'")
@@ -91,13 +113,14 @@ impl fmt::Display for UsageError {
 impl Error for UsageError {}
 
 /// Parses process arguments (`argv`, including `argv[0]`) for
-/// `okfq <deadlinks|validate> [--bundle <path>]`, `okfq format [--bundle <path>] [--check]`, and
-/// `okfq find [--bundle <path>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale]`.
+/// `okfq <deadlinks|validate> [--bundle <path>]`, `okfq format [--bundle <path>] [--check]`,
+/// `okfq find [--bundle <path>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale]`,
+/// and `okfq links [--bundle <path>] <concept> [--depth <n>] [--direction <dir>] [--edge <kind>]`.
 ///
 /// Supports both `--flag <value>` and `--flag=<value>` forms for value-taking options, accepts
-/// options in any order after the subcommand, preserves raw OS path bytes for `--bundle`, and
-/// reports non-UTF-8 text filter values and invalid usage as typed [`UsageError`] values without
-/// panicking.
+/// options and positional `<concept>` in any order after the subcommand, preserves raw OS path
+/// bytes for `--bundle`, and reports non-UTF-8 text values and invalid usage as typed
+/// [`UsageError`] values without panicking.
 pub fn parse_args<I>(args: I) -> Result<Command, UsageError>
 where
     I: IntoIterator<Item = OsString>,
@@ -120,6 +143,8 @@ where
         parse_format_args(&mut iter)
     } else if subcommand == OsStr::new("find") {
         parse_find_args(&mut iter)
+    } else if subcommand == OsStr::new("links") {
+        parse_links_args(&mut iter)
     } else {
         Err(UsageError::UnknownCommand {
             command: subcommand.to_string_lossy().into_owned(),
@@ -218,6 +243,62 @@ where
     }
 
     Ok(Command::Find { bundle, query })
+}
+
+fn parse_links_args<I>(iter: &mut I) -> Result<Command, UsageError>
+where
+    I: Iterator<Item = OsString>,
+{
+    let mut bundle: Option<PathBuf> = None;
+    let mut concept: Option<String> = None;
+    let mut depth: Option<String> = None;
+    let mut direction: Option<String> = None;
+    let mut edge: Option<String> = None;
+
+    while let Some(arg) = iter.next() {
+        if try_parse_bundle_arg(&mut bundle, &arg, iter)? {
+            continue;
+        }
+        if assign_single_utf8_flag(&mut depth, &arg, iter, "--depth", "--depth=")? {
+            continue;
+        }
+        if assign_single_utf8_flag(&mut direction, &arg, iter, "--direction", "--direction=")? {
+            continue;
+        }
+        if assign_single_utf8_flag(&mut edge, &arg, iter, "--edge", "--edge=")? {
+            continue;
+        }
+        if arg.as_encoded_bytes().starts_with(b"-") {
+            return Err(UsageError::UnexpectedArgument {
+                argument: arg.to_string_lossy().into_owned(),
+            });
+        }
+        if concept.is_some() {
+            return Err(UsageError::ExtraPositionalArgument {
+                argument: arg.to_string_lossy().into_owned(),
+            });
+        }
+        let value = arg
+            .into_string()
+            .map_err(|raw| UsageError::NonUtf8Concept {
+                value: raw.to_string_lossy().into_owned(),
+            })?;
+        concept = Some(value);
+    }
+
+    let Some(concept) = concept else {
+        return Err(UsageError::MissingConcept);
+    };
+
+    Ok(Command::Links {
+        bundle,
+        query: RawLinksQuery {
+            concept,
+            depth,
+            direction,
+            edge,
+        },
+    })
 }
 
 fn try_parse_bundle_arg<I>(
@@ -327,7 +408,7 @@ mod tests {
     use std::ffi::OsString;
     use std::path::PathBuf;
 
-    use okfq::RawFindQuery;
+    use okfq::{RawFindQuery, RawLinksQuery};
 
     use super::{Command, UsageError, parse_args};
 
@@ -908,8 +989,8 @@ mod tests {
             );
         }
 
-        // Find-only flags rejected on deadlinks, validate, and format.
-        for subcommand in ["deadlinks", "validate", "format"] {
+        // Find-only flags rejected on deadlinks, validate, format, and links.
+        for subcommand in ["deadlinks", "validate", "format", "links"] {
             for flag in [
                 "--tag",
                 "--tag=okfq",
@@ -932,6 +1013,322 @@ mod tests {
                         argument: flag.into(),
                     }),
                     "{subcommand} must reject find-only flag {flag}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn parses_links_with_omitted_explicit_bundle_concept_and_all_flags_in_any_order() {
+        assert_eq!(
+            parse_args(os_args(&["okfq", "links", "use-cases/check-deadlinks"])),
+            Ok(Command::Links {
+                bundle: None,
+                query: RawLinksQuery {
+                    concept: "use-cases/check-deadlinks".into(),
+                    depth: None,
+                    direction: None,
+                    edge: None,
+                },
+            })
+        );
+
+        assert_eq!(
+            parse_args(os_args(&[
+                "okfq",
+                "links",
+                "--bundle",
+                "./docs",
+                "use-cases/check-deadlinks.md",
+                "--depth",
+                "2",
+                "--direction",
+                "out",
+                "--edge",
+                "link",
+            ])),
+            Ok(Command::Links {
+                bundle: Some(PathBuf::from("./docs")),
+                query: RawLinksQuery {
+                    concept: "use-cases/check-deadlinks.md".into(),
+                    depth: Some("2".into()),
+                    direction: Some("out".into()),
+                    edge: Some("link".into()),
+                },
+            })
+        );
+
+        assert_eq!(
+            parse_args(os_args(&[
+                "okfq",
+                "links",
+                "--edge=path-field",
+                "--direction=in",
+                "--depth=3",
+                "/use-cases/check-deadlinks",
+                "--bundle=./docs",
+            ])),
+            Ok(Command::Links {
+                bundle: Some(PathBuf::from("./docs")),
+                query: RawLinksQuery {
+                    concept: "/use-cases/check-deadlinks".into(),
+                    depth: Some("3".into()),
+                    direction: Some("in".into()),
+                    edge: Some("path-field".into()),
+                },
+            })
+        );
+
+        // Negative `--depth -1` and empty `<concept>` are passed through to pure-core query validation.
+        assert_eq!(
+            parse_args(os_args(&[
+                "okfq", "links", "./a.md", "--depth", "-1", "--edge=",
+            ])),
+            Ok(Command::Links {
+                bundle: None,
+                query: RawLinksQuery {
+                    concept: "./a.md".into(),
+                    depth: Some("-1".into()),
+                    direction: None,
+                    edge: Some(String::new()),
+                },
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "links", ""])),
+            Ok(Command::Links {
+                bundle: None,
+                query: RawLinksQuery {
+                    concept: String::new(),
+                    depth: None,
+                    direction: None,
+                    edge: None,
+                },
+            })
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_preserves_non_utf8_bundle_path_and_rejects_non_utf8_text_arguments() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let raw_path = OsStr::from_bytes(b"dir-\xff-name");
+        let raw_bundle_eq = OsStr::from_bytes(b"--bundle=dir-\xff-name");
+
+        assert_eq!(
+            parse_args(vec![
+                OsString::from("okfq"),
+                OsString::from("links"),
+                OsString::from("--bundle"),
+                raw_path.to_os_string(),
+                OsString::from("a/b"),
+            ]),
+            Ok(Command::Links {
+                bundle: Some(PathBuf::from(raw_path)),
+                query: RawLinksQuery {
+                    concept: "a/b".into(),
+                    ..RawLinksQuery::default()
+                },
+            })
+        );
+        assert_eq!(
+            parse_args(vec![
+                OsString::from("okfq"),
+                OsString::from("links"),
+                raw_bundle_eq.to_os_string(),
+                OsString::from("a/b"),
+            ]),
+            Ok(Command::Links {
+                bundle: Some(PathBuf::from(raw_path)),
+                query: RawLinksQuery {
+                    concept: "a/b".into(),
+                    ..RawLinksQuery::default()
+                },
+            })
+        );
+
+        // Non-UTF-8 `<concept>` fails with typed `NonUtf8Concept`.
+        let concept_err = parse_args(vec![
+            OsString::from("okfq"),
+            OsString::from("links"),
+            raw_path.to_os_string(),
+        ])
+        .expect_err("non-UTF-8 concept must fail");
+        assert!(matches!(concept_err, UsageError::NonUtf8Concept { .. }));
+        assert!(concept_err.to_string().contains("<concept>"));
+
+        // Non-UTF-8 unknown flag fails as `UnexpectedArgument`.
+        let raw_flag = OsStr::from_bytes(b"--bad-\xff");
+        let flag_err = parse_args(vec![
+            OsString::from("okfq"),
+            OsString::from("links"),
+            raw_flag.to_os_string(),
+        ])
+        .expect_err("non-UTF-8 unknown flag must fail");
+        assert!(matches!(flag_err, UsageError::UnexpectedArgument { .. }));
+
+        // Non-UTF-8 extra positional fails as `ExtraPositionalArgument`.
+        let extra_err = parse_args(vec![
+            OsString::from("okfq"),
+            OsString::from("links"),
+            OsString::from("a/b"),
+            raw_path.to_os_string(),
+        ])
+        .expect_err("non-UTF-8 extra positional must fail");
+        assert!(matches!(
+            extra_err,
+            UsageError::ExtraPositionalArgument { .. }
+        ));
+
+        for flag in ["--depth", "--direction", "--edge"] {
+            let err = parse_args(vec![
+                OsString::from("okfq"),
+                OsString::from("links"),
+                OsString::from("a/b"),
+                OsString::from(flag),
+                raw_path.to_os_string(),
+            ])
+            .expect_err("non-UTF-8 text value must fail");
+            assert!(
+                matches!(err, UsageError::NonUtf8FlagValue { flag: f, .. } if f == flag),
+                "unexpected error for {flag}: {err:?}"
+            );
+            assert!(err.to_string().contains(flag));
+
+            let mut raw_eq = flag.as_bytes().to_vec();
+            raw_eq.push(b'=');
+            raw_eq.extend_from_slice(b"bad-\xff");
+            let eq_err = parse_args(vec![
+                OsString::from("okfq"),
+                OsString::from("links"),
+                OsString::from("a/b"),
+                OsStr::from_bytes(&raw_eq).to_os_string(),
+            ])
+            .expect_err("non-UTF-8 --flag=value must fail");
+            assert!(
+                matches!(eq_err, UsageError::NonUtf8FlagValue { flag: f, .. } if f == flag),
+                "unexpected equals error for {flag}: {eq_err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_links_usage_and_links_only_flags_on_other_subcommands() {
+        // Missing `<concept>` positional argument.
+        for argv in [
+            vec!["okfq", "links"],
+            vec!["okfq", "links", "--bundle", "docs"],
+            vec!["okfq", "links", "--depth", "2", "--direction", "out"],
+        ] {
+            let err = parse_args(os_args(&argv)).expect_err("missing concept must fail");
+            assert_eq!(err, UsageError::MissingConcept);
+            assert!(err.to_string().contains("<concept>"));
+        }
+
+        // Extra positional argument.
+        let extra = parse_args(os_args(&[
+            "okfq", "links", "--bundle", "docs", "a/one", "a/two",
+        ]))
+        .expect_err("extra positional must fail");
+        assert_eq!(
+            extra,
+            UsageError::ExtraPositionalArgument {
+                argument: "a/two".into(),
+            }
+        );
+        assert!(extra.to_string().contains("a/two"));
+        assert!(extra.to_string().contains("positional"));
+
+        // Missing values for value-taking flags.
+        assert_eq!(
+            parse_args(os_args(&["okfq", "links", "--bundle"])),
+            Err(UsageError::MissingBundlePath)
+        );
+        for flag in ["--depth", "--direction", "--edge"] {
+            let err = parse_args(os_args(&["okfq", "links", "a/b", flag]))
+                .expect_err("missing flag value must fail");
+            assert_eq!(err, UsageError::MissingFlagValue { flag });
+            assert!(err.to_string().contains(flag));
+        }
+
+        // Duplicate single-occurrence flags.
+        assert_eq!(
+            parse_args(os_args(&[
+                "okfq",
+                "links",
+                "--bundle",
+                "a",
+                "--bundle=b",
+                "c",
+            ])),
+            Err(UsageError::DuplicateBundleFlag)
+        );
+        for (argv, flag) in [
+            (
+                vec!["okfq", "links", "a/b", "--depth", "1", "--depth", "2"],
+                "--depth",
+            ),
+            (
+                vec!["okfq", "links", "a/b", "--depth=1", "--depth=2"],
+                "--depth",
+            ),
+            (
+                vec![
+                    "okfq",
+                    "links",
+                    "a/b",
+                    "--direction",
+                    "out",
+                    "--direction=in",
+                ],
+                "--direction",
+            ),
+            (
+                vec!["okfq", "links", "a/b", "--edge", "link", "--edge=all"],
+                "--edge",
+            ),
+        ] {
+            let err = parse_args(os_args(&argv)).expect_err("duplicate flag must fail");
+            assert_eq!(err, UsageError::DuplicateFlag { flag });
+            assert!(err.to_string().contains(flag));
+        }
+
+        // Unknown flags on `links`.
+        for (argv, bad_arg) in [
+            (vec!["okfq", "links", "a/b", "--unknown"], "--unknown"),
+            (vec!["okfq", "links", "a/b", "-d"], "-d"),
+            (vec!["okfq", "links", "a/b", "--"], "--"),
+            (vec!["okfq", "links", "a/b", "--check"], "--check"),
+            (vec!["okfq", "links", "a/b", "--json"], "--json"),
+            (vec!["okfq", "links", "a/b", "--dot"], "--dot"),
+            (vec!["okfq", "links", "a/b", "--mermaid"], "--mermaid"),
+            (vec!["okfq", "--depth", "2", "links", "a/b"], "--depth"),
+        ] {
+            let err = parse_args(os_args(&argv)).expect_err("unknown arg must fail");
+            assert!(
+                err.to_string().contains(bad_arg),
+                "diagnostic '{err}' must name '{bad_arg}'"
+            );
+        }
+
+        // Links-only flags rejected on deadlinks, validate, format, and find.
+        for subcommand in ["deadlinks", "validate", "format", "find"] {
+            for flag in [
+                "--depth",
+                "--depth=2",
+                "--direction",
+                "--direction=out",
+                "--edge",
+                "--edge=link",
+            ] {
+                assert_eq!(
+                    parse_args(os_args(&["okfq", subcommand, flag])),
+                    Err(UsageError::UnexpectedArgument {
+                        argument: flag.into(),
+                    }),
+                    "{subcommand} must reject links-only flag {flag}"
                 );
             }
         }
