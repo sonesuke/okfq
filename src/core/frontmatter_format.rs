@@ -450,18 +450,66 @@ fn emit_tagged_value(out: &mut String, tag: &str, inner: &YamlValue, child_inden
 }
 
 fn emit_tag_token(out: &mut String, tag: &str) {
-    if tag.starts_with('!')
-        && !tag.starts_with("!!")
-        && tag.len() > 1
-        && !tag
-            .chars()
-            .any(|ch| ch.is_whitespace() || matches!(ch, '[' | ']' | '{' | '}' | ',' | '<' | '>'))
+    if let Some(suffix) = tag.strip_prefix('!')
+        && !suffix.is_empty()
+        && suffix.bytes().all(is_unencoded_yaml_tag_byte)
     {
         out.push_str(tag);
     } else {
         out.push_str("!<");
-        out.push_str(tag);
+        for byte in tag.bytes() {
+            if is_unencoded_yaml_uri_byte(byte) {
+                out.push(char::from(byte));
+            } else {
+                push_percent_encoded_byte(out, byte);
+            }
+        }
         out.push('>');
+    }
+}
+
+fn is_unencoded_yaml_uri_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric()
+        || matches!(
+            byte,
+            b'#' | b';'
+                | b'/'
+                | b'?'
+                | b':'
+                | b'@'
+                | b'&'
+                | b'='
+                | b'+'
+                | b'$'
+                | b','
+                | b'_'
+                | b'.'
+                | b'!'
+                | b'~'
+                | b'*'
+                | b'\''
+                | b'('
+                | b')'
+                | b'['
+                | b']'
+                | b'-'
+        )
+}
+
+fn is_unencoded_yaml_tag_byte(byte: u8) -> bool {
+    is_unencoded_yaml_uri_byte(byte) && !matches!(byte, b'!' | b',' | b'[' | b']')
+}
+
+fn push_percent_encoded_byte(out: &mut String, byte: u8) {
+    const HEX_UPPER: [u8; 16] = *b"0123456789ABCDEF";
+    out.push('%');
+    let hi = usize::from(byte >> 4);
+    let lo = usize::from(byte & 0x0f);
+    if let Some(&digit) = HEX_UPPER.get(hi) {
+        out.push(char::from(digit));
+    }
+    if let Some(&digit) = HEX_UPPER.get(lo) {
+        out.push(char::from(digit));
     }
 }
 
@@ -1404,6 +1452,53 @@ items:
         let long_key_yaml = format!("? {long_key}\n: long-value\n");
         let formatted_long = assert_yaml_round_trip_and_idempotent(&long_key_yaml);
         assert!(formatted_long.starts_with("? "));
+    }
+
+    #[test]
+    fn round_trips_verbatim_and_local_tags_with_bangs_and_percent_encoded_uri_chars() {
+        let raw_yaml = "\
+local_bang_mid: !<!foo!bar> hello
+local_bang_end: !<!foo!> hello
+local_single_bang: !<!> hello
+verbatim_space: !<tag:example.com,2026:foo%20bar> hello
+verbatim_lt_gt: !<tag:example.com,2026:foo%3Cbar%3Ebaz> hello
+verbatim_braces: !<tag:example.com,2026:foo%7Bbar%7Dbaz> hello
+verbatim_percent: !<tag:example.com,2026:foo%25bar> hello
+verbatim_quote_slash: !<tag:example.com,2026:foo%22bar%5Cbaz> hello
+local_encoded_space: !foo%20bar hello
+local_encoded_bang: !foo%21bar hello
+local_simple: !custom-tag_v1.2 hello
+";
+        let formatted = assert_yaml_round_trip_and_idempotent(raw_yaml);
+        let expected = "\
+local_bang_mid: !<!foo!bar> hello
+local_bang_end: !<!foo!> hello
+local_single_bang: !<!> hello
+verbatim_space: !<tag:example.com,2026:foo%20bar> hello
+verbatim_lt_gt: !<tag:example.com,2026:foo%3Cbar%3Ebaz> hello
+verbatim_braces: !<tag:example.com,2026:foo%7Bbar%7Dbaz> hello
+verbatim_percent: !<tag:example.com,2026:foo%25bar> hello
+verbatim_quote_slash: !<tag:example.com,2026:foo%22bar%5Cbaz> hello
+local_encoded_space: !<!foo%20bar> hello
+local_encoded_bang: !<!foo!bar> hello
+local_simple: !custom-tag_v1.2 hello
+";
+        assert_eq!(formatted, expected);
+
+        let doc = format!("---\n{raw_yaml}---\n\n# Tagged\n");
+        let formatted_doc = assert_idempotent_doc("concepts/tags.md", &doc);
+        assert_eq!(formatted_doc, format!("---\n{expected}---\n\n# Tagged\n"));
+
+        // Non-ASCII UTF-8 bytes in verbatim tags are percent-encoded byte-by-byte as uppercase hex.
+        let mut utf8_tag = String::new();
+        super::emit_tag_token(
+            &mut utf8_tag,
+            "tag:example.com,2026:\u{65e5}\u{672c}\u{8a9e}",
+        );
+        assert_eq!(
+            utf8_tag,
+            "!<tag:example.com,2026:%E6%97%A5%E6%9C%AC%E8%AA%9E>"
+        );
     }
 
     #[test]
