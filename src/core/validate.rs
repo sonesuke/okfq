@@ -9,6 +9,7 @@ use crate::core::frontmatter::{
     FrontmatterError, FrontmatterSplit, YamlMapping, YamlValue, parse_frontmatter_yaml,
     split_frontmatter,
 };
+use crate::core::schema::SchemaRegistry;
 use crate::core::timestamp::{is_iso_full_date, is_okf_timestamp};
 
 /// Severity level of an OKF v0.3 validation finding (`REQ-VAL-03`, `REQ-VAL-04`).
@@ -80,6 +81,30 @@ pub enum ValidationRule {
     /// Defined vocabulary field outside its OKF v0.3 vocabulary (`SPEC.md` Section 5.4,
     /// Section 11.2).
     UnknownVocabularyValue,
+    /// Direct bundle-root `.schema/*.json` file that is not valid JSON
+    /// (`docs/behaviors/validate.md`, `REQ-VAL-09`).
+    InvalidJsonSchemaFile,
+    /// Direct bundle-root `.schema/*.json` file that is not a valid JSON Schema Draft 2020-12
+    /// schema, including invalid or unsupported `$schema` meta-schema declarations
+    /// (`docs/behaviors/validate.md`, `REQ-VAL-09`).
+    InvalidDraft202012Schema,
+    /// Direct bundle-root `.schema/*.json` file lacking `"x-okf-type"` or declaring an empty,
+    /// blank, or non-string `"x-okf-type"` value, including boolean schemas
+    /// (`docs/behaviors/validate.md`, `REQ-VAL-08`, `REQ-VAL-09`).
+    SchemaInvalidOkfType,
+    /// Two or more direct bundle-root `.schema/*.json` files declaring the same `"x-okf-type"`
+    /// string (`docs/behaviors/validate.md`, `REQ-VAL-09`).
+    DuplicateSchemaOkfType,
+    /// Direct bundle-root `.schema/*.json` file containing a `$ref` targeting an external URL or
+    /// resolving outside the bundle root (`docs/behaviors/validate.md`, `REQ-VAL-09`).
+    SchemaExternalRef,
+    /// Matching concept whose raw YAML 1.2 frontmatter violates its mapped Draft 2020-12 JSON
+    /// Schema (`docs/behaviors/validate.md`, `REQ-VAL-10`).
+    FrontmatterSchemaViolation,
+    /// Matching concept whose raw YAML 1.2 frontmatter contains a key or value not representable
+    /// in JSON, such as a non-string mapping key, `.inf`, `-.inf`, or `.nan`
+    /// (`docs/behaviors/validate.md`, `REQ-VAL-10`).
+    UnrepresentableYamlValue,
 }
 
 impl ValidationRule {
@@ -96,6 +121,13 @@ impl ValidationRule {
             Self::MalformedTimestamp => "malformed timestamp",
             Self::MalformedFieldShape => "malformed field shape",
             Self::UnknownVocabularyValue => "unknown vocabulary value",
+            Self::InvalidJsonSchemaFile => "invalid JSON schema file",
+            Self::InvalidDraft202012Schema => "invalid Draft 2020-12 schema",
+            Self::SchemaInvalidOkfType => "schema missing or invalid x-okf-type",
+            Self::DuplicateSchemaOkfType => "duplicate schema x-okf-type",
+            Self::SchemaExternalRef => "schema with external or out-of-bundle $ref",
+            Self::FrontmatterSchemaViolation => "frontmatter schema violation",
+            Self::UnrepresentableYamlValue => "unrepresentable YAML frontmatter value",
         }
     }
 }
@@ -106,17 +138,19 @@ impl fmt::Display for ValidationRule {
     }
 }
 
-/// A deterministic OKF v0.3 conformance error or warning finding (`REQ-VAL-03`, `REQ-VAL-04`).
+/// A deterministic OKF v0.3 conformance, warning, or `.schema/` validation finding
+/// (`REQ-VAL-03`, `REQ-VAL-04`, `REQ-VAL-09`, `REQ-VAL-10`).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ValidationFinding {
-    /// Bundle-relative path of the Markdown file containing the finding.
+    /// Bundle-relative path of the Markdown or `.schema/*.json` file containing the finding.
     pub path: String,
     /// Finding severity (`Error` or `Warning`).
     pub severity: ValidationSeverity,
-    /// Specific OKF v0.3 frontmatter block, key, or reserved-file rule involved.
+    /// Specific OKF v0.3 or `.schema/` validation rule involved.
     pub rule: ValidationRule,
-    /// Specific frontmatter block, key path, or heading involved (for example `frontmatter`,
-    /// `stale_after`, `sources[0].resource`, or `## 2026-02-30`).
+    /// Specific frontmatter block, key path, heading, or failing JSON Schema keyword path involved
+    /// (for example `frontmatter`, `stale_after`, `sources[0].resource`, `## 2026-02-30`,
+    /// `required`, or `properties/tags/type`).
     pub target: String,
     /// Human-readable diagnostic message describing the violation or warning.
     pub message: String,
@@ -135,7 +169,7 @@ impl ValidationFinding {
         self.severity.is_warning()
     }
 
-    fn error(
+    pub(crate) fn error(
         path: &str,
         rule: ValidationRule,
         target: impl Into<String>,
@@ -176,19 +210,20 @@ impl fmt::Display for ValidationFinding {
     }
 }
 
-/// Validates an in-memory OKF v0.3 [`BundleSnapshot`] and returns all conformance errors and
-/// warnings in deterministic order (`REQ-VAL-02`, `REQ-VAL-03`, `REQ-VAL-04`, `REQ-VAL-05`,
-/// `REQ-VAL-06`).
+/// Validates an in-memory OKF v0.3 [`BundleSnapshot`] (including optional per-`type` Draft
+/// 2020-12 JSON Schema validation from bundle-root `.schema/*.json` entries) and returns all
+/// conformance errors and warnings in deterministic order (`REQ-VAL-02` through `REQ-VAL-10`).
 ///
-/// Dot-paths and non-`.md` files are ignored (`SPEC.md` Section 3.2). Reserved filenames
-/// (`index.md` and `log.md`) are validated according to `SPEC.md` Section 8 and Section 9 and are
-/// never classified as concepts regardless of frontmatter (`SPEC.md` Section 3.1, Section 11.2).
-/// Broken links, missing `index.md`, empty directories, unknown non-empty `type` values, and
-/// unknown extension keys at any mapping level produce zero findings (`SPEC.md` Section 4.1,
-/// Section 6.1, Section 11.2).
+/// Dot-paths and non-`.md` files are ignored (`SPEC.md` Section 3.2), with the sole exception of
+/// direct bundle-root `.schema/*.json` entries stored in [`BundleSnapshot::schema_entries`].
+/// Reserved filenames (`index.md` and `log.md`) are validated according to `SPEC.md` Section 8
+/// and Section 9 and are never classified as concepts regardless of frontmatter (`SPEC.md`
+/// Section 3.1, Section 11.2). Broken links, missing `index.md`, empty directories, unknown
+/// non-empty `type` values without a matching schema, and unknown extension keys at any mapping
+/// level produce zero findings (`SPEC.md` Section 4.1, Section 6.1, Section 11.2).
 #[must_use]
 pub fn validate_bundle(snapshot: &BundleSnapshot) -> Vec<ValidationFinding> {
-    let mut findings = Vec::new();
+    let (schema_registry, mut findings) = SchemaRegistry::from_entries(snapshot.schema_entries());
 
     for (path, content) in snapshot.markdown_files() {
         // OKF v0.3 Section 3.2: only non-dot-path `.md` files participate in validation.
@@ -203,7 +238,7 @@ pub fn validate_bundle(snapshot: &BundleSnapshot) -> Vec<ValidationFinding> {
         } else if path == "log.md" || path.ends_with("/log.md") {
             validate_log_file(path, content, &mut findings);
         } else {
-            validate_concept_candidate(path, content, &mut findings);
+            validate_concept_candidate(path, content, &schema_registry, &mut findings);
         }
     }
 
@@ -321,7 +356,12 @@ fn validate_log_file(path: &str, content: &str, findings: &mut Vec<ValidationFin
     }
 }
 
-fn validate_concept_candidate(path: &str, content: &str, findings: &mut Vec<ValidationFinding>) {
+fn validate_concept_candidate(
+    path: &str,
+    content: &str,
+    schema_registry: &SchemaRegistry,
+    findings: &mut Vec<ValidationFinding>,
+) {
     let mapping = match split_frontmatter(content) {
         FrontmatterSplit::None { .. } => {
             findings.push(ValidationFinding::warning(
@@ -399,6 +439,7 @@ fn validate_concept_candidate(path: &str, content: &str, findings: &mut Vec<Vali
     };
 
     validate_concept_frontmatter(path, concept_type, &mapping, findings);
+    schema_registry.validate_concept_into(path, concept_type, &mapping, findings);
 }
 
 fn validate_concept_frontmatter(
@@ -966,7 +1007,7 @@ fn is_okf_version_string(text: &str) -> bool {
         && minor.bytes().all(|byte| byte.is_ascii_digit())
 }
 
-fn yaml_kind_name(value: &YamlValue) -> &'static str {
+pub(crate) fn yaml_kind_name(value: &YamlValue) -> &'static str {
     match value {
         YamlValue::Null => "null",
         YamlValue::Bool(_) => "boolean",
@@ -2259,6 +2300,34 @@ parameters: 42
         assert_eq!(
             ValidationRule::UnknownVocabularyValue.to_string(),
             "unknown vocabulary value"
+        );
+        assert_eq!(
+            ValidationRule::InvalidJsonSchemaFile.to_string(),
+            "invalid JSON schema file"
+        );
+        assert_eq!(
+            ValidationRule::InvalidDraft202012Schema.to_string(),
+            "invalid Draft 2020-12 schema"
+        );
+        assert_eq!(
+            ValidationRule::SchemaInvalidOkfType.to_string(),
+            "schema missing or invalid x-okf-type"
+        );
+        assert_eq!(
+            ValidationRule::DuplicateSchemaOkfType.to_string(),
+            "duplicate schema x-okf-type"
+        );
+        assert_eq!(
+            ValidationRule::SchemaExternalRef.to_string(),
+            "schema with external or out-of-bundle $ref"
+        );
+        assert_eq!(
+            ValidationRule::FrontmatterSchemaViolation.to_string(),
+            "frontmatter schema violation"
+        );
+        assert_eq!(
+            ValidationRule::UnrepresentableYamlValue.to_string(),
+            "unrepresentable YAML frontmatter value"
         );
     }
 }
