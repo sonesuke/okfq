@@ -2,7 +2,13 @@
 type: Constraint
 title: MIT License and Dependencies
 description: Fixed repository-local licensing and dependency policy constraint requiring okfq to remain MIT-licensed and enforcing MIT-compatible Cargo dependency licenses, bans, and crates.io sources offline via cargo-deny.
-tags: [constraint, local, license, mit, cargo-deny, dependencies]
+tags:
+  - constraint
+  - local
+  - license
+  - mit
+  - cargo-deny
+  - dependencies
 ---
 
 # MIT License and Dependencies

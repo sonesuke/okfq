@@ -2,7 +2,11 @@
 type: Behavior
 title: version
 description: Expected behavior of okfq version, --version, and -V for displaying the installed okfq semantic version on standard output without accessing the filesystem, showing version subcommand help on --help and -h, and reporting usage diagnostics on standard error for invalid invocations.
-tags: [okfq, behavior, version, cli]
+tags:
+  - okfq
+  - behavior
+  - version
+  - cli
 ---
 
 # version
@@ -11,26 +15,26 @@ tags: [okfq, behavior, version, cli]
 
 ## Factors and Levels
 
-| Factor | Level | Guard |
-| --- | --- | --- |
-| `Invocation form` | `okfq version` | Always valid |
-| `Invocation form` | `okfq --version` | Always valid |
-| `Invocation form` | `okfq -V` | Always valid |
-| `Invocation form` | `okfq version --help` | Always valid |
-| `Invocation form` | `okfq version -h` | Always valid |
-| `Invocation form` | `invalid arguments` | Always valid |
-| `Working directory` | `existing directory` | Always valid |
-| `Working directory` | `unresolvable current working directory` | Always valid |
-| `Exit status` | `not run` | Initial state before invocation |
-| `Exit status` | `0` | Output state after invocation |
-| `Exit status` | `2` | Output state after invocation |
-| `Standard output` | `not run` | Initial state before invocation |
-| `Standard output` | `version line` | Output state after invocation |
-| `Standard output` | `subcommand help` | Output state after invocation |
-| `Standard output` | `empty` | Output state after invocation |
-| `Standard error` | `not run` | Initial state before invocation |
-| `Standard error` | `empty` | Output state after invocation |
-| `Standard error` | `invalid invocation diagnostic` | Output state after invocation |
+| Factor              | Level                                    | Guard                           |
+| ------------------- | ---------------------------------------- | ------------------------------- |
+| `Invocation form`   | `okfq version`                           | Always valid                    |
+| `Invocation form`   | `okfq --version`                         | Always valid                    |
+| `Invocation form`   | `okfq -V`                                | Always valid                    |
+| `Invocation form`   | `okfq version --help`                    | Always valid                    |
+| `Invocation form`   | `okfq version -h`                        | Always valid                    |
+| `Invocation form`   | `invalid arguments`                      | Always valid                    |
+| `Working directory` | `existing directory`                     | Always valid                    |
+| `Working directory` | `unresolvable current working directory` | Always valid                    |
+| `Exit status`       | `not run`                                | Initial state before invocation |
+| `Exit status`       | `0`                                      | Output state after invocation   |
+| `Exit status`       | `2`                                      | Output state after invocation   |
+| `Standard output`   | `not run`                                | Initial state before invocation |
+| `Standard output`   | `version line`                           | Output state after invocation   |
+| `Standard output`   | `subcommand help`                        | Output state after invocation   |
+| `Standard output`   | `empty`                                  | Output state after invocation   |
+| `Standard error`    | `not run`                                | Initial state before invocation |
+| `Standard error`    | `empty`                                  | Output state after invocation   |
+| `Standard error`    | `invalid invocation diagnostic`          | Output state after invocation   |
 
 - `Invocation form` levels:
   - `okfq version`, `okfq --version`, and `okfq -V` request the installed `okfq` semantic version with no additional arguments or flags; subcommand and flag matching are case-sensitive (exact `version`, `--version`, and uppercase `-V` only; lowercase `-v`, `--VERSION`, and `VERSION` are not version invocations).
@@ -43,20 +47,20 @@ tags: [okfq, behavior, version, cli]
 
 ## Expected Values
 
-| Input: `Invocation form` | Input: `Working directory` | Expected: `Exit status` | Expected: `Standard output` | Expected: `Standard error` |
-| --- | --- | --- | --- | --- |
-| `okfq version` | `existing directory` | `0` | `version line` | `empty` |
-| `okfq --version` | `existing directory` | `0` | `version line` | `empty` |
-| `okfq -V` | `existing directory` | `0` | `version line` | `empty` |
-| `okfq version --help` | `existing directory` | `0` | `subcommand help` | `empty` |
-| `okfq version -h` | `existing directory` | `0` | `subcommand help` | `empty` |
-| `invalid arguments` | `existing directory` | `2` | `empty` | `invalid invocation diagnostic` |
-| `okfq version` | `unresolvable current working directory` | `0` | `version line` | `empty` |
-| `okfq --version` | `unresolvable current working directory` | `0` | `version line` | `empty` |
-| `okfq -V` | `unresolvable current working directory` | `0` | `version line` | `empty` |
-| `okfq version --help` | `unresolvable current working directory` | `0` | `subcommand help` | `empty` |
-| `okfq version -h` | `unresolvable current working directory` | `0` | `subcommand help` | `empty` |
-| `invalid arguments` | `unresolvable current working directory` | `2` | `empty` | `invalid invocation diagnostic` |
+| Input: `Invocation form` | Input: `Working directory`               | Expected: `Exit status` | Expected: `Standard output` | Expected: `Standard error`      |
+| ------------------------ | ---------------------------------------- | ----------------------- | --------------------------- | ------------------------------- |
+| `okfq version`           | `existing directory`                     | `0`                     | `version line`              | `empty`                         |
+| `okfq --version`         | `existing directory`                     | `0`                     | `version line`              | `empty`                         |
+| `okfq -V`                | `existing directory`                     | `0`                     | `version line`              | `empty`                         |
+| `okfq version --help`    | `existing directory`                     | `0`                     | `subcommand help`           | `empty`                         |
+| `okfq version -h`        | `existing directory`                     | `0`                     | `subcommand help`           | `empty`                         |
+| `invalid arguments`      | `existing directory`                     | `2`                     | `empty`                     | `invalid invocation diagnostic` |
+| `okfq version`           | `unresolvable current working directory` | `0`                     | `version line`              | `empty`                         |
+| `okfq --version`         | `unresolvable current working directory` | `0`                     | `version line`              | `empty`                         |
+| `okfq -V`                | `unresolvable current working directory` | `0`                     | `version line`              | `empty`                         |
+| `okfq version --help`    | `unresolvable current working directory` | `0`                     | `subcommand help`           | `empty`                         |
+| `okfq version -h`        | `unresolvable current working directory` | `0`                     | `subcommand help`           | `empty`                         |
+| `invalid arguments`      | `unresolvable current working directory` | `2`                     | `empty`                     | `invalid invocation diagnostic` |
 
 - Every row starts from `Exit status` = `not run`, `Standard output` = `not run`, and `Standard error` = `not run`; in the expected state, `Invocation form` and `Working directory` remain unchanged.
 - `version line` writes a single UTF-8 line `okfq <version>` terminated by a single LF (`\n`) to standard output and nothing else, where `<version>` is the `okfq` crate's semantic version from `Cargo.toml` package metadata (embedded at build time without reading files at runtime, with no Git commit SHA, build timestamp, or extra text). `okfq version`, `okfq --version`, and `okfq -V` produce byte-for-byte identical standard output.

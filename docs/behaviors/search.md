@@ -2,7 +2,11 @@
 type: Behavior
 title: search
 description: Expected behavior of okfq search for running ranked Japanese and English BM25 full-text queries against a per-bundle index of OKF v0.3 concepts and displaying matching bundle-relative paths with snippets up to --limit, under the bundle root specified with --bundle or the current working directory when --bundle is omitted, strictly read-only.
-tags: [okfq, behavior, search, bm25]
+tags:
+  - okfq
+  - behavior
+  - search
+  - bm25
 ---
 
 # search
@@ -11,46 +15,46 @@ tags: [okfq, behavior, search, bm25]
 
 ## Factors and Levels
 
-| Factor | Level | Guard |
-| --- | --- | --- |
-| `--bundle path` | `existing directory` | Always valid |
-| `--bundle path` | `omitted` | Always valid |
-| `--bundle path` | `omitted (unresolvable current working directory)` | Always valid |
-| `--bundle path` | `missing path` | Always valid |
-| `--bundle path` | `non-directory path` | Always valid |
-| `Search options` | `not applicable` | `--bundle path` is neither `existing directory` nor `omitted` |
-| `Search options` | `default` | `--bundle path` is `existing directory` or `omitted` |
-| `Search options` | `--limit <n>` | `--bundle path` is `existing directory` or `omitted` |
-| `Search options` | `invalid --limit` | `--bundle path` is `existing directory` or `omitted` |
-| `Search options` | `invalid usage` | `--bundle path` is `existing directory` or `omitted` |
-| `Query` | `not applicable` | `--bundle path` is neither `existing directory` nor `omitted`, or `Search options` is `invalid --limit` or `invalid usage` |
-| `Query` | `Japanese query` | `--bundle path` is `existing directory` or `omitted`, and `Search options` is `default` or `--limit <n>` |
-| `Query` | `English query` | `--bundle path` is `existing directory` or `omitted`, and `Search options` is `default` or `--limit <n>` |
-| `Query` | `mixed-language query` | `--bundle path` is `existing directory` or `omitted`, and `Search options` is `default` or `--limit <n>` |
-| `Query` | `missing query` | `--bundle path` is `existing directory` or `omitted`, and `Search options` is `default` or `--limit <n>` |
-| `Query` | `whitespace-only query` | `--bundle path` is `existing directory` or `omitted`, and `Search options` is `default` or `--limit <n>` |
-| `Bundle and index state` | `not applicable` | `--bundle path` is neither `existing directory` nor `omitted`, or `Search options` is `invalid --limit` or `invalid usage`, or `Query` is `missing query` or `whitespace-only query` |
-| `Bundle and index state` | `up to date` | `--bundle path` is `existing directory` or `omitted`, `Search options` is `default` or `--limit <n>`, and `Query` is `Japanese query`, `English query`, or `mixed-language query` |
-| `Bundle and index state` | `stale` | `--bundle path` is `existing directory` or `omitted`, `Search options` is `default` or `--limit <n>`, and `Query` is `Japanese query`, `English query`, or `mixed-language query` |
-| `Bundle and index state` | `absent` | `--bundle path` is `existing directory` or `omitted`, `Search options` is `default` or `--limit <n>`, and `Query` is `Japanese query`, `English query`, or `mixed-language query` |
-| `Bundle and index state` | `unreadable or corrupt` | `--bundle path` is `existing directory` or `omitted`, `Search options` is `default` or `--limit <n>`, and `Query` is `Japanese query`, `English query`, or `mixed-language query` |
-| `Bundle and index state` | `unreadable bundle or file` | `--bundle path` is `existing directory` or `omitted`, `Search options` is `default` or `--limit <n>`, and `Query` is `Japanese query`, `English query`, or `mixed-language query` |
-| `Indexed matches` | `not applicable` | `--bundle path` is neither `existing directory` nor `omitted`, or `Search options` is `invalid --limit` or `invalid usage`, or `Query` is `missing query` or `whitespace-only query`, or `Bundle and index state` is neither `up to date` nor `stale` |
-| `Indexed matches` | `no matching concepts` | `--bundle path` is `existing directory` or `omitted`, `Search options` is `default` or `--limit <n>`, `Query` is `Japanese query`, `English query`, or `mixed-language query`, and `Bundle and index state` is `up to date` or `stale` |
-| `Indexed matches` | `matching body or heading passage` | `--bundle path` is `existing directory` or `omitted`, `Search options` is `default` or `--limit <n>`, `Query` is `Japanese query`, `English query`, or `mixed-language query`, and `Bundle and index state` is `up to date` or `stale` |
-| `Indexed matches` | `ranked across title, heading, and body` | `--bundle path` is `existing directory` or `omitted`, `Search options` is `default` or `--limit <n>`, `Query` is `Japanese query`, `English query`, or `mixed-language query`, and `Bundle and index state` is `up to date` or `stale` |
-| `Indexed matches` | `title-only match` | `--bundle path` is `existing directory` or `omitted`, `Search options` is `default` or `--limit <n>`, `Query` is `Japanese query`, `English query`, or `mixed-language query`, and `Bundle and index state` is `up to date` or `stale` |
-| `Indexed matches` | `matches exceeding limit` | `--bundle path` is `existing directory` or `omitted`, `Search options` is `default` or `--limit <n>`, `Query` is `Japanese query`, `English query`, or `mixed-language query`, and `Bundle and index state` is `up to date` or `stale` |
-| `Exit status` | `not run` | Initial state before invocation |
-| `Exit status` | `0` | Output state after invocation |
-| `Exit status` | `2` | Output state after invocation |
-| `Standard output` | `not run` | Initial state before invocation |
-| `Standard output` | `ranked results` | Output state after invocation |
-| `Standard output` | `empty` | Output state after invocation |
-| `Standard error` | `not run` | Initial state before invocation |
-| `Standard error` | `empty` | Output state after invocation |
-| `Standard error` | `stale index notice` | Output state after invocation |
-| `Standard error` | `operational error diagnostic` | Output state after invocation |
+| Factor                   | Level                                              | Guard                                                                                                                                                                                                                                                 |
+| ------------------------ | -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--bundle path`          | `existing directory`                               | Always valid                                                                                                                                                                                                                                          |
+| `--bundle path`          | `omitted`                                          | Always valid                                                                                                                                                                                                                                          |
+| `--bundle path`          | `omitted (unresolvable current working directory)` | Always valid                                                                                                                                                                                                                                          |
+| `--bundle path`          | `missing path`                                     | Always valid                                                                                                                                                                                                                                          |
+| `--bundle path`          | `non-directory path`                               | Always valid                                                                                                                                                                                                                                          |
+| `Search options`         | `not applicable`                                   | `--bundle path` is neither `existing directory` nor `omitted`                                                                                                                                                                                         |
+| `Search options`         | `default`                                          | `--bundle path` is `existing directory` or `omitted`                                                                                                                                                                                                  |
+| `Search options`         | `--limit <n>`                                      | `--bundle path` is `existing directory` or `omitted`                                                                                                                                                                                                  |
+| `Search options`         | `invalid --limit`                                  | `--bundle path` is `existing directory` or `omitted`                                                                                                                                                                                                  |
+| `Search options`         | `invalid usage`                                    | `--bundle path` is `existing directory` or `omitted`                                                                                                                                                                                                  |
+| `Query`                  | `not applicable`                                   | `--bundle path` is neither `existing directory` nor `omitted`, or `Search options` is `invalid --limit` or `invalid usage`                                                                                                                            |
+| `Query`                  | `Japanese query`                                   | `--bundle path` is `existing directory` or `omitted`, and `Search options` is `default` or `--limit <n>`                                                                                                                                              |
+| `Query`                  | `English query`                                    | `--bundle path` is `existing directory` or `omitted`, and `Search options` is `default` or `--limit <n>`                                                                                                                                              |
+| `Query`                  | `mixed-language query`                             | `--bundle path` is `existing directory` or `omitted`, and `Search options` is `default` or `--limit <n>`                                                                                                                                              |
+| `Query`                  | `missing query`                                    | `--bundle path` is `existing directory` or `omitted`, and `Search options` is `default` or `--limit <n>`                                                                                                                                              |
+| `Query`                  | `whitespace-only query`                            | `--bundle path` is `existing directory` or `omitted`, and `Search options` is `default` or `--limit <n>`                                                                                                                                              |
+| `Bundle and index state` | `not applicable`                                   | `--bundle path` is neither `existing directory` nor `omitted`, or `Search options` is `invalid --limit` or `invalid usage`, or `Query` is `missing query` or `whitespace-only query`                                                                  |
+| `Bundle and index state` | `up to date`                                       | `--bundle path` is `existing directory` or `omitted`, `Search options` is `default` or `--limit <n>`, and `Query` is `Japanese query`, `English query`, or `mixed-language query`                                                                     |
+| `Bundle and index state` | `stale`                                            | `--bundle path` is `existing directory` or `omitted`, `Search options` is `default` or `--limit <n>`, and `Query` is `Japanese query`, `English query`, or `mixed-language query`                                                                     |
+| `Bundle and index state` | `absent`                                           | `--bundle path` is `existing directory` or `omitted`, `Search options` is `default` or `--limit <n>`, and `Query` is `Japanese query`, `English query`, or `mixed-language query`                                                                     |
+| `Bundle and index state` | `unreadable or corrupt`                            | `--bundle path` is `existing directory` or `omitted`, `Search options` is `default` or `--limit <n>`, and `Query` is `Japanese query`, `English query`, or `mixed-language query`                                                                     |
+| `Bundle and index state` | `unreadable bundle or file`                        | `--bundle path` is `existing directory` or `omitted`, `Search options` is `default` or `--limit <n>`, and `Query` is `Japanese query`, `English query`, or `mixed-language query`                                                                     |
+| `Indexed matches`        | `not applicable`                                   | `--bundle path` is neither `existing directory` nor `omitted`, or `Search options` is `invalid --limit` or `invalid usage`, or `Query` is `missing query` or `whitespace-only query`, or `Bundle and index state` is neither `up to date` nor `stale` |
+| `Indexed matches`        | `no matching concepts`                             | `--bundle path` is `existing directory` or `omitted`, `Search options` is `default` or `--limit <n>`, `Query` is `Japanese query`, `English query`, or `mixed-language query`, and `Bundle and index state` is `up to date` or `stale`                |
+| `Indexed matches`        | `matching body or heading passage`                 | `--bundle path` is `existing directory` or `omitted`, `Search options` is `default` or `--limit <n>`, `Query` is `Japanese query`, `English query`, or `mixed-language query`, and `Bundle and index state` is `up to date` or `stale`                |
+| `Indexed matches`        | `ranked across title, heading, and body`           | `--bundle path` is `existing directory` or `omitted`, `Search options` is `default` or `--limit <n>`, `Query` is `Japanese query`, `English query`, or `mixed-language query`, and `Bundle and index state` is `up to date` or `stale`                |
+| `Indexed matches`        | `title-only match`                                 | `--bundle path` is `existing directory` or `omitted`, `Search options` is `default` or `--limit <n>`, `Query` is `Japanese query`, `English query`, or `mixed-language query`, and `Bundle and index state` is `up to date` or `stale`                |
+| `Indexed matches`        | `matches exceeding limit`                          | `--bundle path` is `existing directory` or `omitted`, `Search options` is `default` or `--limit <n>`, `Query` is `Japanese query`, `English query`, or `mixed-language query`, and `Bundle and index state` is `up to date` or `stale`                |
+| `Exit status`            | `not run`                                          | Initial state before invocation                                                                                                                                                                                                                       |
+| `Exit status`            | `0`                                                | Output state after invocation                                                                                                                                                                                                                         |
+| `Exit status`            | `2`                                                | Output state after invocation                                                                                                                                                                                                                         |
+| `Standard output`        | `not run`                                          | Initial state before invocation                                                                                                                                                                                                                       |
+| `Standard output`        | `ranked results`                                   | Output state after invocation                                                                                                                                                                                                                         |
+| `Standard output`        | `empty`                                            | Output state after invocation                                                                                                                                                                                                                         |
+| `Standard error`         | `not run`                                          | Initial state before invocation                                                                                                                                                                                                                       |
+| `Standard error`         | `empty`                                            | Output state after invocation                                                                                                                                                                                                                         |
+| `Standard error`         | `stale index notice`                               | Output state after invocation                                                                                                                                                                                                                         |
+| `Standard error`         | `operational error diagnostic`                     | Output state after invocation                                                                                                                                                                                                                         |
 
 - `--bundle path`: `existing directory` specifies `--bundle <path>` where `<path>` resolves to a directory used as the bundle root; `omitted` omits `--bundle` and resolves the current working directory (`.`) to an existing directory used as the bundle root (equivalent to `--bundle .`); `omitted (unresolvable current working directory)` omits `--bundle` when the current working directory cannot be resolved (for example, a removed or inaccessible current working directory); `missing path` specifies `--bundle <path>` where `<path>` does not exist; `non-directory path` specifies `--bundle <path>` where `<path>` exists and is not a directory (such as a regular file).
 - `Search options`:
@@ -70,11 +74,11 @@ tags: [okfq, behavior, search, bm25]
   - `<bundle-key>` is derived deterministically from the canonical bundle root path (for example, the first 16 hex characters of the SHA-256 of the canonical absolute path) so the same canonical bundle always resolves to the same per-bundle index directory and distinct bundles do not collide.
   - `<query>` is tokenized for both Japanese (`vaporetto` tokenizer) and English (`en_stem` tokenizer) fields and issued against the three indexed concept fields with the BM25 field weights defined by `okfq index`:
 
-    | Indexed field | Score weight |
-    | --- | --- |
-    | Markdown body | `1.0` |
-    | Markdown headings (ATX `#`–`######`) | `2.0` |
-    | Frontmatter `title` | `3.0` |
+    | Indexed field                        | Score weight |
+    | ------------------------------------ | ------------ |
+    | Markdown body                        | `1.0`        |
+    | Markdown headings (ATX `#`–`######`) | `2.0`        |
+    | Frontmatter `title`                  | `3.0`        |
 
   - Per-concept relevance scores are computed with BM25 weighted by field (`3.0` for frontmatter `title`, `2.0` for ATX headings `#`–`######`, `1.0` for Markdown body) and summed across all matching fields and languages (Japanese `vaporetto` and English `en_stem`), so that `title` matches outrank heading matches, which outrank body matches.
   - If a non-whitespace `<query>` produces zero indexable tokens after tokenization (for example, punctuation only or stop words only), it evaluates as a valid query matching zero concepts (`no matching concepts`) rather than an error.
@@ -98,44 +102,44 @@ tags: [okfq, behavior, search, bm25]
 
 ## Expected Values
 
-| Input: `--bundle path` | Input: `Search options` | Input: `Query` | Input: `Bundle and index state` | Input: `Indexed matches` | Expected: `Exit status` | Expected: `Standard output` | Expected: `Standard error` |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| `missing path` | `not applicable` | `not applicable` | `not applicable` | `not applicable` | `2` | `empty` | `operational error diagnostic` |
-| `non-directory path` | `not applicable` | `not applicable` | `not applicable` | `not applicable` | `2` | `empty` | `operational error diagnostic` |
-| `omitted (unresolvable current working directory)` | `not applicable` | `not applicable` | `not applicable` | `not applicable` | `2` | `empty` | `operational error diagnostic` |
-| `existing directory` | `invalid --limit` | `not applicable` | `not applicable` | `not applicable` | `2` | `empty` | `operational error diagnostic` |
-| `existing directory` | `invalid usage` | `not applicable` | `not applicable` | `not applicable` | `2` | `empty` | `operational error diagnostic` |
-| `omitted` | `invalid --limit` | `not applicable` | `not applicable` | `not applicable` | `2` | `empty` | `operational error diagnostic` |
-| `existing directory` | `default` | `missing query` | `not applicable` | `not applicable` | `2` | `empty` | `operational error diagnostic` |
-| `existing directory` | `default` | `whitespace-only query` | `not applicable` | `not applicable` | `2` | `empty` | `operational error diagnostic` |
-| `omitted` | `default` | `missing query` | `not applicable` | `not applicable` | `2` | `empty` | `operational error diagnostic` |
-| `existing directory` | `default` | `English query` | `absent` | `not applicable` | `2` | `empty` | `operational error diagnostic` |
-| `existing directory` | `default` | `English query` | `unreadable or corrupt` | `not applicable` | `2` | `empty` | `operational error diagnostic` |
-| `existing directory` | `default` | `English query` | `unreadable bundle or file` | `not applicable` | `2` | `empty` | `operational error diagnostic` |
-| `omitted` | `default` | `English query` | `absent` | `not applicable` | `2` | `empty` | `operational error diagnostic` |
-| `omitted` | `default` | `English query` | `unreadable bundle or file` | `not applicable` | `2` | `empty` | `operational error diagnostic` |
-| `existing directory` | `default` | `Japanese query` | `up to date` | `matching body or heading passage` | `0` | `ranked results` | `empty` |
-| `existing directory` | `default` | `Japanese query` | `up to date` | `ranked across title, heading, and body` | `0` | `ranked results` | `empty` |
-| `existing directory` | `default` | `Japanese query` | `up to date` | `no matching concepts` | `0` | `empty` | `empty` |
-| `existing directory` | `default` | `English query` | `up to date` | `matching body or heading passage` | `0` | `ranked results` | `empty` |
-| `existing directory` | `default` | `English query` | `up to date` | `ranked across title, heading, and body` | `0` | `ranked results` | `empty` |
-| `existing directory` | `default` | `English query` | `up to date` | `title-only match` | `0` | `ranked results` | `empty` |
-| `existing directory` | `default` | `English query` | `up to date` | `matches exceeding limit` | `0` | `ranked results` | `empty` |
-| `existing directory` | `default` | `English query` | `up to date` | `no matching concepts` | `0` | `empty` | `empty` |
-| `existing directory` | `default` | `mixed-language query` | `up to date` | `matching body or heading passage` | `0` | `ranked results` | `empty` |
-| `existing directory` | `default` | `mixed-language query` | `up to date` | `ranked across title, heading, and body` | `0` | `ranked results` | `empty` |
-| `existing directory` | `default` | `mixed-language query` | `up to date` | `no matching concepts` | `0` | `empty` | `empty` |
-| `existing directory` | `--limit <n>` | `English query` | `up to date` | `matches exceeding limit` | `0` | `ranked results` | `empty` |
-| `existing directory` | `--limit <n>` | `Japanese query` | `up to date` | `matching body or heading passage` | `0` | `ranked results` | `empty` |
-| `existing directory` | `--limit <n>` | `English query` | `up to date` | `no matching concepts` | `0` | `empty` | `empty` |
-| `existing directory` | `default` | `English query` | `stale` | `matching body or heading passage` | `0` | `ranked results` | `stale index notice` |
-| `existing directory` | `default` | `English query` | `stale` | `no matching concepts` | `0` | `empty` | `stale index notice` |
-| `existing directory` | `default` | `mixed-language query` | `stale` | `ranked across title, heading, and body` | `0` | `ranked results` | `stale index notice` |
-| `existing directory` | `--limit <n>` | `English query` | `stale` | `matches exceeding limit` | `0` | `ranked results` | `stale index notice` |
-| `omitted` | `default` | `mixed-language query` | `up to date` | `matching body or heading passage` | `0` | `ranked results` | `empty` |
-| `omitted` | `default` | `English query` | `up to date` | `no matching concepts` | `0` | `empty` | `empty` |
-| `omitted` | `--limit <n>` | `English query` | `up to date` | `matches exceeding limit` | `0` | `ranked results` | `empty` |
-| `omitted` | `default` | `English query` | `stale` | `matching body or heading passage` | `0` | `ranked results` | `stale index notice` |
+| Input: `--bundle path`                             | Input: `Search options` | Input: `Query`          | Input: `Bundle and index state` | Input: `Indexed matches`                 | Expected: `Exit status` | Expected: `Standard output` | Expected: `Standard error`     |
+| -------------------------------------------------- | ----------------------- | ----------------------- | ------------------------------- | ---------------------------------------- | ----------------------- | --------------------------- | ------------------------------ |
+| `missing path`                                     | `not applicable`        | `not applicable`        | `not applicable`                | `not applicable`                         | `2`                     | `empty`                     | `operational error diagnostic` |
+| `non-directory path`                               | `not applicable`        | `not applicable`        | `not applicable`                | `not applicable`                         | `2`                     | `empty`                     | `operational error diagnostic` |
+| `omitted (unresolvable current working directory)` | `not applicable`        | `not applicable`        | `not applicable`                | `not applicable`                         | `2`                     | `empty`                     | `operational error diagnostic` |
+| `existing directory`                               | `invalid --limit`       | `not applicable`        | `not applicable`                | `not applicable`                         | `2`                     | `empty`                     | `operational error diagnostic` |
+| `existing directory`                               | `invalid usage`         | `not applicable`        | `not applicable`                | `not applicable`                         | `2`                     | `empty`                     | `operational error diagnostic` |
+| `omitted`                                          | `invalid --limit`       | `not applicable`        | `not applicable`                | `not applicable`                         | `2`                     | `empty`                     | `operational error diagnostic` |
+| `existing directory`                               | `default`               | `missing query`         | `not applicable`                | `not applicable`                         | `2`                     | `empty`                     | `operational error diagnostic` |
+| `existing directory`                               | `default`               | `whitespace-only query` | `not applicable`                | `not applicable`                         | `2`                     | `empty`                     | `operational error diagnostic` |
+| `omitted`                                          | `default`               | `missing query`         | `not applicable`                | `not applicable`                         | `2`                     | `empty`                     | `operational error diagnostic` |
+| `existing directory`                               | `default`               | `English query`         | `absent`                        | `not applicable`                         | `2`                     | `empty`                     | `operational error diagnostic` |
+| `existing directory`                               | `default`               | `English query`         | `unreadable or corrupt`         | `not applicable`                         | `2`                     | `empty`                     | `operational error diagnostic` |
+| `existing directory`                               | `default`               | `English query`         | `unreadable bundle or file`     | `not applicable`                         | `2`                     | `empty`                     | `operational error diagnostic` |
+| `omitted`                                          | `default`               | `English query`         | `absent`                        | `not applicable`                         | `2`                     | `empty`                     | `operational error diagnostic` |
+| `omitted`                                          | `default`               | `English query`         | `unreadable bundle or file`     | `not applicable`                         | `2`                     | `empty`                     | `operational error diagnostic` |
+| `existing directory`                               | `default`               | `Japanese query`        | `up to date`                    | `matching body or heading passage`       | `0`                     | `ranked results`            | `empty`                        |
+| `existing directory`                               | `default`               | `Japanese query`        | `up to date`                    | `ranked across title, heading, and body` | `0`                     | `ranked results`            | `empty`                        |
+| `existing directory`                               | `default`               | `Japanese query`        | `up to date`                    | `no matching concepts`                   | `0`                     | `empty`                     | `empty`                        |
+| `existing directory`                               | `default`               | `English query`         | `up to date`                    | `matching body or heading passage`       | `0`                     | `ranked results`            | `empty`                        |
+| `existing directory`                               | `default`               | `English query`         | `up to date`                    | `ranked across title, heading, and body` | `0`                     | `ranked results`            | `empty`                        |
+| `existing directory`                               | `default`               | `English query`         | `up to date`                    | `title-only match`                       | `0`                     | `ranked results`            | `empty`                        |
+| `existing directory`                               | `default`               | `English query`         | `up to date`                    | `matches exceeding limit`                | `0`                     | `ranked results`            | `empty`                        |
+| `existing directory`                               | `default`               | `English query`         | `up to date`                    | `no matching concepts`                   | `0`                     | `empty`                     | `empty`                        |
+| `existing directory`                               | `default`               | `mixed-language query`  | `up to date`                    | `matching body or heading passage`       | `0`                     | `ranked results`            | `empty`                        |
+| `existing directory`                               | `default`               | `mixed-language query`  | `up to date`                    | `ranked across title, heading, and body` | `0`                     | `ranked results`            | `empty`                        |
+| `existing directory`                               | `default`               | `mixed-language query`  | `up to date`                    | `no matching concepts`                   | `0`                     | `empty`                     | `empty`                        |
+| `existing directory`                               | `--limit <n>`           | `English query`         | `up to date`                    | `matches exceeding limit`                | `0`                     | `ranked results`            | `empty`                        |
+| `existing directory`                               | `--limit <n>`           | `Japanese query`        | `up to date`                    | `matching body or heading passage`       | `0`                     | `ranked results`            | `empty`                        |
+| `existing directory`                               | `--limit <n>`           | `English query`         | `up to date`                    | `no matching concepts`                   | `0`                     | `empty`                     | `empty`                        |
+| `existing directory`                               | `default`               | `English query`         | `stale`                         | `matching body or heading passage`       | `0`                     | `ranked results`            | `stale index notice`           |
+| `existing directory`                               | `default`               | `English query`         | `stale`                         | `no matching concepts`                   | `0`                     | `empty`                     | `stale index notice`           |
+| `existing directory`                               | `default`               | `mixed-language query`  | `stale`                         | `ranked across title, heading, and body` | `0`                     | `ranked results`            | `stale index notice`           |
+| `existing directory`                               | `--limit <n>`           | `English query`         | `stale`                         | `matches exceeding limit`                | `0`                     | `ranked results`            | `stale index notice`           |
+| `omitted`                                          | `default`               | `mixed-language query`  | `up to date`                    | `matching body or heading passage`       | `0`                     | `ranked results`            | `empty`                        |
+| `omitted`                                          | `default`               | `English query`         | `up to date`                    | `no matching concepts`                   | `0`                     | `empty`                     | `empty`                        |
+| `omitted`                                          | `--limit <n>`           | `English query`         | `up to date`                    | `matches exceeding limit`                | `0`                     | `ranked results`            | `empty`                        |
+| `omitted`                                          | `default`               | `English query`         | `stale`                         | `matching body or heading passage`       | `0`                     | `ranked results`            | `stale index notice`           |
 
 - Every row starts from `Exit status` = `not run`, `Standard output` = `not run`, and `Standard error` = `not run`; in the expected state, `--bundle path`, `Search options`, `Query`, `Bundle and index state`, and `Indexed matches` remain unchanged.
 - For every valid `Search options` level (`default` or `--limit <n>`), valid `Query` level (`Japanese query`, `English query`, or `mixed-language query`), `Bundle and index state` level, and `Indexed matches` level (not only the representative rows shown above), the expected outputs follow the single rule:

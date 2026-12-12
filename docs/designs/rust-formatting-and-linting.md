@@ -2,7 +2,12 @@
 type: Design Rule
 title: Rust Formatting and Linting
 description: Source-level rule requiring okfq Rust source files to pass rustfmt and clippy conformance checks without warnings.
-tags: [okfq, design-rule, rust, formatting, linting]
+tags:
+  - okfq
+  - design-rule
+  - rust
+  - formatting
+  - linting
 ---
 
 # Rust Formatting and Linting

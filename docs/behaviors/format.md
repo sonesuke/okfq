@@ -2,7 +2,12 @@
 type: Behavior
 title: format
 description: "Expected behavior of okfq format for normalizing YAML 1.2 frontmatter and Markdown bodies with UAX #11-aligned GFM tables, or checking formatting read-only with --check, under the bundle root specified with --bundle or the current working directory when --bundle is omitted."
-tags: [okfq, behavior, format, markdown, yaml]
+tags:
+  - okfq
+  - behavior
+  - format
+  - markdown
+  - yaml
 ---
 
 # format
@@ -11,40 +16,40 @@ tags: [okfq, behavior, format, markdown, yaml]
 
 ## Factors and Levels
 
-| Factor | Level | Guard |
-| --- | --- | --- |
-| `--bundle path` | `existing directory` | Always valid |
-| `--bundle path` | `omitted` | Always valid |
-| `--bundle path` | `omitted (unresolvable current working directory)` | Always valid |
-| `--bundle path` | `missing path` | Always valid |
-| `--bundle path` | `non-directory path` | Always valid |
-| `Mode` | `write` | Always valid |
-| `Mode` | `check` | Always valid |
-| `Bundle files` | `not applicable` | `--bundle path` is neither `existing directory` nor `omitted` |
-| `Bundle files` | `already formatted` | `--bundle path` is `existing directory` or `omitted` |
-| `Bundle files` | `needs frontmatter formatting` | `--bundle path` is `existing directory` or `omitted` |
-| `Bundle files` | `needs Markdown body formatting` | `--bundle path` is `existing directory` or `omitted` |
-| `Bundle files` | `needs GFM table alignment` | `--bundle path` is `existing directory` or `omitted` |
-| `Bundle files` | `needs frontmatter and GFM table formatting` | `--bundle path` is `existing directory` or `omitted` |
-| `Bundle files` | `already formatted with non-Markdown asset` | `--bundle path` is `existing directory` or `omitted` |
-| `Bundle files` | `already formatted with dot-path` | `--bundle path` is `existing directory` or `omitted` |
-| `Bundle files` | `already formatted with external-target symbolic link` | `--bundle path` is `existing directory` or `omitted` |
-| `Bundle files` | `invalid YAML frontmatter` | `--bundle path` is `existing directory` or `omitted` |
-| `Bundle files` | `duplicate frontmatter keys` | `--bundle path` is `existing directory` or `omitted` |
-| `Bundle files` | `illegal reserved-file frontmatter` | `--bundle path` is `existing directory` or `omitted` |
-| `Bundle files` | `needs formatting and invalid YAML frontmatter` | `--bundle path` is `existing directory` or `omitted` |
-| `Bundle files` | `unreadable file` | `--bundle path` is `existing directory` or `omitted` |
-| `Bundle files` | `unwritable file needing formatting` | `--bundle path` is `existing directory` or `omitted` |
-| `Exit status` | `not run` | Initial state before invocation |
-| `Exit status` | `0` | Output state after invocation |
-| `Exit status` | `1` | Output state after invocation |
-| `Exit status` | `2` | Output state after invocation |
-| `Findings` | `not run` | Initial state before invocation |
-| `Findings` | `no findings` | Output state after invocation |
-| `Findings` | `unformatted files` | Output state after invocation |
-| `Findings` | `formatting errors` | Output state after invocation |
-| `Findings` | `unformatted files and formatting errors` | Output state after invocation |
-| `Findings` | `operational error` | Output state after invocation |
+| Factor          | Level                                                  | Guard                                                         |
+| --------------- | ------------------------------------------------------ | ------------------------------------------------------------- |
+| `--bundle path` | `existing directory`                                   | Always valid                                                  |
+| `--bundle path` | `omitted`                                              | Always valid                                                  |
+| `--bundle path` | `omitted (unresolvable current working directory)`     | Always valid                                                  |
+| `--bundle path` | `missing path`                                         | Always valid                                                  |
+| `--bundle path` | `non-directory path`                                   | Always valid                                                  |
+| `Mode`          | `write`                                                | Always valid                                                  |
+| `Mode`          | `check`                                                | Always valid                                                  |
+| `Bundle files`  | `not applicable`                                       | `--bundle path` is neither `existing directory` nor `omitted` |
+| `Bundle files`  | `already formatted`                                    | `--bundle path` is `existing directory` or `omitted`          |
+| `Bundle files`  | `needs frontmatter formatting`                         | `--bundle path` is `existing directory` or `omitted`          |
+| `Bundle files`  | `needs Markdown body formatting`                       | `--bundle path` is `existing directory` or `omitted`          |
+| `Bundle files`  | `needs GFM table alignment`                            | `--bundle path` is `existing directory` or `omitted`          |
+| `Bundle files`  | `needs frontmatter and GFM table formatting`           | `--bundle path` is `existing directory` or `omitted`          |
+| `Bundle files`  | `already formatted with non-Markdown asset`            | `--bundle path` is `existing directory` or `omitted`          |
+| `Bundle files`  | `already formatted with dot-path`                      | `--bundle path` is `existing directory` or `omitted`          |
+| `Bundle files`  | `already formatted with external-target symbolic link` | `--bundle path` is `existing directory` or `omitted`          |
+| `Bundle files`  | `invalid YAML frontmatter`                             | `--bundle path` is `existing directory` or `omitted`          |
+| `Bundle files`  | `duplicate frontmatter keys`                           | `--bundle path` is `existing directory` or `omitted`          |
+| `Bundle files`  | `illegal reserved-file frontmatter`                    | `--bundle path` is `existing directory` or `omitted`          |
+| `Bundle files`  | `needs formatting and invalid YAML frontmatter`        | `--bundle path` is `existing directory` or `omitted`          |
+| `Bundle files`  | `unreadable file`                                      | `--bundle path` is `existing directory` or `omitted`          |
+| `Bundle files`  | `unwritable file needing formatting`                   | `--bundle path` is `existing directory` or `omitted`          |
+| `Exit status`   | `not run`                                              | Initial state before invocation                               |
+| `Exit status`   | `0`                                                    | Output state after invocation                                 |
+| `Exit status`   | `1`                                                    | Output state after invocation                                 |
+| `Exit status`   | `2`                                                    | Output state after invocation                                 |
+| `Findings`      | `not run`                                              | Initial state before invocation                               |
+| `Findings`      | `no findings`                                          | Output state after invocation                                 |
+| `Findings`      | `unformatted files`                                    | Output state after invocation                                 |
+| `Findings`      | `formatting errors`                                    | Output state after invocation                                 |
+| `Findings`      | `unformatted files and formatting errors`              | Output state after invocation                                 |
+| `Findings`      | `operational error`                                    | Output state after invocation                                 |
 
 - `--bundle path`: `existing directory` specifies `--bundle <path>` where `<path>` resolves to a directory used as the bundle root; `omitted` omits `--bundle` and resolves the current working directory (`.`) to an existing directory used as the bundle root (equivalent to `--bundle .`); `omitted (unresolvable current working directory)` omits `--bundle` when the current working directory cannot be resolved (for example, a removed or inaccessible current working directory); `missing path` specifies `--bundle <path>` where `<path>` does not exist; `non-directory path` specifies `--bundle <path>` where `<path>` exists and is not a directory (such as a regular file).
 - `Mode`: `write` runs when `--check` is absent and overwrites only in-bundle `.md` files whose formatted output differs from their existing bytes; `check` runs when `--check` is present and inspects all in-bundle `.md` files strictly read-only without creating, modifying, or deleting any file.
@@ -78,47 +83,47 @@ tags: [okfq, behavior, format, markdown, yaml]
 
 ## Expected Values
 
-| Input: `--bundle path` | Input: `Mode` | Input: `Bundle files` | Expected: `Bundle files` | Expected: `Exit status` | Expected: `Findings` |
-| --- | --- | --- | --- | --- | --- |
-| `missing path` | `write` | `not applicable` | `not applicable` | `2` | `operational error` |
-| `non-directory path` | `write` | `not applicable` | `not applicable` | `2` | `operational error` |
-| `omitted (unresolvable current working directory)` | `write` | `not applicable` | `not applicable` | `2` | `operational error` |
-| `missing path` | `check` | `not applicable` | `not applicable` | `2` | `operational error` |
-| `non-directory path` | `check` | `not applicable` | `not applicable` | `2` | `operational error` |
-| `omitted (unresolvable current working directory)` | `check` | `not applicable` | `not applicable` | `2` | `operational error` |
-| `existing directory` | `write` | `already formatted` | `already formatted` | `0` | `no findings` |
-| `existing directory` | `write` | `needs frontmatter formatting` | `already formatted` | `0` | `no findings` |
-| `existing directory` | `write` | `needs Markdown body formatting` | `already formatted` | `0` | `no findings` |
-| `existing directory` | `write` | `needs GFM table alignment` | `already formatted` | `0` | `no findings` |
-| `existing directory` | `write` | `needs frontmatter and GFM table formatting` | `already formatted` | `0` | `no findings` |
-| `existing directory` | `write` | `already formatted with non-Markdown asset` | `already formatted with non-Markdown asset` | `0` | `no findings` |
-| `existing directory` | `write` | `already formatted with dot-path` | `already formatted with dot-path` | `0` | `no findings` |
-| `existing directory` | `write` | `already formatted with external-target symbolic link` | `already formatted with external-target symbolic link` | `0` | `no findings` |
-| `existing directory` | `write` | `invalid YAML frontmatter` | `invalid YAML frontmatter` | `1` | `formatting errors` |
-| `existing directory` | `write` | `duplicate frontmatter keys` | `duplicate frontmatter keys` | `1` | `formatting errors` |
-| `existing directory` | `write` | `illegal reserved-file frontmatter` | `illegal reserved-file frontmatter` | `1` | `formatting errors` |
-| `existing directory` | `write` | `needs formatting and invalid YAML frontmatter` | `invalid YAML frontmatter` | `1` | `formatting errors` |
-| `existing directory` | `write` | `unreadable file` | `unreadable file` | `2` | `operational error` |
-| `existing directory` | `write` | `unwritable file needing formatting` | `unwritable file needing formatting` | `2` | `operational error` |
-| `existing directory` | `check` | `already formatted` | `already formatted` | `0` | `no findings` |
-| `existing directory` | `check` | `needs frontmatter formatting` | `needs frontmatter formatting` | `1` | `unformatted files` |
-| `existing directory` | `check` | `needs Markdown body formatting` | `needs Markdown body formatting` | `1` | `unformatted files` |
-| `existing directory` | `check` | `needs GFM table alignment` | `needs GFM table alignment` | `1` | `unformatted files` |
-| `existing directory` | `check` | `needs frontmatter and GFM table formatting` | `needs frontmatter and GFM table formatting` | `1` | `unformatted files` |
-| `existing directory` | `check` | `already formatted with non-Markdown asset` | `already formatted with non-Markdown asset` | `0` | `no findings` |
-| `existing directory` | `check` | `already formatted with dot-path` | `already formatted with dot-path` | `0` | `no findings` |
-| `existing directory` | `check` | `already formatted with external-target symbolic link` | `already formatted with external-target symbolic link` | `0` | `no findings` |
-| `existing directory` | `check` | `invalid YAML frontmatter` | `invalid YAML frontmatter` | `1` | `formatting errors` |
-| `existing directory` | `check` | `duplicate frontmatter keys` | `duplicate frontmatter keys` | `1` | `formatting errors` |
-| `existing directory` | `check` | `illegal reserved-file frontmatter` | `illegal reserved-file frontmatter` | `1` | `formatting errors` |
-| `existing directory` | `check` | `needs formatting and invalid YAML frontmatter` | `needs formatting and invalid YAML frontmatter` | `1` | `unformatted files and formatting errors` |
-| `existing directory` | `check` | `unreadable file` | `unreadable file` | `2` | `operational error` |
-| `existing directory` | `check` | `unwritable file needing formatting` | `unwritable file needing formatting` | `1` | `unformatted files` |
-| `omitted` | `write` | `already formatted` | `already formatted` | `0` | `no findings` |
-| `omitted` | `write` | `needs frontmatter and GFM table formatting` | `already formatted` | `0` | `no findings` |
-| `omitted` | `write` | `invalid YAML frontmatter` | `invalid YAML frontmatter` | `1` | `formatting errors` |
-| `omitted` | `check` | `already formatted` | `already formatted` | `0` | `no findings` |
-| `omitted` | `check` | `needs GFM table alignment` | `needs GFM table alignment` | `1` | `unformatted files` |
+| Input: `--bundle path`                             | Input: `Mode` | Input: `Bundle files`                                  | Expected: `Bundle files`                               | Expected: `Exit status` | Expected: `Findings`                      |
+| -------------------------------------------------- | ------------- | ------------------------------------------------------ | ------------------------------------------------------ | ----------------------- | ----------------------------------------- |
+| `missing path`                                     | `write`       | `not applicable`                                       | `not applicable`                                       | `2`                     | `operational error`                       |
+| `non-directory path`                               | `write`       | `not applicable`                                       | `not applicable`                                       | `2`                     | `operational error`                       |
+| `omitted (unresolvable current working directory)` | `write`       | `not applicable`                                       | `not applicable`                                       | `2`                     | `operational error`                       |
+| `missing path`                                     | `check`       | `not applicable`                                       | `not applicable`                                       | `2`                     | `operational error`                       |
+| `non-directory path`                               | `check`       | `not applicable`                                       | `not applicable`                                       | `2`                     | `operational error`                       |
+| `omitted (unresolvable current working directory)` | `check`       | `not applicable`                                       | `not applicable`                                       | `2`                     | `operational error`                       |
+| `existing directory`                               | `write`       | `already formatted`                                    | `already formatted`                                    | `0`                     | `no findings`                             |
+| `existing directory`                               | `write`       | `needs frontmatter formatting`                         | `already formatted`                                    | `0`                     | `no findings`                             |
+| `existing directory`                               | `write`       | `needs Markdown body formatting`                       | `already formatted`                                    | `0`                     | `no findings`                             |
+| `existing directory`                               | `write`       | `needs GFM table alignment`                            | `already formatted`                                    | `0`                     | `no findings`                             |
+| `existing directory`                               | `write`       | `needs frontmatter and GFM table formatting`           | `already formatted`                                    | `0`                     | `no findings`                             |
+| `existing directory`                               | `write`       | `already formatted with non-Markdown asset`            | `already formatted with non-Markdown asset`            | `0`                     | `no findings`                             |
+| `existing directory`                               | `write`       | `already formatted with dot-path`                      | `already formatted with dot-path`                      | `0`                     | `no findings`                             |
+| `existing directory`                               | `write`       | `already formatted with external-target symbolic link` | `already formatted with external-target symbolic link` | `0`                     | `no findings`                             |
+| `existing directory`                               | `write`       | `invalid YAML frontmatter`                             | `invalid YAML frontmatter`                             | `1`                     | `formatting errors`                       |
+| `existing directory`                               | `write`       | `duplicate frontmatter keys`                           | `duplicate frontmatter keys`                           | `1`                     | `formatting errors`                       |
+| `existing directory`                               | `write`       | `illegal reserved-file frontmatter`                    | `illegal reserved-file frontmatter`                    | `1`                     | `formatting errors`                       |
+| `existing directory`                               | `write`       | `needs formatting and invalid YAML frontmatter`        | `invalid YAML frontmatter`                             | `1`                     | `formatting errors`                       |
+| `existing directory`                               | `write`       | `unreadable file`                                      | `unreadable file`                                      | `2`                     | `operational error`                       |
+| `existing directory`                               | `write`       | `unwritable file needing formatting`                   | `unwritable file needing formatting`                   | `2`                     | `operational error`                       |
+| `existing directory`                               | `check`       | `already formatted`                                    | `already formatted`                                    | `0`                     | `no findings`                             |
+| `existing directory`                               | `check`       | `needs frontmatter formatting`                         | `needs frontmatter formatting`                         | `1`                     | `unformatted files`                       |
+| `existing directory`                               | `check`       | `needs Markdown body formatting`                       | `needs Markdown body formatting`                       | `1`                     | `unformatted files`                       |
+| `existing directory`                               | `check`       | `needs GFM table alignment`                            | `needs GFM table alignment`                            | `1`                     | `unformatted files`                       |
+| `existing directory`                               | `check`       | `needs frontmatter and GFM table formatting`           | `needs frontmatter and GFM table formatting`           | `1`                     | `unformatted files`                       |
+| `existing directory`                               | `check`       | `already formatted with non-Markdown asset`            | `already formatted with non-Markdown asset`            | `0`                     | `no findings`                             |
+| `existing directory`                               | `check`       | `already formatted with dot-path`                      | `already formatted with dot-path`                      | `0`                     | `no findings`                             |
+| `existing directory`                               | `check`       | `already formatted with external-target symbolic link` | `already formatted with external-target symbolic link` | `0`                     | `no findings`                             |
+| `existing directory`                               | `check`       | `invalid YAML frontmatter`                             | `invalid YAML frontmatter`                             | `1`                     | `formatting errors`                       |
+| `existing directory`                               | `check`       | `duplicate frontmatter keys`                           | `duplicate frontmatter keys`                           | `1`                     | `formatting errors`                       |
+| `existing directory`                               | `check`       | `illegal reserved-file frontmatter`                    | `illegal reserved-file frontmatter`                    | `1`                     | `formatting errors`                       |
+| `existing directory`                               | `check`       | `needs formatting and invalid YAML frontmatter`        | `needs formatting and invalid YAML frontmatter`        | `1`                     | `unformatted files and formatting errors` |
+| `existing directory`                               | `check`       | `unreadable file`                                      | `unreadable file`                                      | `2`                     | `operational error`                       |
+| `existing directory`                               | `check`       | `unwritable file needing formatting`                   | `unwritable file needing formatting`                   | `1`                     | `unformatted files`                       |
+| `omitted`                                          | `write`       | `already formatted`                                    | `already formatted`                                    | `0`                     | `no findings`                             |
+| `omitted`                                          | `write`       | `needs frontmatter and GFM table formatting`           | `already formatted`                                    | `0`                     | `no findings`                             |
+| `omitted`                                          | `write`       | `invalid YAML frontmatter`                             | `invalid YAML frontmatter`                             | `1`                     | `formatting errors`                       |
+| `omitted`                                          | `check`       | `already formatted`                                    | `already formatted`                                    | `0`                     | `no findings`                             |
+| `omitted`                                          | `check`       | `needs GFM table alignment`                            | `needs GFM table alignment`                            | `1`                     | `unformatted files`                       |
 
 - Every row starts from `Exit status` = `not run` and `Findings` = `not run`; in the expected state, `--bundle path` and `Mode` remain unchanged.
 - For every in-bundle level of `Bundle files` and both `Mode` levels (not only the representative `omitted` rows shown above), `omitted` uses the current working directory (`.`) as the bundle root (equivalent to `--bundle .`) and yields the same `Bundle files`, `Exit status`, and `Findings` as `existing directory`.

@@ -2,7 +2,11 @@
 type: Behavior
 title: find
 description: Expected behavior of okfq find for listing concepts of an OKF v0.3 bundle as sorted bundle-relative file paths, filtered by tags, type, frontmatter fields, content text or regular expression, lifecycle status, trust tier, and staleness, under the bundle root specified with --bundle or the current working directory when --bundle is omitted, strictly read-only.
-tags: [okfq, behavior, find, query]
+tags:
+  - okfq
+  - behavior
+  - find
+  - query
 ---
 
 # find
@@ -11,50 +15,50 @@ tags: [okfq, behavior, find, query]
 
 ## Factors and Levels
 
-| Factor | Level | Guard |
-| --- | --- | --- |
-| `--bundle path` | `existing directory` | Always valid |
-| `--bundle path` | `omitted` | Always valid |
-| `--bundle path` | `omitted (unresolvable current working directory)` | Always valid |
-| `--bundle path` | `missing path` | Always valid |
-| `--bundle path` | `non-directory path` | Always valid |
-| `Filter arguments` | `not applicable` | `--bundle path` is neither `existing directory` nor `omitted` |
-| `Filter arguments` | `none` | `--bundle path` is `existing directory` or `omitted` |
-| `Filter arguments` | `--tag` | `--bundle path` is `existing directory` or `omitted` |
-| `Filter arguments` | `--type` | `--bundle path` is `existing directory` or `omitted` |
-| `Filter arguments` | `--where` | `--bundle path` is `existing directory` or `omitted` |
-| `Filter arguments` | `--match` | `--bundle path` is `existing directory` or `omitted` |
-| `Filter arguments` | `--match --regex` | `--bundle path` is `existing directory` or `omitted` |
-| `Filter arguments` | `--status` | `--bundle path` is `existing directory` or `omitted` |
-| `Filter arguments` | `--trust unverified` | `--bundle path` is `existing directory` or `omitted` |
-| `Filter arguments` | `--trust machine-confirmed` | `--bundle path` is `existing directory` or `omitted` |
-| `Filter arguments` | `--trust human-reviewed` | `--bundle path` is `existing directory` or `omitted` |
-| `Filter arguments` | `--stale` | `--bundle path` is `existing directory` or `omitted` |
-| `Filter arguments` | `combined filters` | `--bundle path` is `existing directory` or `omitted` |
-| `Filter arguments` | `invalid --where` | `--bundle path` is `existing directory` or `omitted` |
-| `Filter arguments` | `--regex without --match` | `--bundle path` is `existing directory` or `omitted` |
-| `Filter arguments` | `invalid regex` | `--bundle path` is `existing directory` or `omitted` |
-| `Filter arguments` | `invalid --trust` | `--bundle path` is `existing directory` or `omitted` |
-| `Filter arguments` | `invalid usage` | `--bundle path` is `existing directory` or `omitted` |
-| `Bundle concepts` | `not applicable` | `--bundle path` is neither `existing directory` nor `omitted`, or `Filter arguments` is an invalid level |
-| `Bundle concepts` | `no concepts` | `--bundle path` is `existing directory` or `omitted`, and `Filter arguments` is a valid level |
-| `Bundle concepts` | `matching concepts` | `--bundle path` is `existing directory` or `omitted`, and `Filter arguments` is a valid level |
-| `Bundle concepts` | `no matching concepts` | `--bundle path` is `existing directory` or `omitted`, and `Filter arguments` is a valid level other than `none` |
-| `Bundle concepts` | `stale verification only` | `--bundle path` is `existing directory` or `omitted`, and `Filter arguments` is `--trust unverified`, `--trust machine-confirmed`, or `--trust human-reviewed` |
-| `Bundle concepts` | `malformed stale_after only` | `--bundle path` is `existing directory` or `omitted`, and `Filter arguments` is `--stale` |
-| `Bundle concepts` | `matching concepts with excluded files` | `--bundle path` is `existing directory` or `omitted`, and `Filter arguments` is a valid level |
-| `Bundle concepts` | `matching concepts with dot-path` | `--bundle path` is `existing directory` or `omitted`, and `Filter arguments` is a valid level |
-| `Bundle concepts` | `matching concepts with external-target symbolic link` | `--bundle path` is `existing directory` or `omitted`, and `Filter arguments` is a valid level |
-| `Bundle concepts` | `matching concepts with malformed frontmatter` | `--bundle path` is `existing directory` or `omitted`, and `Filter arguments` is a valid level |
-| `Bundle concepts` | `no matching concepts with malformed frontmatter` | `--bundle path` is `existing directory` or `omitted`, and `Filter arguments` is a valid level other than `none` |
-| `Bundle concepts` | `unreadable file` | `--bundle path` is `existing directory` or `omitted`, and `Filter arguments` is a valid level |
-| `Exit status` | `not run` | Initial state before invocation |
-| `Exit status` | `0` | Output state after invocation |
-| `Exit status` | `2` | Output state after invocation |
-| `Output` | `not run` | Initial state before invocation |
-| `Output` | `sorted concept paths` | Output state after invocation |
-| `Output` | `no concept paths` | Output state after invocation |
-| `Output` | `operational error` | Output state after invocation |
+| Factor             | Level                                                  | Guard                                                                                                                                                          |
+| ------------------ | ------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--bundle path`    | `existing directory`                                   | Always valid                                                                                                                                                   |
+| `--bundle path`    | `omitted`                                              | Always valid                                                                                                                                                   |
+| `--bundle path`    | `omitted (unresolvable current working directory)`     | Always valid                                                                                                                                                   |
+| `--bundle path`    | `missing path`                                         | Always valid                                                                                                                                                   |
+| `--bundle path`    | `non-directory path`                                   | Always valid                                                                                                                                                   |
+| `Filter arguments` | `not applicable`                                       | `--bundle path` is neither `existing directory` nor `omitted`                                                                                                  |
+| `Filter arguments` | `none`                                                 | `--bundle path` is `existing directory` or `omitted`                                                                                                           |
+| `Filter arguments` | `--tag`                                                | `--bundle path` is `existing directory` or `omitted`                                                                                                           |
+| `Filter arguments` | `--type`                                               | `--bundle path` is `existing directory` or `omitted`                                                                                                           |
+| `Filter arguments` | `--where`                                              | `--bundle path` is `existing directory` or `omitted`                                                                                                           |
+| `Filter arguments` | `--match`                                              | `--bundle path` is `existing directory` or `omitted`                                                                                                           |
+| `Filter arguments` | `--match --regex`                                      | `--bundle path` is `existing directory` or `omitted`                                                                                                           |
+| `Filter arguments` | `--status`                                             | `--bundle path` is `existing directory` or `omitted`                                                                                                           |
+| `Filter arguments` | `--trust unverified`                                   | `--bundle path` is `existing directory` or `omitted`                                                                                                           |
+| `Filter arguments` | `--trust machine-confirmed`                            | `--bundle path` is `existing directory` or `omitted`                                                                                                           |
+| `Filter arguments` | `--trust human-reviewed`                               | `--bundle path` is `existing directory` or `omitted`                                                                                                           |
+| `Filter arguments` | `--stale`                                              | `--bundle path` is `existing directory` or `omitted`                                                                                                           |
+| `Filter arguments` | `combined filters`                                     | `--bundle path` is `existing directory` or `omitted`                                                                                                           |
+| `Filter arguments` | `invalid --where`                                      | `--bundle path` is `existing directory` or `omitted`                                                                                                           |
+| `Filter arguments` | `--regex without --match`                              | `--bundle path` is `existing directory` or `omitted`                                                                                                           |
+| `Filter arguments` | `invalid regex`                                        | `--bundle path` is `existing directory` or `omitted`                                                                                                           |
+| `Filter arguments` | `invalid --trust`                                      | `--bundle path` is `existing directory` or `omitted`                                                                                                           |
+| `Filter arguments` | `invalid usage`                                        | `--bundle path` is `existing directory` or `omitted`                                                                                                           |
+| `Bundle concepts`  | `not applicable`                                       | `--bundle path` is neither `existing directory` nor `omitted`, or `Filter arguments` is an invalid level                                                       |
+| `Bundle concepts`  | `no concepts`                                          | `--bundle path` is `existing directory` or `omitted`, and `Filter arguments` is a valid level                                                                  |
+| `Bundle concepts`  | `matching concepts`                                    | `--bundle path` is `existing directory` or `omitted`, and `Filter arguments` is a valid level                                                                  |
+| `Bundle concepts`  | `no matching concepts`                                 | `--bundle path` is `existing directory` or `omitted`, and `Filter arguments` is a valid level other than `none`                                                |
+| `Bundle concepts`  | `stale verification only`                              | `--bundle path` is `existing directory` or `omitted`, and `Filter arguments` is `--trust unverified`, `--trust machine-confirmed`, or `--trust human-reviewed` |
+| `Bundle concepts`  | `malformed stale_after only`                           | `--bundle path` is `existing directory` or `omitted`, and `Filter arguments` is `--stale`                                                                      |
+| `Bundle concepts`  | `matching concepts with excluded files`                | `--bundle path` is `existing directory` or `omitted`, and `Filter arguments` is a valid level                                                                  |
+| `Bundle concepts`  | `matching concepts with dot-path`                      | `--bundle path` is `existing directory` or `omitted`, and `Filter arguments` is a valid level                                                                  |
+| `Bundle concepts`  | `matching concepts with external-target symbolic link` | `--bundle path` is `existing directory` or `omitted`, and `Filter arguments` is a valid level                                                                  |
+| `Bundle concepts`  | `matching concepts with malformed frontmatter`         | `--bundle path` is `existing directory` or `omitted`, and `Filter arguments` is a valid level                                                                  |
+| `Bundle concepts`  | `no matching concepts with malformed frontmatter`      | `--bundle path` is `existing directory` or `omitted`, and `Filter arguments` is a valid level other than `none`                                                |
+| `Bundle concepts`  | `unreadable file`                                      | `--bundle path` is `existing directory` or `omitted`, and `Filter arguments` is a valid level                                                                  |
+| `Exit status`      | `not run`                                              | Initial state before invocation                                                                                                                                |
+| `Exit status`      | `0`                                                    | Output state after invocation                                                                                                                                  |
+| `Exit status`      | `2`                                                    | Output state after invocation                                                                                                                                  |
+| `Output`           | `not run`                                              | Initial state before invocation                                                                                                                                |
+| `Output`           | `sorted concept paths`                                 | Output state after invocation                                                                                                                                  |
+| `Output`           | `no concept paths`                                     | Output state after invocation                                                                                                                                  |
+| `Output`           | `operational error`                                    | Output state after invocation                                                                                                                                  |
 
 - `--bundle path`: `existing directory` specifies `--bundle <path>` where `<path>` resolves to a directory used as the bundle root; `omitted` omits `--bundle` and resolves the current working directory (`.`) to an existing directory used as the bundle root (equivalent to `--bundle .`); `omitted (unresolvable current working directory)` omits `--bundle` when the current working directory cannot be resolved (for example, a removed or inaccessible current working directory); `missing path` specifies `--bundle <path>` where `<path>` does not exist; `non-directory path` specifies `--bundle <path>` where `<path>` exists and is not a directory (such as a regular file).
 - Scope and traversal boundary (OKF v0.3 §3.1, §3.2, §4, §11.1, §11.2): `find` evaluates concepts only.
@@ -89,62 +93,62 @@ tags: [okfq, behavior, find, query]
 
 ## Expected Values
 
-| Input: `--bundle path` | Input: `Filter arguments` | Input: `Bundle concepts` | Expected: `Exit status` | Expected: `Output` |
-| --- | --- | --- | --- | --- |
-| `missing path` | `not applicable` | `not applicable` | `2` | `operational error` |
-| `non-directory path` | `not applicable` | `not applicable` | `2` | `operational error` |
-| `omitted (unresolvable current working directory)` | `not applicable` | `not applicable` | `2` | `operational error` |
-| `existing directory` | `invalid --where` | `not applicable` | `2` | `operational error` |
-| `existing directory` | `--regex without --match` | `not applicable` | `2` | `operational error` |
-| `existing directory` | `invalid regex` | `not applicable` | `2` | `operational error` |
-| `existing directory` | `invalid --trust` | `not applicable` | `2` | `operational error` |
-| `existing directory` | `invalid usage` | `not applicable` | `2` | `operational error` |
-| `existing directory` | `none` | `no concepts` | `0` | `no concept paths` |
-| `existing directory` | `none` | `matching concepts` | `0` | `sorted concept paths` |
-| `existing directory` | `none` | `matching concepts with excluded files` | `0` | `sorted concept paths` |
-| `existing directory` | `none` | `matching concepts with dot-path` | `0` | `sorted concept paths` |
-| `existing directory` | `none` | `matching concepts with external-target symbolic link` | `0` | `sorted concept paths` |
-| `existing directory` | `none` | `matching concepts with malformed frontmatter` | `0` | `sorted concept paths` |
-| `existing directory` | `none` | `unreadable file` | `2` | `operational error` |
-| `existing directory` | `--tag` | `matching concepts` | `0` | `sorted concept paths` |
-| `existing directory` | `--tag` | `no matching concepts` | `0` | `no concept paths` |
-| `existing directory` | `--type` | `matching concepts` | `0` | `sorted concept paths` |
-| `existing directory` | `--type` | `no matching concepts` | `0` | `no concept paths` |
-| `existing directory` | `--where` | `matching concepts` | `0` | `sorted concept paths` |
-| `existing directory` | `--where` | `no matching concepts` | `0` | `no concept paths` |
-| `existing directory` | `--match` | `matching concepts` | `0` | `sorted concept paths` |
-| `existing directory` | `--match` | `no matching concepts` | `0` | `no concept paths` |
-| `existing directory` | `--match --regex` | `matching concepts` | `0` | `sorted concept paths` |
-| `existing directory` | `--match --regex` | `no matching concepts` | `0` | `no concept paths` |
-| `existing directory` | `--status` | `matching concepts` | `0` | `sorted concept paths` |
-| `existing directory` | `--status` | `no matching concepts` | `0` | `no concept paths` |
-| `existing directory` | `--trust unverified` | `matching concepts` | `0` | `sorted concept paths` |
-| `existing directory` | `--trust unverified` | `no matching concepts` | `0` | `no concept paths` |
-| `existing directory` | `--trust unverified` | `stale verification only` | `0` | `sorted concept paths` |
-| `existing directory` | `--trust machine-confirmed` | `matching concepts` | `0` | `sorted concept paths` |
-| `existing directory` | `--trust machine-confirmed` | `no matching concepts` | `0` | `no concept paths` |
-| `existing directory` | `--trust machine-confirmed` | `stale verification only` | `0` | `no concept paths` |
-| `existing directory` | `--trust human-reviewed` | `matching concepts` | `0` | `sorted concept paths` |
-| `existing directory` | `--trust human-reviewed` | `no matching concepts` | `0` | `no concept paths` |
-| `existing directory` | `--trust human-reviewed` | `stale verification only` | `0` | `no concept paths` |
-| `existing directory` | `--stale` | `matching concepts` | `0` | `sorted concept paths` |
-| `existing directory` | `--stale` | `no matching concepts` | `0` | `no concept paths` |
-| `existing directory` | `--stale` | `malformed stale_after only` | `0` | `sorted concept paths` |
-| `existing directory` | `combined filters` | `matching concepts` | `0` | `sorted concept paths` |
-| `existing directory` | `combined filters` | `no matching concepts` | `0` | `no concept paths` |
-| `existing directory` | `--tag` | `matching concepts with malformed frontmatter` | `0` | `sorted concept paths` |
-| `existing directory` | `--tag` | `no matching concepts with malformed frontmatter` | `0` | `no concept paths` |
-| `omitted` | `none` | `no concepts` | `0` | `no concept paths` |
-| `omitted` | `none` | `matching concepts` | `0` | `sorted concept paths` |
-| `omitted` | `none` | `matching concepts with excluded files` | `0` | `sorted concept paths` |
-| `omitted` | `--tag` | `matching concepts` | `0` | `sorted concept paths` |
-| `omitted` | `--tag` | `no matching concepts` | `0` | `no concept paths` |
-| `omitted` | `--trust human-reviewed` | `matching concepts` | `0` | `sorted concept paths` |
-| `omitted` | `--stale` | `malformed stale_after only` | `0` | `sorted concept paths` |
-| `omitted` | `combined filters` | `no matching concepts` | `0` | `no concept paths` |
-| `omitted` | `invalid --trust` | `not applicable` | `2` | `operational error` |
-| `omitted` | `invalid usage` | `not applicable` | `2` | `operational error` |
-| `omitted` | `none` | `unreadable file` | `2` | `operational error` |
+| Input: `--bundle path`                             | Input: `Filter arguments`   | Input: `Bundle concepts`                               | Expected: `Exit status` | Expected: `Output`     |
+| -------------------------------------------------- | --------------------------- | ------------------------------------------------------ | ----------------------- | ---------------------- |
+| `missing path`                                     | `not applicable`            | `not applicable`                                       | `2`                     | `operational error`    |
+| `non-directory path`                               | `not applicable`            | `not applicable`                                       | `2`                     | `operational error`    |
+| `omitted (unresolvable current working directory)` | `not applicable`            | `not applicable`                                       | `2`                     | `operational error`    |
+| `existing directory`                               | `invalid --where`           | `not applicable`                                       | `2`                     | `operational error`    |
+| `existing directory`                               | `--regex without --match`   | `not applicable`                                       | `2`                     | `operational error`    |
+| `existing directory`                               | `invalid regex`             | `not applicable`                                       | `2`                     | `operational error`    |
+| `existing directory`                               | `invalid --trust`           | `not applicable`                                       | `2`                     | `operational error`    |
+| `existing directory`                               | `invalid usage`             | `not applicable`                                       | `2`                     | `operational error`    |
+| `existing directory`                               | `none`                      | `no concepts`                                          | `0`                     | `no concept paths`     |
+| `existing directory`                               | `none`                      | `matching concepts`                                    | `0`                     | `sorted concept paths` |
+| `existing directory`                               | `none`                      | `matching concepts with excluded files`                | `0`                     | `sorted concept paths` |
+| `existing directory`                               | `none`                      | `matching concepts with dot-path`                      | `0`                     | `sorted concept paths` |
+| `existing directory`                               | `none`                      | `matching concepts with external-target symbolic link` | `0`                     | `sorted concept paths` |
+| `existing directory`                               | `none`                      | `matching concepts with malformed frontmatter`         | `0`                     | `sorted concept paths` |
+| `existing directory`                               | `none`                      | `unreadable file`                                      | `2`                     | `operational error`    |
+| `existing directory`                               | `--tag`                     | `matching concepts`                                    | `0`                     | `sorted concept paths` |
+| `existing directory`                               | `--tag`                     | `no matching concepts`                                 | `0`                     | `no concept paths`     |
+| `existing directory`                               | `--type`                    | `matching concepts`                                    | `0`                     | `sorted concept paths` |
+| `existing directory`                               | `--type`                    | `no matching concepts`                                 | `0`                     | `no concept paths`     |
+| `existing directory`                               | `--where`                   | `matching concepts`                                    | `0`                     | `sorted concept paths` |
+| `existing directory`                               | `--where`                   | `no matching concepts`                                 | `0`                     | `no concept paths`     |
+| `existing directory`                               | `--match`                   | `matching concepts`                                    | `0`                     | `sorted concept paths` |
+| `existing directory`                               | `--match`                   | `no matching concepts`                                 | `0`                     | `no concept paths`     |
+| `existing directory`                               | `--match --regex`           | `matching concepts`                                    | `0`                     | `sorted concept paths` |
+| `existing directory`                               | `--match --regex`           | `no matching concepts`                                 | `0`                     | `no concept paths`     |
+| `existing directory`                               | `--status`                  | `matching concepts`                                    | `0`                     | `sorted concept paths` |
+| `existing directory`                               | `--status`                  | `no matching concepts`                                 | `0`                     | `no concept paths`     |
+| `existing directory`                               | `--trust unverified`        | `matching concepts`                                    | `0`                     | `sorted concept paths` |
+| `existing directory`                               | `--trust unverified`        | `no matching concepts`                                 | `0`                     | `no concept paths`     |
+| `existing directory`                               | `--trust unverified`        | `stale verification only`                              | `0`                     | `sorted concept paths` |
+| `existing directory`                               | `--trust machine-confirmed` | `matching concepts`                                    | `0`                     | `sorted concept paths` |
+| `existing directory`                               | `--trust machine-confirmed` | `no matching concepts`                                 | `0`                     | `no concept paths`     |
+| `existing directory`                               | `--trust machine-confirmed` | `stale verification only`                              | `0`                     | `no concept paths`     |
+| `existing directory`                               | `--trust human-reviewed`    | `matching concepts`                                    | `0`                     | `sorted concept paths` |
+| `existing directory`                               | `--trust human-reviewed`    | `no matching concepts`                                 | `0`                     | `no concept paths`     |
+| `existing directory`                               | `--trust human-reviewed`    | `stale verification only`                              | `0`                     | `no concept paths`     |
+| `existing directory`                               | `--stale`                   | `matching concepts`                                    | `0`                     | `sorted concept paths` |
+| `existing directory`                               | `--stale`                   | `no matching concepts`                                 | `0`                     | `no concept paths`     |
+| `existing directory`                               | `--stale`                   | `malformed stale_after only`                           | `0`                     | `sorted concept paths` |
+| `existing directory`                               | `combined filters`          | `matching concepts`                                    | `0`                     | `sorted concept paths` |
+| `existing directory`                               | `combined filters`          | `no matching concepts`                                 | `0`                     | `no concept paths`     |
+| `existing directory`                               | `--tag`                     | `matching concepts with malformed frontmatter`         | `0`                     | `sorted concept paths` |
+| `existing directory`                               | `--tag`                     | `no matching concepts with malformed frontmatter`      | `0`                     | `no concept paths`     |
+| `omitted`                                          | `none`                      | `no concepts`                                          | `0`                     | `no concept paths`     |
+| `omitted`                                          | `none`                      | `matching concepts`                                    | `0`                     | `sorted concept paths` |
+| `omitted`                                          | `none`                      | `matching concepts with excluded files`                | `0`                     | `sorted concept paths` |
+| `omitted`                                          | `--tag`                     | `matching concepts`                                    | `0`                     | `sorted concept paths` |
+| `omitted`                                          | `--tag`                     | `no matching concepts`                                 | `0`                     | `no concept paths`     |
+| `omitted`                                          | `--trust human-reviewed`    | `matching concepts`                                    | `0`                     | `sorted concept paths` |
+| `omitted`                                          | `--stale`                   | `malformed stale_after only`                           | `0`                     | `sorted concept paths` |
+| `omitted`                                          | `combined filters`          | `no matching concepts`                                 | `0`                     | `no concept paths`     |
+| `omitted`                                          | `invalid --trust`           | `not applicable`                                       | `2`                     | `operational error`    |
+| `omitted`                                          | `invalid usage`             | `not applicable`                                       | `2`                     | `operational error`    |
+| `omitted`                                          | `none`                      | `unreadable file`                                      | `2`                     | `operational error`    |
 
 - Every row starts from `Exit status` = `not run` and `Output` = `not run`; in the expected state, `--bundle path`, `Filter arguments`, and `Bundle concepts` remain unchanged.
 - For every valid `Filter arguments` level and every in-bundle level of `Bundle concepts` (not only the representative rows shown above), the expected `Exit status` and `Output` follow the single rule: `matching concepts`, `matching concepts with excluded files`, `matching concepts with dot-path`, `matching concepts with external-target symbolic link`, `matching concepts with malformed frontmatter`, `malformed stale_after only` (for `--stale`), and `stale verification only` (for `--trust unverified`) yield `0` with `sorted concept paths`; `no concepts`, `no matching concepts`, `no matching concepts with malformed frontmatter`, and `stale verification only` (for `--trust machine-confirmed` and `--trust human-reviewed`) yield `0` with `no concept paths`; `unreadable file` yields `2` with `operational error`.

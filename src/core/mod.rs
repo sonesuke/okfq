@@ -1,13 +1,16 @@
-//! Pure OKF v0.3 parsing, validation, reference extraction, URI resolution, and dead-link
-//! checking core.
+//! Pure OKF v0.3 parsing, validation, canonical YAML 1.2 frontmatter and Markdown/GFM table
+//! formatting, reference extraction, URI resolution, and dead-link checking core.
 //!
 //! All modules under `core` operate exclusively on explicit in-memory inputs and return
 //! deterministic typed outputs without performing filesystem, environment, process, stdio, or
 //! wall-clock I/O.
 
 pub mod bundle;
+pub mod bundle_format;
 pub mod deadlinks;
 pub mod frontmatter;
+pub mod frontmatter_format;
+pub mod markdown_format;
 pub mod reference;
 pub mod timestamp;
 pub mod uri;
@@ -17,11 +20,19 @@ pub use crate::core::bundle::{
     BundleSnapshot, has_dot_path_segment, is_dot_path_segment, is_markdown_path,
     is_reserved_filename,
 };
+pub use crate::core::bundle_format::{
+    FormattedBundle, FormattedDocument, FormattedFile, format_bundle, format_document,
+};
 pub use crate::core::deadlinks::{DeadLinkFinding, check_deadlinks};
 pub use crate::core::frontmatter::{
     FrontmatterError, FrontmatterSplit, YamlMapping, YamlValue, is_concept_frontmatter,
     parse_frontmatter, parse_frontmatter_yaml, split_frontmatter,
 };
+pub use crate::core::frontmatter_format::{
+    FormatError, FormatErrorCause, FormattedFrontmatter, extract_and_format_frontmatter,
+    format_frontmatter, format_frontmatter_block, format_frontmatter_yaml, format_yaml_mapping,
+};
+pub use crate::core::markdown_format::{display_width, format_markdown_body};
 pub use crate::core::reference::{
     ExtractedReference, ReferenceKind, extract_document_references, extract_markdown_links,
     extract_okf_path_fields,

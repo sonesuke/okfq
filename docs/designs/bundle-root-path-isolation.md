@@ -2,7 +2,13 @@
 type: Design Rule
 title: Bundle-Root Path Isolation
 description: Source-level rule confining okfq bundle reads, scoped validate .schema/ reads, scoped format writes, and path resolution to a canonical bundle root while isolating okfq index writes strictly to the per-bundle platform cache directory and excluding dot-paths, external-target symbolic links, and non-Markdown bundle writes.
-tags: [okfq, design-rule, rust, paths, security, isolation]
+tags:
+  - okfq
+  - design-rule
+  - rust
+  - paths
+  - security
+  - isolation
 ---
 
 # Bundle-Root Path Isolation

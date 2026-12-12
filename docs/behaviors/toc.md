@@ -2,7 +2,10 @@
 type: Behavior
 title: toc
 description: Expected behavior of okfq toc for displaying a nested Markdown table of contents of an OKF v0.3 bundle or subdirectory down to a chosen subdirectory expansion depth, under the bundle root specified with --bundle or the current working directory when --bundle is omitted, strictly read-only.
-tags: [okfq, behavior, toc]
+tags:
+  - okfq
+  - behavior
+  - toc
 ---
 
 # toc
@@ -11,43 +14,43 @@ tags: [okfq, behavior, toc]
 
 ## Factors and Levels
 
-| Factor | Level | Guard |
-| --- | --- | --- |
-| `--bundle path` | `existing directory` | Always valid |
-| `--bundle path` | `omitted` | Always valid |
-| `--bundle path` | `omitted (unresolvable current working directory)` | Always valid |
-| `--bundle path` | `missing path` | Always valid |
-| `--bundle path` | `non-directory path` | Always valid |
-| `TOC options` | `not applicable` | `--bundle path` is neither `existing directory` nor `omitted` |
-| `TOC options` | `default` | `--bundle path` is `existing directory` or `omitted` |
-| `TOC options` | `--depth 0` | `--bundle path` is `existing directory` or `omitted` |
-| `TOC options` | `--depth 1` | `--bundle path` is `existing directory` or `omitted` |
-| `TOC options` | `--depth 2` | `--bundle path` is `existing directory` or `omitted` |
-| `TOC options` | `invalid --depth` | `--bundle path` is `existing directory` or `omitted` |
-| `TOC options` | `invalid usage` | `--bundle path` is `existing directory` or `omitted` |
-| `Target subdirectory` | `not applicable` | `--bundle path` is neither `existing directory` nor `omitted`, or `TOC options` is an invalid level |
-| `Target subdirectory` | `omitted` | `--bundle path` is `existing directory` or `omitted`, and `TOC options` is a valid level |
-| `Target subdirectory` | `existing subdirectory` | `--bundle path` is `existing directory` or `omitted`, and `TOC options` is a valid level |
-| `Target subdirectory` | `missing subdirectory` | `--bundle path` is `existing directory` or `omitted`, and `TOC options` is a valid level |
-| `Target subdirectory` | `file path` | `--bundle path` is `existing directory` or `omitted`, and `TOC options` is a valid level |
-| `Target subdirectory` | `dot-path` | `--bundle path` is `existing directory` or `omitted`, and `TOC options` is a valid level |
-| `Target subdirectory` | `path outside bundle root` | `--bundle path` is `existing directory` or `omitted`, and `TOC options` is a valid level |
-| `Target directory` | `not applicable` | `--bundle path` is neither `existing directory` nor `omitted`, or `TOC options` is an invalid level, or `Target subdirectory` is neither `omitted` nor `existing subdirectory` |
-| `Target directory` | `no concepts` | `--bundle path` is `existing directory` or `omitted`, `TOC options` is a valid level, and `Target subdirectory` is `omitted` or `existing subdirectory` |
-| `Target directory` | `concept-free subdirectories only` | `--bundle path` is `existing directory` or `omitted`, `TOC options` is a valid level, and `Target subdirectory` is `omitted` or `existing subdirectory` |
-| `Target directory` | `excluded entries only` | `--bundle path` is `existing directory` or `omitted`, `TOC options` is a valid level, and `Target subdirectory` is `omitted` or `existing subdirectory` |
-| `Target directory` | `direct concepts only` | `--bundle path` is `existing directory` or `omitted`, `TOC options` is a valid level, and `Target subdirectory` is `omitted` or `existing subdirectory` |
-| `Target directory` | `nested hierarchy` | `--bundle path` is `existing directory` or `omitted`, `TOC options` is a valid level, and `Target subdirectory` is `omitted` or `existing subdirectory` |
-| `Target directory` | `concepts without title or description` | `--bundle path` is `existing directory` or `omitted`, `TOC options` is a valid level, and `Target subdirectory` is `omitted` or `existing subdirectory` |
-| `Target directory` | `nested hierarchy with concept-free subdirectories and excluded entries` | `--bundle path` is `existing directory` or `omitted`, `TOC options` is a valid level, and `Target subdirectory` is `omitted` or `existing subdirectory` |
-| `Target directory` | `unreadable file` | `--bundle path` is `existing directory` or `omitted`, `TOC options` is a valid level, and `Target subdirectory` is `omitted` or `existing subdirectory` |
-| `Exit status` | `not run` | Initial state before invocation |
-| `Exit status` | `0` | Output state after invocation |
-| `Exit status` | `2` | Output state after invocation |
-| `Output` | `not run` | Initial state before invocation |
-| `Output` | `nested table of contents` | Output state after invocation |
-| `Output` | `empty table of contents` | Output state after invocation |
-| `Output` | `operational error` | Output state after invocation |
+| Factor                | Level                                                                    | Guard                                                                                                                                                                          |
+| --------------------- | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `--bundle path`       | `existing directory`                                                     | Always valid                                                                                                                                                                   |
+| `--bundle path`       | `omitted`                                                                | Always valid                                                                                                                                                                   |
+| `--bundle path`       | `omitted (unresolvable current working directory)`                       | Always valid                                                                                                                                                                   |
+| `--bundle path`       | `missing path`                                                           | Always valid                                                                                                                                                                   |
+| `--bundle path`       | `non-directory path`                                                     | Always valid                                                                                                                                                                   |
+| `TOC options`         | `not applicable`                                                         | `--bundle path` is neither `existing directory` nor `omitted`                                                                                                                  |
+| `TOC options`         | `default`                                                                | `--bundle path` is `existing directory` or `omitted`                                                                                                                           |
+| `TOC options`         | `--depth 0`                                                              | `--bundle path` is `existing directory` or `omitted`                                                                                                                           |
+| `TOC options`         | `--depth 1`                                                              | `--bundle path` is `existing directory` or `omitted`                                                                                                                           |
+| `TOC options`         | `--depth 2`                                                              | `--bundle path` is `existing directory` or `omitted`                                                                                                                           |
+| `TOC options`         | `invalid --depth`                                                        | `--bundle path` is `existing directory` or `omitted`                                                                                                                           |
+| `TOC options`         | `invalid usage`                                                          | `--bundle path` is `existing directory` or `omitted`                                                                                                                           |
+| `Target subdirectory` | `not applicable`                                                         | `--bundle path` is neither `existing directory` nor `omitted`, or `TOC options` is an invalid level                                                                            |
+| `Target subdirectory` | `omitted`                                                                | `--bundle path` is `existing directory` or `omitted`, and `TOC options` is a valid level                                                                                       |
+| `Target subdirectory` | `existing subdirectory`                                                  | `--bundle path` is `existing directory` or `omitted`, and `TOC options` is a valid level                                                                                       |
+| `Target subdirectory` | `missing subdirectory`                                                   | `--bundle path` is `existing directory` or `omitted`, and `TOC options` is a valid level                                                                                       |
+| `Target subdirectory` | `file path`                                                              | `--bundle path` is `existing directory` or `omitted`, and `TOC options` is a valid level                                                                                       |
+| `Target subdirectory` | `dot-path`                                                               | `--bundle path` is `existing directory` or `omitted`, and `TOC options` is a valid level                                                                                       |
+| `Target subdirectory` | `path outside bundle root`                                               | `--bundle path` is `existing directory` or `omitted`, and `TOC options` is a valid level                                                                                       |
+| `Target directory`    | `not applicable`                                                         | `--bundle path` is neither `existing directory` nor `omitted`, or `TOC options` is an invalid level, or `Target subdirectory` is neither `omitted` nor `existing subdirectory` |
+| `Target directory`    | `no concepts`                                                            | `--bundle path` is `existing directory` or `omitted`, `TOC options` is a valid level, and `Target subdirectory` is `omitted` or `existing subdirectory`                        |
+| `Target directory`    | `concept-free subdirectories only`                                       | `--bundle path` is `existing directory` or `omitted`, `TOC options` is a valid level, and `Target subdirectory` is `omitted` or `existing subdirectory`                        |
+| `Target directory`    | `excluded entries only`                                                  | `--bundle path` is `existing directory` or `omitted`, `TOC options` is a valid level, and `Target subdirectory` is `omitted` or `existing subdirectory`                        |
+| `Target directory`    | `direct concepts only`                                                   | `--bundle path` is `existing directory` or `omitted`, `TOC options` is a valid level, and `Target subdirectory` is `omitted` or `existing subdirectory`                        |
+| `Target directory`    | `nested hierarchy`                                                       | `--bundle path` is `existing directory` or `omitted`, `TOC options` is a valid level, and `Target subdirectory` is `omitted` or `existing subdirectory`                        |
+| `Target directory`    | `concepts without title or description`                                  | `--bundle path` is `existing directory` or `omitted`, `TOC options` is a valid level, and `Target subdirectory` is `omitted` or `existing subdirectory`                        |
+| `Target directory`    | `nested hierarchy with concept-free subdirectories and excluded entries` | `--bundle path` is `existing directory` or `omitted`, `TOC options` is a valid level, and `Target subdirectory` is `omitted` or `existing subdirectory`                        |
+| `Target directory`    | `unreadable file`                                                        | `--bundle path` is `existing directory` or `omitted`, `TOC options` is a valid level, and `Target subdirectory` is `omitted` or `existing subdirectory`                        |
+| `Exit status`         | `not run`                                                                | Initial state before invocation                                                                                                                                                |
+| `Exit status`         | `0`                                                                      | Output state after invocation                                                                                                                                                  |
+| `Exit status`         | `2`                                                                      | Output state after invocation                                                                                                                                                  |
+| `Output`              | `not run`                                                                | Initial state before invocation                                                                                                                                                |
+| `Output`              | `nested table of contents`                                               | Output state after invocation                                                                                                                                                  |
+| `Output`              | `empty table of contents`                                                | Output state after invocation                                                                                                                                                  |
+| `Output`              | `operational error`                                                      | Output state after invocation                                                                                                                                                  |
 
 - `--bundle path`: `existing directory` specifies `--bundle <path>` where `<path>` resolves to a directory used as the bundle root; `omitted` omits `--bundle` and resolves the current working directory (`.`) to an existing directory used as the bundle root (equivalent to `--bundle .`); `omitted (unresolvable current working directory)` omits `--bundle` when the current working directory cannot be resolved (for example, a removed or inaccessible current working directory); `missing path` specifies `--bundle <path>` where `<path>` does not exist; `non-directory path` specifies `--bundle <path>` where `<path>` exists and is not a directory (such as a regular file).
 - `TOC options` valid levels:
@@ -85,48 +88,48 @@ tags: [okfq, behavior, toc]
 
 ## Expected Values
 
-| Input: `--bundle path` | Input: `TOC options` | Input: `Target subdirectory` | Input: `Target directory` | Expected: `Exit status` | Expected: `Output` |
-| --- | --- | --- | --- | --- | --- |
-| `missing path` | `not applicable` | `not applicable` | `not applicable` | `2` | `operational error` |
-| `non-directory path` | `not applicable` | `not applicable` | `not applicable` | `2` | `operational error` |
-| `omitted (unresolvable current working directory)` | `not applicable` | `not applicable` | `not applicable` | `2` | `operational error` |
-| `existing directory` | `invalid --depth` | `not applicable` | `not applicable` | `2` | `operational error` |
-| `existing directory` | `invalid usage` | `not applicable` | `not applicable` | `2` | `operational error` |
-| `omitted` | `invalid --depth` | `not applicable` | `not applicable` | `2` | `operational error` |
-| `existing directory` | `default` | `missing subdirectory` | `not applicable` | `2` | `operational error` |
-| `existing directory` | `default` | `file path` | `not applicable` | `2` | `operational error` |
-| `existing directory` | `default` | `dot-path` | `not applicable` | `2` | `operational error` |
-| `existing directory` | `default` | `path outside bundle root` | `not applicable` | `2` | `operational error` |
-| `omitted` | `default` | `missing subdirectory` | `not applicable` | `2` | `operational error` |
-| `existing directory` | `default` | `omitted` | `no concepts` | `0` | `empty table of contents` |
-| `existing directory` | `default` | `omitted` | `concept-free subdirectories only` | `0` | `empty table of contents` |
-| `existing directory` | `default` | `omitted` | `excluded entries only` | `0` | `empty table of contents` |
-| `existing directory` | `default` | `omitted` | `direct concepts only` | `0` | `nested table of contents` |
-| `existing directory` | `default` | `omitted` | `nested hierarchy` | `0` | `nested table of contents` |
-| `existing directory` | `default` | `omitted` | `concepts without title or description` | `0` | `nested table of contents` |
-| `existing directory` | `default` | `omitted` | `nested hierarchy with concept-free subdirectories and excluded entries` | `0` | `nested table of contents` |
-| `existing directory` | `default` | `omitted` | `unreadable file` | `2` | `operational error` |
-| `existing directory` | `default` | `existing subdirectory` | `no concepts` | `0` | `empty table of contents` |
-| `existing directory` | `default` | `existing subdirectory` | `concept-free subdirectories only` | `0` | `empty table of contents` |
-| `existing directory` | `default` | `existing subdirectory` | `direct concepts only` | `0` | `nested table of contents` |
-| `existing directory` | `default` | `existing subdirectory` | `nested hierarchy` | `0` | `nested table of contents` |
-| `existing directory` | `default` | `existing subdirectory` | `nested hierarchy with concept-free subdirectories and excluded entries` | `0` | `nested table of contents` |
-| `existing directory` | `default` | `existing subdirectory` | `unreadable file` | `2` | `operational error` |
-| `existing directory` | `--depth 0` | `omitted` | `nested hierarchy` | `0` | `nested table of contents` |
-| `existing directory` | `--depth 0` | `omitted` | `nested hierarchy with concept-free subdirectories and excluded entries` | `0` | `nested table of contents` |
-| `existing directory` | `--depth 0` | `omitted` | `concept-free subdirectories only` | `0` | `empty table of contents` |
-| `existing directory` | `--depth 0` | `existing subdirectory` | `nested hierarchy` | `0` | `nested table of contents` |
-| `existing directory` | `--depth 0` | `omitted` | `unreadable file` | `2` | `operational error` |
-| `existing directory` | `--depth 1` | `omitted` | `nested hierarchy` | `0` | `nested table of contents` |
-| `existing directory` | `--depth 1` | `omitted` | `nested hierarchy with concept-free subdirectories and excluded entries` | `0` | `nested table of contents` |
-| `existing directory` | `--depth 1` | `existing subdirectory` | `nested hierarchy` | `0` | `nested table of contents` |
-| `existing directory` | `--depth 2` | `omitted` | `nested hierarchy` | `0` | `nested table of contents` |
-| `existing directory` | `--depth 2` | `existing subdirectory` | `nested hierarchy` | `0` | `nested table of contents` |
-| `omitted` | `default` | `omitted` | `nested hierarchy` | `0` | `nested table of contents` |
-| `omitted` | `default` | `omitted` | `no concepts` | `0` | `empty table of contents` |
-| `omitted` | `--depth 0` | `existing subdirectory` | `nested hierarchy` | `0` | `nested table of contents` |
-| `omitted` | `--depth 1` | `omitted` | `nested hierarchy` | `0` | `nested table of contents` |
-| `omitted` | `default` | `omitted` | `unreadable file` | `2` | `operational error` |
+| Input: `--bundle path`                             | Input: `TOC options` | Input: `Target subdirectory` | Input: `Target directory`                                                | Expected: `Exit status` | Expected: `Output`         |
+| -------------------------------------------------- | -------------------- | ---------------------------- | ------------------------------------------------------------------------ | ----------------------- | -------------------------- |
+| `missing path`                                     | `not applicable`     | `not applicable`             | `not applicable`                                                         | `2`                     | `operational error`        |
+| `non-directory path`                               | `not applicable`     | `not applicable`             | `not applicable`                                                         | `2`                     | `operational error`        |
+| `omitted (unresolvable current working directory)` | `not applicable`     | `not applicable`             | `not applicable`                                                         | `2`                     | `operational error`        |
+| `existing directory`                               | `invalid --depth`    | `not applicable`             | `not applicable`                                                         | `2`                     | `operational error`        |
+| `existing directory`                               | `invalid usage`      | `not applicable`             | `not applicable`                                                         | `2`                     | `operational error`        |
+| `omitted`                                          | `invalid --depth`    | `not applicable`             | `not applicable`                                                         | `2`                     | `operational error`        |
+| `existing directory`                               | `default`            | `missing subdirectory`       | `not applicable`                                                         | `2`                     | `operational error`        |
+| `existing directory`                               | `default`            | `file path`                  | `not applicable`                                                         | `2`                     | `operational error`        |
+| `existing directory`                               | `default`            | `dot-path`                   | `not applicable`                                                         | `2`                     | `operational error`        |
+| `existing directory`                               | `default`            | `path outside bundle root`   | `not applicable`                                                         | `2`                     | `operational error`        |
+| `omitted`                                          | `default`            | `missing subdirectory`       | `not applicable`                                                         | `2`                     | `operational error`        |
+| `existing directory`                               | `default`            | `omitted`                    | `no concepts`                                                            | `0`                     | `empty table of contents`  |
+| `existing directory`                               | `default`            | `omitted`                    | `concept-free subdirectories only`                                       | `0`                     | `empty table of contents`  |
+| `existing directory`                               | `default`            | `omitted`                    | `excluded entries only`                                                  | `0`                     | `empty table of contents`  |
+| `existing directory`                               | `default`            | `omitted`                    | `direct concepts only`                                                   | `0`                     | `nested table of contents` |
+| `existing directory`                               | `default`            | `omitted`                    | `nested hierarchy`                                                       | `0`                     | `nested table of contents` |
+| `existing directory`                               | `default`            | `omitted`                    | `concepts without title or description`                                  | `0`                     | `nested table of contents` |
+| `existing directory`                               | `default`            | `omitted`                    | `nested hierarchy with concept-free subdirectories and excluded entries` | `0`                     | `nested table of contents` |
+| `existing directory`                               | `default`            | `omitted`                    | `unreadable file`                                                        | `2`                     | `operational error`        |
+| `existing directory`                               | `default`            | `existing subdirectory`      | `no concepts`                                                            | `0`                     | `empty table of contents`  |
+| `existing directory`                               | `default`            | `existing subdirectory`      | `concept-free subdirectories only`                                       | `0`                     | `empty table of contents`  |
+| `existing directory`                               | `default`            | `existing subdirectory`      | `direct concepts only`                                                   | `0`                     | `nested table of contents` |
+| `existing directory`                               | `default`            | `existing subdirectory`      | `nested hierarchy`                                                       | `0`                     | `nested table of contents` |
+| `existing directory`                               | `default`            | `existing subdirectory`      | `nested hierarchy with concept-free subdirectories and excluded entries` | `0`                     | `nested table of contents` |
+| `existing directory`                               | `default`            | `existing subdirectory`      | `unreadable file`                                                        | `2`                     | `operational error`        |
+| `existing directory`                               | `--depth 0`          | `omitted`                    | `nested hierarchy`                                                       | `0`                     | `nested table of contents` |
+| `existing directory`                               | `--depth 0`          | `omitted`                    | `nested hierarchy with concept-free subdirectories and excluded entries` | `0`                     | `nested table of contents` |
+| `existing directory`                               | `--depth 0`          | `omitted`                    | `concept-free subdirectories only`                                       | `0`                     | `empty table of contents`  |
+| `existing directory`                               | `--depth 0`          | `existing subdirectory`      | `nested hierarchy`                                                       | `0`                     | `nested table of contents` |
+| `existing directory`                               | `--depth 0`          | `omitted`                    | `unreadable file`                                                        | `2`                     | `operational error`        |
+| `existing directory`                               | `--depth 1`          | `omitted`                    | `nested hierarchy`                                                       | `0`                     | `nested table of contents` |
+| `existing directory`                               | `--depth 1`          | `omitted`                    | `nested hierarchy with concept-free subdirectories and excluded entries` | `0`                     | `nested table of contents` |
+| `existing directory`                               | `--depth 1`          | `existing subdirectory`      | `nested hierarchy`                                                       | `0`                     | `nested table of contents` |
+| `existing directory`                               | `--depth 2`          | `omitted`                    | `nested hierarchy`                                                       | `0`                     | `nested table of contents` |
+| `existing directory`                               | `--depth 2`          | `existing subdirectory`      | `nested hierarchy`                                                       | `0`                     | `nested table of contents` |
+| `omitted`                                          | `default`            | `omitted`                    | `nested hierarchy`                                                       | `0`                     | `nested table of contents` |
+| `omitted`                                          | `default`            | `omitted`                    | `no concepts`                                                            | `0`                     | `empty table of contents`  |
+| `omitted`                                          | `--depth 0`          | `existing subdirectory`      | `nested hierarchy`                                                       | `0`                     | `nested table of contents` |
+| `omitted`                                          | `--depth 1`          | `omitted`                    | `nested hierarchy`                                                       | `0`                     | `nested table of contents` |
+| `omitted`                                          | `default`            | `omitted`                    | `unreadable file`                                                        | `2`                     | `operational error`        |
 
 - Every row starts from `Exit status` = `not run` and `Output` = `not run`; in the expected state, `--bundle path`, `TOC options`, `Target subdirectory`, and `Target directory` remain unchanged.
 - For every valid `TOC options` level (`default`, `--depth 0`, `--depth 1`, `--depth 2`, and any `--depth k` with `k >= 0`), valid `Target subdirectory` level (`omitted` or `existing subdirectory`), and valid `Target directory` level (not only the representative rows shown above), the expected `Exit status` and `Output` follow the single rule: `unreadable file` yields `2` with `operational error`; `no concepts`, `concept-free subdirectories only`, and `excluded entries only` yield `0` with `empty table of contents`; `direct concepts only`, `nested hierarchy`, `concepts without title or description`, and `nested hierarchy with concept-free subdirectories and excluded entries` yield `0` with `nested table of contents`.
