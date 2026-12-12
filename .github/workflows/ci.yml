@@ -53,3 +53,6 @@ jobs:
 
       - name: Check Cargo dependencies
         run: nix develop .#ci --command cargo deny check licenses bans sources
+
+      - name: Check docs deadlinks
+        run: nix develop .#ci --command cargo run --locked -- deadlinks --bundle docs
