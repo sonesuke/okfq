@@ -12,6 +12,8 @@ jobs:
   verify:
     name: Build & Verify
     runs-on: ubuntu-latest
+    env:
+      RUSTFLAGS: -D warnings
     steps:
       - uses: actions/checkout@v7
 
@@ -20,19 +22,37 @@ jobs:
       # terraform is unfree and not in cache.nixos.org, so cache the Nix store between runs.
       - uses: nix-community/cache-nix-action@v7
         with:
-          primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.nix', 'flake.lock') }}
-          restore-prefixes-first-match: nix-${{ runner.os }}-
+          primary-key: nix-ci-${{ runner.os }}-${{ hashFiles('flake.nix', 'flake.lock') }}
+          restore-prefixes-first-match: nix-ci-${{ runner.os }}-
+
+      # Key Cargo artifacts by the Nix flake and Cargo.lock so compiled dependencies match the devShell toolchain.
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: cargo-${{ runner.os }}-${{ hashFiles('flake.nix', 'flake.lock') }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-${{ hashFiles('flake.nix', 'flake.lock') }}-
 
       - name: Check Nix files
         run: |
-          nix develop --command nixfmt --check flake.nix
-          nix develop --command statix check
-          nix develop --command deadnix --fail
+          nix develop .#ci --command nixfmt --check flake.nix
+          nix develop .#ci --command statix check
+          nix develop .#ci --command deadnix --fail
 
       - name: Check GitHub Actions workflows
-        run: nix develop --command actionlint
+        run: nix develop .#ci --command actionlint
 
       - name: Check Terraform files
         run: |
-          nix develop --command terraform fmt -check -recursive bootstrap
-          nix develop --command tflint --chdir=bootstrap
+          nix develop .#ci --command terraform fmt -check -recursive bootstrap
+          nix develop .#ci --command tflint --chdir=bootstrap
+
+      - name: Check Rust files
+        run: |
+          nix develop .#ci --command cargo fmt --all -- --check
+          nix develop .#ci --command cargo clippy --all-targets -- -D warnings
+          nix develop .#ci --command cargo test
