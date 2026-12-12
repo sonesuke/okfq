@@ -12,8 +12,6 @@ resource "github_repository" "okfq" {
   allow_rebase_merge     = true
   delete_branch_on_merge = true
 
-  vulnerability_alerts = true
-
   security_and_analysis {
     secret_scanning {
       status = "enabled"
@@ -66,7 +64,12 @@ resource "github_repository_ruleset" "main" {
   }
 }
 
-resource "github_repository_dependabot_security_updates" "okfq" {
+resource "github_repository_vulnerability_alerts" "okfq" {
   repository = github_repository.okfq.name
+  enabled    = true
+}
+
+resource "github_repository_dependabot_security_updates" "okfq" {
+  repository = github_repository_vulnerability_alerts.okfq.repository
   enabled    = true
 }
