@@ -1,21 +1,23 @@
 //! Command-line argument parsing for `okfq <deadlinks|validate> [--bundle <path>]`,
 //! `okfq format [--bundle <path>] [--check]`,
 //! `okfq find [--bundle <path>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale]`,
-//! and `okfq links [--bundle <path>] <concept> [--depth <n>] [--direction <dir>] [--edge <kind>]`.
+//! `okfq links [--bundle <path>] <concept> [--depth <n>] [--direction <dir>] [--edge <kind>]`,
+//! and `okfq toc [--bundle <path>] [<subdir>] [--depth <n>]`.
 
 use std::error::Error;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::path::PathBuf;
 
-use okfq::{RawFindQuery, RawLinksQuery};
+use okfq::{RawFindQuery, RawLinksQuery, RawTocQuery};
 
 /// Canonical CLI usage reported on invalid invocation.
 pub const USAGE: &str = "\
 usage: okfq <deadlinks|validate> [--bundle <path>]
        okfq format [--bundle <path>] [--check]
        okfq find [--bundle <path>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale]
-       okfq links [--bundle <path>] <concept> [--depth <n>] [--direction <dir>] [--edge <kind>]";
+       okfq links [--bundle <path>] <concept> [--depth <n>] [--direction <dir>] [--edge <kind>]
+       okfq toc [--bundle <path>] [<subdir>] [--depth <n>]";
 
 /// Parsed `okfq` CLI command.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,6 +46,13 @@ pub enum Command {
         bundle: Option<PathBuf>,
         query: RawLinksQuery,
     },
+    /// Display a deterministic nested Markdown table of contents under `bundle` (or the current
+    /// working directory `.` when `None`), optionally scoped to `query.subdir` and expanded to
+    /// `query.depth` child-directory levels, strictly read-only.
+    Toc {
+        bundle: Option<PathBuf>,
+        query: RawTocQuery,
+    },
 }
 
 /// Typed CLI argument-parsing error for invalid invocations.
@@ -67,10 +76,13 @@ pub enum UsageError {
     NonUtf8FlagValue { flag: &'static str, value: String },
     /// The required `<concept>` positional argument for `links` was omitted.
     MissingConcept,
-    /// More than one positional `<concept>` argument was provided to `links`.
-    ExtraPositionalArgument { argument: String },
-    /// The `<concept>` positional argument received a non-UTF-8 value.
-    NonUtf8Concept { value: String },
+    /// More positional arguments were provided than the subcommand accepts.
+    ExtraPositionalArgument {
+        argument: String,
+        expected: &'static str,
+    },
+    /// A UTF-8 positional argument received a non-UTF-8 value.
+    NonUtf8PositionalArgument { name: &'static str, value: String },
     /// An unrecognized flag or positional argument was provided after the subcommand.
     UnexpectedArgument { argument: String },
 }
@@ -79,12 +91,12 @@ impl fmt::Display for UsageError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::MissingCommand => f.write_str(
-                "missing subcommand (expected 'deadlinks', 'validate', 'format', 'find', or 'links')",
+                "missing subcommand (expected 'deadlinks', 'validate', 'format', 'find', 'links', or 'toc')",
             ),
             Self::UnknownCommand { command } => {
                 write!(
                     f,
-                    "unknown subcommand '{command}' (expected 'deadlinks', 'validate', 'format', 'find', or 'links')"
+                    "unknown subcommand '{command}' (expected 'deadlinks', 'validate', 'format', 'find', 'links', or 'toc')"
                 )
             }
             Self::MissingBundlePath => f.write_str("missing value for --bundle path"),
@@ -96,12 +108,12 @@ impl fmt::Display for UsageError {
                 write!(f, "non-UTF-8 value '{value}' for {flag}")
             }
             Self::MissingConcept => f.write_str("missing required <concept> positional argument"),
-            Self::ExtraPositionalArgument { argument } => write!(
+            Self::ExtraPositionalArgument { argument, expected } => write!(
                 f,
-                "unexpected extra positional argument '{argument}' (expected a single <concept>)"
+                "unexpected extra positional argument '{argument}' (expected {expected})"
             ),
-            Self::NonUtf8Concept { value } => {
-                write!(f, "non-UTF-8 value '{value}' for <concept>")
+            Self::NonUtf8PositionalArgument { name, value } => {
+                write!(f, "non-UTF-8 value '{value}' for {name}")
             }
             Self::UnexpectedArgument { argument } => {
                 write!(f, "unexpected argument '{argument}'")
@@ -115,12 +127,13 @@ impl Error for UsageError {}
 /// Parses process arguments (`argv`, including `argv[0]`) for
 /// `okfq <deadlinks|validate> [--bundle <path>]`, `okfq format [--bundle <path>] [--check]`,
 /// `okfq find [--bundle <path>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale]`,
-/// and `okfq links [--bundle <path>] <concept> [--depth <n>] [--direction <dir>] [--edge <kind>]`.
+/// `okfq links [--bundle <path>] <concept> [--depth <n>] [--direction <dir>] [--edge <kind>]`,
+/// and `okfq toc [--bundle <path>] [<subdir>] [--depth <n>]`.
 ///
 /// Supports both `--flag <value>` and `--flag=<value>` forms for value-taking options, accepts
-/// options and positional `<concept>` in any order after the subcommand, preserves raw OS path
-/// bytes for `--bundle`, and reports non-UTF-8 text values and invalid usage as typed
-/// [`UsageError`] values without panicking.
+/// options and positional arguments (`<concept>` for `links`, `<subdir>` for `toc`) in any order
+/// after the subcommand, preserves raw OS path bytes for `--bundle`, and reports non-UTF-8 text
+/// values and invalid usage as typed [`UsageError`] values without panicking.
 pub fn parse_args<I>(args: I) -> Result<Command, UsageError>
 where
     I: IntoIterator<Item = OsString>,
@@ -145,6 +158,8 @@ where
         parse_find_args(&mut iter)
     } else if subcommand == OsStr::new("links") {
         parse_links_args(&mut iter)
+    } else if subcommand == OsStr::new("toc") {
+        parse_toc_args(&mut iter)
     } else {
         Err(UsageError::UnknownCommand {
             command: subcommand.to_string_lossy().into_owned(),
@@ -276,11 +291,13 @@ where
         if concept.is_some() {
             return Err(UsageError::ExtraPositionalArgument {
                 argument: arg.to_string_lossy().into_owned(),
+                expected: "a single <concept>",
             });
         }
         let value = arg
             .into_string()
-            .map_err(|raw| UsageError::NonUtf8Concept {
+            .map_err(|raw| UsageError::NonUtf8PositionalArgument {
+                name: "<concept>",
                 value: raw.to_string_lossy().into_owned(),
             })?;
         concept = Some(value);
@@ -298,6 +315,47 @@ where
             direction,
             edge,
         },
+    })
+}
+
+fn parse_toc_args<I>(iter: &mut I) -> Result<Command, UsageError>
+where
+    I: Iterator<Item = OsString>,
+{
+    let mut bundle: Option<PathBuf> = None;
+    let mut subdir: Option<String> = None;
+    let mut depth: Option<String> = None;
+
+    while let Some(arg) = iter.next() {
+        if try_parse_bundle_arg(&mut bundle, &arg, iter)? {
+            continue;
+        }
+        if assign_single_utf8_flag(&mut depth, &arg, iter, "--depth", "--depth=")? {
+            continue;
+        }
+        if arg.as_encoded_bytes().starts_with(b"-") {
+            return Err(UsageError::UnexpectedArgument {
+                argument: arg.to_string_lossy().into_owned(),
+            });
+        }
+        if subdir.is_some() {
+            return Err(UsageError::ExtraPositionalArgument {
+                argument: arg.to_string_lossy().into_owned(),
+                expected: "at most one <subdir>",
+            });
+        }
+        let value = arg
+            .into_string()
+            .map_err(|raw| UsageError::NonUtf8PositionalArgument {
+                name: "<subdir>",
+                value: raw.to_string_lossy().into_owned(),
+            })?;
+        subdir = Some(value);
+    }
+
+    Ok(Command::Toc {
+        bundle,
+        query: RawTocQuery { subdir, depth },
     })
 }
 
@@ -408,7 +466,7 @@ mod tests {
     use std::ffi::OsString;
     use std::path::PathBuf;
 
-    use okfq::{RawFindQuery, RawLinksQuery};
+    use okfq::{RawFindQuery, RawLinksQuery, RawTocQuery};
 
     use super::{Command, UsageError, parse_args};
 
@@ -989,8 +1047,8 @@ mod tests {
             );
         }
 
-        // Find-only flags rejected on deadlinks, validate, format, and links.
-        for subcommand in ["deadlinks", "validate", "format", "links"] {
+        // Find-only flags rejected on deadlinks, validate, format, links, and toc.
+        for subcommand in ["deadlinks", "validate", "format", "links", "toc"] {
             for flag in [
                 "--tag",
                 "--tag=okfq",
@@ -1149,14 +1207,20 @@ mod tests {
             })
         );
 
-        // Non-UTF-8 `<concept>` fails with typed `NonUtf8Concept`.
+        // Non-UTF-8 `<concept>` fails with typed `NonUtf8PositionalArgument`.
         let concept_err = parse_args(vec![
             OsString::from("okfq"),
             OsString::from("links"),
             raw_path.to_os_string(),
         ])
         .expect_err("non-UTF-8 concept must fail");
-        assert!(matches!(concept_err, UsageError::NonUtf8Concept { .. }));
+        assert!(matches!(
+            concept_err,
+            UsageError::NonUtf8PositionalArgument {
+                name: "<concept>",
+                ..
+            }
+        ));
         assert!(concept_err.to_string().contains("<concept>"));
 
         // Non-UTF-8 unknown flag fails as `UnexpectedArgument`.
@@ -1236,6 +1300,7 @@ mod tests {
             extra,
             UsageError::ExtraPositionalArgument {
                 argument: "a/two".into(),
+                expected: "a single <concept>",
             }
         );
         assert!(extra.to_string().contains("a/two"));
@@ -1331,6 +1396,299 @@ mod tests {
                     "{subcommand} must reject links-only flag {flag}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn parses_toc_with_omitted_explicit_bundle_subdir_and_depth_in_any_order() {
+        assert_eq!(
+            parse_args(os_args(&["okfq", "toc"])),
+            Ok(Command::Toc {
+                bundle: None,
+                query: RawTocQuery::default(),
+            })
+        );
+
+        assert_eq!(
+            parse_args(os_args(&["okfq", "toc", "--bundle", "docs"])),
+            Ok(Command::Toc {
+                bundle: Some(PathBuf::from("docs")),
+                query: RawTocQuery::default(),
+            })
+        );
+
+        assert_eq!(
+            parse_args(os_args(&["okfq", "toc", "--bundle=./docs", "--depth=0"])),
+            Ok(Command::Toc {
+                bundle: Some(PathBuf::from("./docs")),
+                query: RawTocQuery {
+                    subdir: None,
+                    depth: Some("0".into()),
+                },
+            })
+        );
+
+        assert_eq!(
+            parse_args(os_args(&[
+                "okfq",
+                "toc",
+                "--bundle",
+                "./docs",
+                "constraints",
+                "--depth",
+                "1",
+            ])),
+            Ok(Command::Toc {
+                bundle: Some(PathBuf::from("./docs")),
+                query: RawTocQuery {
+                    subdir: Some("constraints".into()),
+                    depth: Some("1".into()),
+                },
+            })
+        );
+
+        assert_eq!(
+            parse_args(os_args(&[
+                "okfq",
+                "toc",
+                "--depth",
+                "2",
+                "./constraints/local/",
+                "--bundle=./docs",
+            ])),
+            Ok(Command::Toc {
+                bundle: Some(PathBuf::from("./docs")),
+                query: RawTocQuery {
+                    subdir: Some("./constraints/local/".into()),
+                    depth: Some("2".into()),
+                },
+            })
+        );
+
+        assert_eq!(
+            parse_args(os_args(&["okfq", "toc", "/constraints", "--depth=0"])),
+            Ok(Command::Toc {
+                bundle: None,
+                query: RawTocQuery {
+                    subdir: Some("/constraints".into()),
+                    depth: Some("0".into()),
+                },
+            })
+        );
+
+        // Negative `--depth -1`, empty `--depth=`, and empty `<subdir>` pass through to pure-core
+        // query validation (`TocQuery::from_raw` / `resolve_toc_subdir`).
+        assert_eq!(
+            parse_args(os_args(&["okfq", "toc", "", "--depth", "-1"])),
+            Ok(Command::Toc {
+                bundle: None,
+                query: RawTocQuery {
+                    subdir: Some(String::new()),
+                    depth: Some("-1".into()),
+                },
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "toc", "--depth="])),
+            Ok(Command::Toc {
+                bundle: None,
+                query: RawTocQuery {
+                    subdir: None,
+                    depth: Some(String::new()),
+                },
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "toc", "--bundle="])),
+            Ok(Command::Toc {
+                bundle: Some(PathBuf::from("")),
+                query: RawTocQuery::default(),
+            })
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn toc_preserves_non_utf8_bundle_path_and_rejects_non_utf8_text_arguments() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let raw_path = OsStr::from_bytes(b"dir-\xff-name");
+        let raw_bundle_eq = OsStr::from_bytes(b"--bundle=dir-\xff-name");
+
+        assert_eq!(
+            parse_args(vec![
+                OsString::from("okfq"),
+                OsString::from("toc"),
+                OsString::from("--bundle"),
+                raw_path.to_os_string(),
+            ]),
+            Ok(Command::Toc {
+                bundle: Some(PathBuf::from(raw_path)),
+                query: RawTocQuery::default(),
+            })
+        );
+        assert_eq!(
+            parse_args(vec![
+                OsString::from("okfq"),
+                OsString::from("toc"),
+                raw_bundle_eq.to_os_string(),
+                OsString::from("constraints"),
+            ]),
+            Ok(Command::Toc {
+                bundle: Some(PathBuf::from(raw_path)),
+                query: RawTocQuery {
+                    subdir: Some("constraints".into()),
+                    depth: None,
+                },
+            })
+        );
+
+        // Non-UTF-8 `<subdir>` fails with typed `NonUtf8PositionalArgument`.
+        let subdir_err = parse_args(vec![
+            OsString::from("okfq"),
+            OsString::from("toc"),
+            raw_path.to_os_string(),
+        ])
+        .expect_err("non-UTF-8 subdir must fail");
+        assert!(matches!(
+            subdir_err,
+            UsageError::NonUtf8PositionalArgument {
+                name: "<subdir>",
+                ..
+            }
+        ));
+        assert!(subdir_err.to_string().contains("<subdir>"));
+
+        // Non-UTF-8 unknown flag fails as `UnexpectedArgument`.
+        let raw_flag = OsStr::from_bytes(b"--bad-\xff");
+        let flag_err = parse_args(vec![
+            OsString::from("okfq"),
+            OsString::from("toc"),
+            raw_flag.to_os_string(),
+        ])
+        .expect_err("non-UTF-8 unknown flag must fail");
+        assert!(matches!(flag_err, UsageError::UnexpectedArgument { .. }));
+
+        // Non-UTF-8 extra positional fails as `ExtraPositionalArgument`.
+        let extra_err = parse_args(vec![
+            OsString::from("okfq"),
+            OsString::from("toc"),
+            OsString::from("constraints"),
+            raw_path.to_os_string(),
+        ])
+        .expect_err("non-UTF-8 extra positional must fail");
+        assert!(matches!(
+            extra_err,
+            UsageError::ExtraPositionalArgument {
+                expected: "at most one <subdir>",
+                ..
+            }
+        ));
+
+        // Non-UTF-8 `--depth` value fails with typed `NonUtf8FlagValue`.
+        let depth_err = parse_args(vec![
+            OsString::from("okfq"),
+            OsString::from("toc"),
+            OsString::from("--depth"),
+            raw_path.to_os_string(),
+        ])
+        .expect_err("non-UTF-8 --depth value must fail");
+        assert!(matches!(
+            depth_err,
+            UsageError::NonUtf8FlagValue {
+                flag: "--depth",
+                ..
+            }
+        ));
+        assert!(depth_err.to_string().contains("--depth"));
+
+        let depth_eq = OsStr::from_bytes(b"--depth=bad-\xff");
+        let depth_eq_err = parse_args(vec![
+            OsString::from("okfq"),
+            OsString::from("toc"),
+            depth_eq.to_os_string(),
+        ])
+        .expect_err("non-UTF-8 --depth=value must fail");
+        assert!(matches!(
+            depth_eq_err,
+            UsageError::NonUtf8FlagValue {
+                flag: "--depth",
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn rejects_invalid_toc_usage_and_other_subcommand_flags() {
+        // Extra positional argument.
+        let extra = parse_args(os_args(&[
+            "okfq",
+            "toc",
+            "--bundle",
+            "docs",
+            "constraints",
+            "behaviors",
+        ]))
+        .expect_err("extra positional must fail");
+        assert_eq!(
+            extra,
+            UsageError::ExtraPositionalArgument {
+                argument: "behaviors".into(),
+                expected: "at most one <subdir>",
+            }
+        );
+        assert!(extra.to_string().contains("behaviors"));
+        assert!(extra.to_string().contains("positional"));
+        assert!(extra.to_string().contains("<subdir>"));
+
+        // Missing flag values.
+        assert_eq!(
+            parse_args(os_args(&["okfq", "toc", "--bundle"])),
+            Err(UsageError::MissingBundlePath)
+        );
+        let missing_depth =
+            parse_args(os_args(&["okfq", "toc", "--depth"])).expect_err("missing --depth value");
+        assert_eq!(
+            missing_depth,
+            UsageError::MissingFlagValue { flag: "--depth" }
+        );
+        assert!(missing_depth.to_string().contains("--depth"));
+
+        // Duplicate single-occurrence flags.
+        assert_eq!(
+            parse_args(os_args(&["okfq", "toc", "--bundle", "a", "--bundle=b"])),
+            Err(UsageError::DuplicateBundleFlag)
+        );
+        for argv in [
+            vec!["okfq", "toc", "--depth", "0", "--depth", "1"],
+            vec!["okfq", "toc", "--depth=0", "--depth=1"],
+            vec!["okfq", "toc", "constraints", "--depth", "0", "--depth=2"],
+        ] {
+            let err = parse_args(os_args(&argv)).expect_err("duplicate --depth must fail");
+            assert_eq!(err, UsageError::DuplicateFlag { flag: "--depth" });
+            assert!(err.to_string().contains("--depth"));
+        }
+
+        // Unknown flags and flags belonging only to other subcommands.
+        for (argv, bad_arg) in [
+            (vec!["okfq", "toc", "--unknown"], "--unknown"),
+            (vec!["okfq", "toc", "-d"], "-d"),
+            (vec!["okfq", "toc", "--"], "--"),
+            (vec!["okfq", "toc", "--check"], "--check"),
+            (vec!["okfq", "toc", "--direction", "out"], "--direction"),
+            (vec!["okfq", "toc", "--direction=both"], "--direction=both"),
+            (vec!["okfq", "toc", "--edge", "link"], "--edge"),
+            (vec!["okfq", "toc", "--edge=all"], "--edge=all"),
+            (vec!["okfq", "toc", "--json"], "--json"),
+            (vec!["okfq", "toc", "--write"], "--write"),
+            (vec!["okfq", "--depth", "1", "toc"], "--depth"),
+        ] {
+            let err = parse_args(os_args(&argv)).expect_err("disallowed toc arg must fail");
+            assert!(
+                err.to_string().contains(bad_arg),
+                "diagnostic '{err}' must name '{bad_arg}'"
+            );
         }
     }
 }
