@@ -1,7 +1,7 @@
 ---
 type: Use Case
 title: Validate an OKF Bundle
-description: Developer validates an OKF bundle by specifying the bundle root with --bundle and running validate.
+description: Developer validates an OKF bundle by running validate with --bundle or against the current working directory when --bundle is omitted.
 tags: [okfq, use-case, validate, conformance]
 ---
 
@@ -9,10 +9,10 @@ tags: [okfq, use-case, validate, conformance]
 
 ## Use Case
 
-A [`Developer`](../actors/developer.md) validates an OKF bundle on the local filesystem by specifying the bundle root with `--bundle` and running [`validate`](../behaviors/validate.md), in accordance with [`OKF v0.3 Conformance`](../constraints/specifications/okf-v0-3-conformance.md).
+A [`Developer`](../actors/developer.md) validates an OKF bundle on the local filesystem by running [`validate`](../behaviors/validate.md) with `--bundle <path>` or against the current working directory (`.`) when `--bundle` is omitted, in accordance with [`OKF v0.3 Conformance`](../constraints/specifications/okf-v0-3-conformance.md).
 
-- **Actor:** [`Developer`](../actors/developer.md) (for example, `alice`), invoking `okfq validate --bundle <path>` from a command-line shell.
-- **Goal:** Determine whether the OKF bundle rooted at `--bundle <path>` conforms to [`OKF v0.3 Conformance`](../constraints/specifications/okf-v0-3-conformance.md) and read the reported `Exit status` and `Findings` without modifying files in the bundle.
+- **Actor:** [`Developer`](../actors/developer.md) (for example, `alice`), invoking `okfq validate [--bundle <path>]` from a command-line shell.
+- **Goal:** Determine whether the OKF bundle under the selected bundle root (`<path>` when `--bundle <path>` is provided, or the current working directory (`.`) when `--bundle` is omitted) conforms to [`OKF v0.3 Conformance`](../constraints/specifications/okf-v0-3-conformance.md) and read the reported `Exit status` and `Findings` without modifying files in the bundle.
 
 ## Factors and Levels
 
@@ -20,7 +20,7 @@ State factors and levels are defined in [`validate`](../behaviors/validate.md); 
 
 | Factor | Levels |
 | --- | --- |
-| `--bundle path` | `existing directory`, `missing path`, `non-directory path` |
+| `--bundle path` | `existing directory`, `omitted`, `omitted (unresolvable current working directory)`, `missing path`, `non-directory path` |
 | `Bundle content` | `not applicable`, `conformant`, `conformant with unknown type`, `conformant with extension keys`, `conformant with broken links`, `conformant with dot-path`, `conformant with external-target symbolic link`, `non-concept .md file`, `missing required entry key`, `malformed timestamp or field shape`, `unknown vocabulary value`, `invalid YAML frontmatter`, `duplicate frontmatter keys`, `invalid subdirectory index.md`, `invalid log.md`, `conformance error and warning` |
 | `Exit status` | `not run`, `0`, `1`, `2` |
 | `Findings` | `not run`, `no findings`, `warnings only`, `conformance errors`, `conformance errors and warnings`, `operational error` |
@@ -41,6 +41,10 @@ State factors and levels are defined in [`validate`](../behaviors/validate.md); 
 | `alice` | `existing directory` (`./docs`); `conformance error and warning`; `not run`; `not run` | [`validate`](../behaviors/validate.md) (`--bundle ./docs`) | `existing directory` (`./docs`); `conformance error and warning`; `1`; `conformance errors and warnings` |
 | `alice` | `missing path` (`./no-such-bundle`); `not applicable`; `not run`; `not run` | [`validate`](../behaviors/validate.md) (`--bundle ./no-such-bundle`) | `missing path` (`./no-such-bundle`); `not applicable`; `2`; `operational error` |
 | `alice` | `non-directory path` (`./README.md`); `not applicable`; `not run`; `not run` | [`validate`](../behaviors/validate.md) (`--bundle ./README.md`) | `non-directory path` (`./README.md`); `not applicable`; `2`; `operational error` |
+| `alice` | `omitted` (current working directory `./docs`); `conformant`; `not run`; `not run` | [`validate`](../behaviors/validate.md) (`--bundle` omitted) | `omitted` (current working directory `./docs`); `conformant`; `0`; `no findings` |
+| `alice` | `omitted` (current working directory `./docs`); `non-concept .md file`; `not run`; `not run` | [`validate`](../behaviors/validate.md) (`--bundle` omitted) | `omitted` (current working directory `./docs`); `non-concept .md file`; `0`; `warnings only` |
+| `alice` | `omitted` (current working directory `./docs`); `invalid YAML frontmatter`; `not run`; `not run` | [`validate`](../behaviors/validate.md) (`--bundle` omitted) | `omitted` (current working directory `./docs`); `invalid YAML frontmatter`; `1`; `conformance errors` |
+| `alice` | `omitted (unresolvable current working directory)`; `not applicable`; `not run`; `not run` | [`validate`](../behaviors/validate.md) (`--bundle` omitted) | `omitted (unresolvable current working directory)`; `not applicable`; `2`; `operational error` |
 | `alice` | `existing directory` (`./docs`); `conformant`; `not run`; `not run` | [`validate`](../behaviors/validate.md) (`--bundle ./docs`) -> [`validate`](../behaviors/validate.md) (`--bundle ./docs`) | `existing directory` (`./docs`); `conformant`; `0`; `no findings` |
 
 - Each flow starts with `Exit status` = `not run` and `Findings` = `not run`, satisfies the guards and preconditions of [`validate`](../behaviors/validate.md) at every step, and leaves `--bundle path` and `Bundle content` unchanged.
@@ -48,9 +52,9 @@ State factors and levels are defined in [`validate`](../behaviors/validate.md); 
 
 ## Requirements
 
-- **`REQ-VAL-01` (Bundle root selection via `--bundle`):** A [`Developer`](../actors/developer.md) can run `okfq validate --bundle <path>` from a command-line shell against any path `<path>` on the local filesystem as the bundle root; when `--bundle path` is a `missing path` or `non-directory path`, `okfq` exits with `Exit status` `2` and reports an `operational error`.
-- **`REQ-VAL-02` (OKF v0.3 bundle conformance check):** When `--bundle path` is an `existing directory`, `okfq` checks `Bundle content` according to [`OKF v0.3 Conformance`](../constraints/specifications/okf-v0-3-conformance.md) and [`validate`](../behaviors/validate.md), exiting with `Exit status` `0` for every conformant `Bundle content` level and exiting with `Exit status` `1` whenever any conformance error is present.
+- **`REQ-VAL-01` (Bundle root selection via `--bundle`):** A [`Developer`](../actors/developer.md) can run `okfq validate [--bundle <path>]` from a command-line shell, passing optional `--bundle <path>` against any path `<path>` on the local filesystem as the bundle root or omitting `--bundle` to default to the current working directory (`.`) as the bundle root (equivalent to `--bundle .`); when `--bundle path` is `missing path`, `non-directory path`, or `omitted (unresolvable current working directory)`, `okfq` exits with `Exit status` `2` and reports an `operational error`.
+- **`REQ-VAL-02` (OKF v0.3 bundle conformance check):** When `--bundle path` is `existing directory` or `omitted`, `okfq` checks `Bundle content` according to [`OKF v0.3 Conformance`](../constraints/specifications/okf-v0-3-conformance.md) and [`validate`](../behaviors/validate.md), exiting with `Exit status` `0` for every conformant `Bundle content` level and exiting with `Exit status` `1` whenever any conformance error is present.
 - **`REQ-VAL-03` (Separation of warnings from conformance errors):** When `Bundle content` is conformant under [`OKF v0.3 Conformance`](../constraints/specifications/okf-v0-3-conformance.md) and triggers warnings, `okfq` reports `warnings only` with `Exit status` `0`; when conformance errors and warnings occur together, `okfq` reports `conformance errors and warnings` with `Exit status` `1`.
-- **`REQ-VAL-04` (Actionable diagnostic reporting):** Each conformance error or warning finding reported by [`validate`](../behaviors/validate.md) identifies the bundle-relative file path, severity, and rule involved, and each `operational error` identifies `--bundle path` on standard error so a [`Developer`](../actors/developer.md) can locate the cause directly from command output.
-- **`REQ-VAL-05` (Bundle-root read boundary):** `okfq` reads only in-bundle files under `--bundle path` and excludes dot-paths and symbolic links pointing outside the bundle root in accordance with [`OKF v0.3 Conformance`](../constraints/specifications/okf-v0-3-conformance.md).
-- **`REQ-VAL-06` (Read-only and repeatable execution):** Running `okfq validate --bundle <path>` does not create, modify, or delete any file under `--bundle path`, and repeated invocations against unchanged `--bundle path` and `Bundle content` produce identical `Exit status` and `Findings`.
+- **`REQ-VAL-04` (Actionable diagnostic reporting):** Each conformance error or warning finding reported by [`validate`](../behaviors/validate.md) identifies the bundle-relative file path, severity, and rule involved, and each `operational error` identifies `--bundle path` (or the unresolvable current working directory when `--bundle` is omitted) on standard error so a [`Developer`](../actors/developer.md) can locate the cause directly from command output.
+- **`REQ-VAL-05` (Bundle-root read boundary):** `okfq` reads only in-bundle files under the selected bundle root (`--bundle path`) and excludes dot-paths and symbolic links pointing outside the bundle root in accordance with [`OKF v0.3 Conformance`](../constraints/specifications/okf-v0-3-conformance.md).
+- **`REQ-VAL-06` (Read-only and repeatable execution):** Running `okfq validate [--bundle <path>]` does not create, modify, or delete any file under the selected bundle root (`--bundle path`), and repeated invocations against unchanged `--bundle path` and `Bundle content` produce identical `Exit status` and `Findings`.
