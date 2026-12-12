@@ -50,3 +50,6 @@ jobs:
           nix develop .#ci --command cargo fmt --all -- --check
           nix develop .#ci --command cargo clippy --all-targets -- -D warnings
           nix develop .#ci --command cargo test
+
+      - name: Check Cargo dependencies
+        run: nix develop .#ci --command cargo deny check licenses bans sources
