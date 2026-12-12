@@ -2,11 +2,11 @@
 //! `okfq help [<subcommand>]`, `okfq --help`, `okfq -h`, `okfq <subcommand> --help`,
 //! `okfq <subcommand> -h`, and bare `okfq`.
 //!
-//! Verifies every expected-value row in `docs/behaviors/help.md` for the seven currently
-//! supported subcommands (`deadlinks`, `validate`, `format`, `find`, `links`, `toc`, and `help`;
-//! `version` is registered separately in #83), every flow and requirement (`REQ-HLP-01` through
-//! `REQ-HLP-07`) in `docs/use-cases/show-help.md`, filesystem and unresolvable-cwd independence,
-//! broken stdout handling without panicking, and domain subcommand non-regression.
+//! Verifies every expected-value row in `docs/behaviors/help.md` for all eight supported
+//! subcommands (`deadlinks`, `validate`, `format`, `find`, `links`, `toc`, `help`, and `version`),
+//! every flow and requirement (`REQ-HLP-01` through `REQ-HLP-07`) in `docs/use-cases/show-help.md`,
+//! filesystem and unresolvable-cwd independence, broken stdout handling without panicking, and
+//! domain subcommand non-regression.
 
 mod common;
 
@@ -21,7 +21,7 @@ use crate::common::{UnreadableGuard, permission_bits_are_enforced, symlink};
 
 const OKFQ_BIN: &str = env!("CARGO_BIN_EXE_okfq");
 
-const SUPPORTED_SUBCOMMANDS: [&str; 7] = [
+const SUPPORTED_SUBCOMMANDS: [&str; 8] = [
     "deadlinks",
     "validate",
     "format",
@@ -29,6 +29,7 @@ const SUPPORTED_SUBCOMMANDS: [&str; 7] = [
     "links",
     "toc",
     "help",
+    "version",
 ];
 
 #[derive(Debug, PartialEq, Eq)]
@@ -146,6 +147,8 @@ fn global_help_forms_emit_identical_stdout_exit_0_and_empty_stderr() {
         "okfq <subcommand>",
         "--help",
         "-h",
+        "--version",
+        "-V",
         "deadlinks",
         "validate",
         "format",
@@ -153,6 +156,7 @@ fn global_help_forms_emit_identical_stdout_exit_0_and_empty_stderr() {
         "links",
         "toc",
         "help",
+        "version",
         "okfq help <subcommand>",
         "okfq <subcommand> --help",
     ] {
@@ -162,11 +166,6 @@ fn global_help_forms_emit_identical_stdout_exit_0_and_empty_stderr() {
             help_out.stdout
         );
     }
-
-    // `version`, `--version`, and `-V` are registered separately in #83.
-    assert!(!help_out.stdout.contains("version"));
-    assert!(!help_out.stdout.contains("--version"));
-    assert!(!help_out.stdout.contains("-V"));
 }
 
 // -----------------------------------------------------------------------------
@@ -174,12 +173,12 @@ fn global_help_forms_emit_identical_stdout_exit_0_and_empty_stderr() {
 // -----------------------------------------------------------------------------
 
 #[test]
-fn subcommand_help_forms_emit_identical_stdout_for_all_seven_subcommands() {
+fn subcommand_help_forms_emit_identical_stdout_for_all_eight_subcommands() {
     let temp = TempDir::new("help-subcommands");
     let global = run_okfq(["help"], Some(temp.path()));
     assert_help_success(&global);
 
-    let cases: [(&str, &[&str], bool); 7] = [
+    let cases: [(&str, &[&str], bool); 8] = [
         (
             "deadlinks",
             &[
@@ -295,7 +294,25 @@ fn subcommand_help_forms_emit_identical_stdout_for_all_seven_subcommands() {
                 "okfq <subcommand> --help",
                 "okfq <subcommand> -h",
                 "<subcommand>",
+                "version",
                 "default: global help",
+                "-h, --help",
+                "filesystem",
+                "current working directory",
+                "  0  ",
+                "  2  ",
+            ],
+            false,
+        ),
+        (
+            "version",
+            &[
+                "okfq version",
+                "okfq --version",
+                "okfq -V",
+                "okfq version <--help|-h>",
+                "semantic version",
+                "no options or positional arguments",
                 "-h, --help",
                 "filesystem",
                 "current working directory",
@@ -365,7 +382,15 @@ fn subcommand_help_forms_emit_identical_stdout_for_all_seven_subcommands() {
 fn unknown_help_topics_exit_2_with_diagnostic_and_empty_stdout() {
     let temp = TempDir::new("help-unknown-topics");
 
-    for topic in ["unknown", "", "DEADLINKS", "Validate", "Help", "version"] {
+    for topic in [
+        "unknown",
+        "",
+        "DEADLINKS",
+        "Validate",
+        "Help",
+        "VERSION",
+        "Version",
+    ] {
         let quoted = format!("'{topic}'");
         assert_invalid_help_invocation(
             &run_okfq(["help", topic], Some(temp.path())),
@@ -389,8 +414,11 @@ fn invalid_help_arguments_exit_2_with_diagnostic_and_empty_stdout() {
     let cases: &[(&[&str], &str)] = &[
         (&["help", "deadlinks", "extra"], "extra"),
         (&["help", "help", "extra"], "extra"),
+        (&["help", "version", "extra"], "extra"),
         (&["help", "--bundle", "./docs"], "--bundle"),
         (&["help", "--unknown"], "--unknown"),
+        (&["help", "--version"], "--version"),
+        (&["help", "-V"], "-V"),
         (&["help", "-"], "-"),
         (&["help", "--"], "--"),
         (&["help", "--help=foo"], "--help=foo"),
@@ -398,6 +426,8 @@ fn invalid_help_arguments_exit_2_with_diagnostic_and_empty_stdout() {
         (&["help", "deadlinks", "-h"], "-h"),
         (&["help", "help", "--help"], "--help"),
         (&["help", "help", "-h"], "-h"),
+        (&["help", "version", "--help"], "--help"),
+        (&["help", "version", "-h"], "-h"),
         (&["help", "--help", "extra"], "extra"),
         (&["help", "-h", "extra"], "extra"),
         (&["--help", "extra"], "extra"),
@@ -406,6 +436,8 @@ fn invalid_help_arguments_exit_2_with_diagnostic_and_empty_stdout() {
         (&["--help", "--help"], "--help"),
         (&["-h", "-h"], "-h"),
         (&["--help", "-h"], "-h"),
+        (&["--help", "--version"], "--version"),
+        (&["-h", "-V"], "-V"),
         (&["--help=foo"], "--help=foo"),
         (&["deadlinks", "--help", "extra"], "extra"),
         (&["deadlinks", "-h", "--bundle", "./docs"], "--bundle"),
@@ -426,6 +458,11 @@ fn invalid_help_arguments_exit_2_with_diagnostic_and_empty_stdout() {
         (&["toc", "--help", "constraints"], "constraints"),
         (&["toc", "constraints", "--help"], "--help"),
         (&["toc", "-h", "--depth", "0"], "--depth"),
+        (&["version", "--help", "extra"], "extra"),
+        (&["version", "-h", "extra"], "extra"),
+        (&["version", "--help", "--bundle", "./docs"], "--bundle"),
+        (&["version", "-h", "--bundle", "./docs"], "--bundle"),
+        (&["version", "--help=foo"], "--help=foo"),
     ];
 
     for (args, expected_token) in cases {
@@ -474,6 +511,8 @@ fn bare_okfq_exits_2_with_usage_diagnostic_guiding_to_help() {
             "okfq links [--bundle <path>] <concept>",
             "okfq toc [--bundle <path>] [<subdir>] [--depth <n>]",
             "okfq help [<subcommand>]",
+            "okfq version",
+            "okfq <--help|-h|--version|-V>",
             "okfq help",
         ],
     );
@@ -632,7 +671,7 @@ fn help_succeeds_and_matches_existing_directory_under_unresolvable_cwd() {
         vec!["deadlinks", "--help", "extra"],
         vec![],
     ];
-    for subcommand in ["format", "links", "toc", "help"] {
+    for subcommand in ["format", "links", "toc", "help", "version"] {
         all_cases.push(vec!["help", subcommand]);
         all_cases.push(vec![subcommand, "--help"]);
         all_cases.push(vec![subcommand, "-h"]);
@@ -714,6 +753,9 @@ fn broken_stdout_reports_operational_error_on_stderr_without_panicking() {
         &["help", "deadlinks"][..],
         &["toc", "--help"][..],
         &["help", "-h"][..],
+        &["help", "version"][..],
+        &["version", "--help"][..],
+        &["version", "-h"][..],
     ] {
         let (reader, writer) = io::pipe().expect("OS pipe must be creatable");
         drop(reader);

@@ -3,7 +3,8 @@
 //! `okfq find [--bundle <path>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale]`,
 //! `okfq links [--bundle <path>] <concept> [--depth <n>] [--direction <dir>] [--edge <kind>]`,
 //! `okfq toc [--bundle <path>] [<subdir>] [--depth <n>]`,
-//! and `okfq help [<subcommand>]` / `--help` / `-h`.
+//! `okfq help [<subcommand>]` / `--help` / `-h`,
+//! and `okfq version` / `--version` / `-V`.
 
 use std::error::Error;
 use std::ffi::{OsStr, OsString};
@@ -23,7 +24,8 @@ usage: okfq <deadlinks|validate> [--bundle <path>]
        okfq links [--bundle <path>] <concept> [--depth <n>] [--direction <dir>] [--edge <kind>]
        okfq toc [--bundle <path>] [<subdir>] [--depth <n>]
        okfq help [<subcommand>]
-       okfq <--help|-h>
+       okfq version
+       okfq <--help|-h|--version|-V>
 Run 'okfq help' for more information.";
 
 /// Parsed `okfq` CLI command.
@@ -64,6 +66,9 @@ pub enum Command {
     /// (`topic == Some(...)`) without accessing the filesystem or resolving the current working
     /// directory.
     Help { topic: Option<HelpTopic> },
+    /// Display the installed `okfq` semantic version (`okfq <version>`) without accessing the
+    /// filesystem or resolving the current working directory.
+    Version,
 }
 
 /// Typed CLI argument-parsing error for invalid invocations.
@@ -104,18 +109,18 @@ impl fmt::Display for UsageError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::MissingCommand => f.write_str(
-                "missing subcommand (expected 'deadlinks', 'validate', 'format', 'find', 'links', 'toc', or 'help')",
+                "missing subcommand (expected 'deadlinks', 'validate', 'format', 'find', 'links', 'toc', 'help', or 'version')",
             ),
             Self::UnknownCommand { command } => {
                 write!(
                     f,
-                    "unknown subcommand '{command}' (expected 'deadlinks', 'validate', 'format', 'find', 'links', 'toc', or 'help')"
+                    "unknown subcommand '{command}' (expected 'deadlinks', 'validate', 'format', 'find', 'links', 'toc', 'help', or 'version')"
                 )
             }
             Self::UnknownHelpTopic { topic } => {
                 write!(
                     f,
-                    "unknown help topic '{topic}' (expected 'deadlinks', 'validate', 'format', 'find', 'links', 'toc', or 'help')"
+                    "unknown help topic '{topic}' (expected 'deadlinks', 'validate', 'format', 'find', 'links', 'toc', 'help', or 'version')"
                 )
             }
             Self::MissingBundlePath => f.write_str("missing value for --bundle path"),
@@ -148,13 +153,14 @@ impl Error for UsageError {}
 /// `okfq find [--bundle <path>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale]`,
 /// `okfq links [--bundle <path>] <concept> [--depth <n>] [--direction <dir>] [--edge <kind>]`,
 /// `okfq toc [--bundle <path>] [<subdir>] [--depth <n>]`,
-/// and `okfq help [<subcommand>]` / `--help` / `-h`.
+/// `okfq help [<subcommand>]` / `--help` / `-h`,
+/// and `okfq version` / `--version` / `-V`.
 ///
 /// Supports both `--flag <value>` and `--flag=<value>` forms for value-taking options, accepts
 /// options and positional arguments (`<concept>` for `links`, `<subdir>` for `toc`) in any order
 /// after the subcommand, preserves raw OS path bytes for `--bundle`, handles `help`, `--help`,
-/// and `-h` without accessing the filesystem, and reports non-UTF-8 text values and invalid usage
-/// as typed [`UsageError`] values without panicking.
+/// `-h`, `version`, `--version`, and `-V` without accessing the filesystem, and reports non-UTF-8
+/// text values and invalid usage as typed [`UsageError`] values without panicking.
 pub fn parse_args<I>(args: I) -> Result<Command, UsageError>
 where
     I: IntoIterator<Item = OsString>,
@@ -172,8 +178,21 @@ where
         return Ok(Command::Help { topic: None });
     }
 
+    if is_version_flag(&subcommand) {
+        parse_no_more_args(&mut iter)?;
+        return Ok(Command::Version);
+    }
+
     if subcommand == OsStr::new("help") {
         return parse_help_args(&mut iter);
+    }
+
+    if subcommand == OsStr::new("version") {
+        if let Some(help) = try_parse_subcommand_help(HelpTopic::Version, &mut iter)? {
+            return Ok(help);
+        }
+        parse_no_more_args(&mut iter)?;
+        return Ok(Command::Version);
     }
 
     if subcommand == OsStr::new("deadlinks") {
@@ -217,6 +236,10 @@ where
 
 fn is_help_flag(arg: &OsStr) -> bool {
     arg == OsStr::new("--help") || arg == OsStr::new("-h")
+}
+
+fn is_version_flag(arg: &OsStr) -> bool {
+    arg == OsStr::new("--version") || arg == OsStr::new("-V")
 }
 
 fn parse_no_more_args<I>(iter: &mut I) -> Result<(), UsageError>
@@ -1807,7 +1830,7 @@ mod tests {
     }
 
     #[test]
-    fn parses_global_and_subcommand_help_forms_for_all_seven_subcommands() {
+    fn parses_global_and_subcommand_help_forms_for_all_eight_subcommands() {
         for argv in [
             vec!["okfq", "help"],
             vec!["okfq", "--help"],
@@ -1828,6 +1851,7 @@ mod tests {
             ("links", HelpTopic::Links),
             ("toc", HelpTopic::Toc),
             ("help", HelpTopic::Help),
+            ("version", HelpTopic::Version),
         ] {
             assert_eq!(
                 parse_args(os_args(&["okfq", "help", name])),
@@ -1865,8 +1889,8 @@ mod tests {
 
     #[test]
     fn rejects_unknown_help_topics_and_invalid_help_arguments() {
-        // Unknown topics passed to `okfq help <unknown>` (including empty, uppercase, `version`).
-        for unknown in ["unknown", "", "DEADLINKS", "Help", "version"] {
+        // Unknown topics passed to `okfq help <unknown>` (including empty and case-mismatched).
+        for unknown in ["unknown", "", "DEADLINKS", "Help", "VERSION", "Version"] {
             let err = parse_args(os_args(&["okfq", "help", unknown]))
                 .expect_err("unknown help topic must fail");
             assert_eq!(
@@ -1879,7 +1903,7 @@ mod tests {
         }
 
         // Unknown subcommands before `--help` or `-h`.
-        for unknown in ["unknown", "", "DEADLINKS", "version"] {
+        for unknown in ["unknown", "", "DEADLINKS", "VERSION", "Version", "-v"] {
             for flag in ["--help", "-h"] {
                 let err = parse_args(os_args(&["okfq", unknown, flag]))
                     .expect_err("unknown subcommand before help flag must fail");
@@ -1897,14 +1921,19 @@ mod tests {
         for (argv, bad_arg) in [
             (vec!["okfq", "help", "deadlinks", "extra"], "extra"),
             (vec!["okfq", "help", "help", "extra"], "extra"),
+            (vec!["okfq", "help", "version", "extra"], "extra"),
             (vec!["okfq", "help", "--bundle", "./docs"], "--bundle"),
             (vec!["okfq", "help", "--unknown"], "--unknown"),
+            (vec!["okfq", "help", "--version"], "--version"),
+            (vec!["okfq", "help", "-V"], "-V"),
             (vec!["okfq", "help", "-"], "-"),
             (vec!["okfq", "help", "--"], "--"),
             (vec!["okfq", "help", "--help=foo"], "--help=foo"),
             (vec!["okfq", "help", "deadlinks", "--help"], "--help"),
             (vec!["okfq", "help", "deadlinks", "-h"], "-h"),
             (vec!["okfq", "help", "help", "--help"], "--help"),
+            (vec!["okfq", "help", "version", "--help"], "--help"),
+            (vec!["okfq", "help", "version", "-h"], "-h"),
             (vec!["okfq", "help", "--help", "extra"], "extra"),
             (vec!["okfq", "help", "-h", "extra"], "extra"),
             (vec!["okfq", "--help", "extra"], "extra"),
@@ -1913,6 +1942,8 @@ mod tests {
             (vec!["okfq", "--help", "--help"], "--help"),
             (vec!["okfq", "-h", "-h"], "-h"),
             (vec!["okfq", "--help", "-h"], "-h"),
+            (vec!["okfq", "--help", "--version"], "--version"),
+            (vec!["okfq", "-h", "-V"], "-V"),
             (vec!["okfq", "--help=foo"], "--help=foo"),
             (vec!["okfq", "deadlinks", "--help", "extra"], "extra"),
             (
@@ -1940,12 +1971,204 @@ mod tests {
             ),
             (vec!["okfq", "toc", "constraints", "--help"], "--help"),
             (vec!["okfq", "toc", "-h", "--depth", "0"], "--depth"),
+            (vec!["okfq", "version", "--help", "extra"], "extra"),
+            (vec!["okfq", "version", "-h", "extra"], "extra"),
+            (
+                vec!["okfq", "version", "--help", "--bundle", "./docs"],
+                "--bundle",
+            ),
+            (
+                vec!["okfq", "version", "-h", "--bundle", "./docs"],
+                "--bundle",
+            ),
+            (vec!["okfq", "version", "--help=foo"], "--help=foo"),
         ] {
             let err = parse_args(os_args(&argv)).expect_err("invalid help invocation must fail");
             assert!(
                 err.to_string().contains(bad_arg),
                 "diagnostic '{err}' for {argv:?} must name '{bad_arg}'"
             );
+        }
+    }
+
+    #[test]
+    fn parses_version_forms_case_sensitively_and_preserves_flag_values_on_other_subcommands() {
+        for argv in [
+            vec!["okfq", "version"],
+            vec!["okfq", "--version"],
+            vec!["okfq", "-V"],
+        ] {
+            assert_eq!(
+                parse_args(os_args(&argv)),
+                Ok(Command::Version),
+                "expected Command::Version for {argv:?}"
+            );
+        }
+
+        // Value-taking flags on other subcommands preserve `--version` and `-V` as values.
+        assert_eq!(
+            parse_args(os_args(&[
+                "okfq",
+                "find",
+                "--match",
+                "--version",
+                "--tag",
+                "-V",
+            ])),
+            Ok(Command::Find {
+                bundle: None,
+                query: RawFindQuery {
+                    tags: vec!["-V".into()],
+                    match_pattern: Some("--version".into()),
+                    ..RawFindQuery::default()
+                },
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "deadlinks", "--bundle", "--version"])),
+            Ok(Command::Deadlinks {
+                bundle: Some(PathBuf::from("--version")),
+            })
+        );
+    }
+
+    #[test]
+    fn rejects_case_mismatched_and_invalid_version_invocations() {
+        // Case-mismatched or malformed top-level version forms are not version invocations.
+        for bad_cmd in [
+            "-v",
+            "--VERSION",
+            "VERSION",
+            "Version",
+            "--Version",
+            "--version=0.1.0",
+            "-V=0.1.0",
+        ] {
+            let err = parse_args(os_args(&["okfq", bad_cmd]))
+                .expect_err("case-mismatched version form must fail");
+            assert_eq!(
+                err,
+                UsageError::UnknownCommand {
+                    command: bad_cmd.into(),
+                }
+            );
+            assert!(err.to_string().contains(&format!("'{bad_cmd}'")));
+        }
+
+        // Extra arguments or flags on any version invocation.
+        for (argv, bad_arg) in [
+            (vec!["okfq", "version", "extra"], "extra"),
+            (vec!["okfq", "--version", "extra"], "extra"),
+            (vec!["okfq", "-V", "extra"], "extra"),
+            (vec!["okfq", "version", "--bundle", "./docs"], "--bundle"),
+            (vec!["okfq", "version", "--unknown"], "--unknown"),
+            (vec!["okfq", "version", "--version"], "--version"),
+            (vec!["okfq", "version", "-V"], "-V"),
+            (vec!["okfq", "version", "-"], "-"),
+            (vec!["okfq", "version", "--"], "--"),
+            (vec!["okfq", "version", "--help", "extra"], "extra"),
+            (vec!["okfq", "version", "-h", "extra"], "extra"),
+            (
+                vec!["okfq", "version", "--help", "--bundle", "./docs"],
+                "--bundle",
+            ),
+            (
+                vec!["okfq", "version", "-h", "--bundle", "./docs"],
+                "--bundle",
+            ),
+            (vec!["okfq", "version", "--help=foo"], "--help=foo"),
+            (vec!["okfq", "--version", "--help"], "--help"),
+            (vec!["okfq", "--version", "-h"], "-h"),
+            (vec!["okfq", "-V", "--help"], "--help"),
+            (vec!["okfq", "-V", "-h"], "-h"),
+            (vec!["okfq", "--version", "-V"], "-V"),
+            (vec!["okfq", "-V", "--version"], "--version"),
+            (vec!["okfq", "--version", "--version"], "--version"),
+            (vec!["okfq", "-V", "-V"], "-V"),
+            (vec!["okfq", "--version", "--bundle", "./docs"], "--bundle"),
+            (vec!["okfq", "-V", "--bundle", "./docs"], "--bundle"),
+        ] {
+            let err = parse_args(os_args(&argv)).expect_err("invalid version invocation must fail");
+            assert_eq!(
+                err,
+                UsageError::UnexpectedArgument {
+                    argument: bad_arg.into(),
+                },
+                "unexpected error variant for {argv:?}"
+            );
+            assert!(
+                err.to_string().contains(bad_arg),
+                "diagnostic '{err}' for {argv:?} must name '{bad_arg}'"
+            );
+        }
+
+        // Top-level version flags are rejected as unexpected arguments on other subcommands.
+        for subcommand in [
+            "deadlinks",
+            "validate",
+            "format",
+            "find",
+            "links",
+            "toc",
+            "help",
+        ] {
+            for flag in ["--version", "-V"] {
+                assert_eq!(
+                    parse_args(os_args(&["okfq", subcommand, flag])),
+                    Err(UsageError::UnexpectedArgument {
+                        argument: flag.into(),
+                    }),
+                    "{subcommand} must reject {flag}"
+                );
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_non_utf8_version_arguments_without_panicking() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let raw_extra = OsStr::from_bytes(b"extra-\xff");
+        let raw_flag = OsStr::from_bytes(b"--flag-\xff");
+
+        for argv in [
+            vec![
+                OsString::from("okfq"),
+                OsString::from("version"),
+                raw_extra.to_os_string(),
+            ],
+            vec![
+                OsString::from("okfq"),
+                OsString::from("version"),
+                raw_flag.to_os_string(),
+            ],
+            vec![
+                OsString::from("okfq"),
+                OsString::from("--version"),
+                raw_extra.to_os_string(),
+            ],
+            vec![
+                OsString::from("okfq"),
+                OsString::from("-V"),
+                raw_extra.to_os_string(),
+            ],
+            vec![
+                OsString::from("okfq"),
+                OsString::from("version"),
+                OsString::from("--help"),
+                raw_extra.to_os_string(),
+            ],
+            vec![
+                OsString::from("okfq"),
+                OsString::from("version"),
+                OsString::from("-h"),
+                raw_extra.to_os_string(),
+            ],
+        ] {
+            let err = parse_args(argv).expect_err("non-UTF-8 version arg must fail");
+            assert!(matches!(err, UsageError::UnexpectedArgument { .. }));
         }
     }
 

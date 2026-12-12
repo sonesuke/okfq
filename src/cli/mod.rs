@@ -3,17 +3,18 @@
 //! `okfq find [--bundle <path>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale]`,
 //! `okfq links [--bundle <path>] <concept> [--depth <n>] [--direction <dir>] [--edge <kind>]`,
 //! `okfq toc [--bundle <path>] [<subdir>] [--depth <n>]`,
-//! and `okfq help [<subcommand>]` / `--help` / `-h`
+//! `okfq help [<subcommand>]` / `--help` / `-h`,
+//! and `okfq version` / `--version` / `-V`
 //! to `okfq::bundle` and `okfq::core`.
 //!
 //! This adapter handles command-line argument parsing, static global and subcommand help rendering
-//! (without accessing the filesystem or resolving the current working directory), resolving
-//! omitted `--bundle` to the current working directory (`.`), reading the current UTC timestamp
-//! once per `find` invocation via `std::time::SystemTime::now()`, delegating read-only bundle
-//! loading, pure core checking / formatting / filtering / graph traversal / TOC rendering, and
-//! scoped bundle-confined writing (solely in `format` write mode) to the library, formatting
-//! output to standard output and operational errors to standard error, and mapping outcomes to
-//! exit statuses `0`, `1`, and `2` without panicking.
+//! and compile-time semantic version rendering (without accessing the filesystem or resolving the
+//! current working directory), resolving omitted `--bundle` to the current working directory (`.`),
+//! reading the current UTC timestamp once per `find` invocation via `std::time::SystemTime::now()`,
+//! delegating read-only bundle loading, pure core checking / formatting / filtering / graph
+//! traversal / TOC rendering, and scoped bundle-confined writing (solely in `format` write mode)
+//! to the library, formatting output to standard output and operational errors to standard error,
+//! and mapping outcomes to exit statuses `0`, `1`, and `2` without panicking.
 
 mod args;
 mod help;
@@ -39,6 +40,10 @@ use crate::cli::args::{Command, USAGE, UsageError, parse_args};
 use crate::cli::help::render_help;
 
 const NANOS_PER_SECOND: u32 = 1_000_000_000;
+
+/// Compile-time single source of truth for `okfq version`, `okfq --version`, and `okfq -V`
+/// output, derived directly from `Cargo.toml` package metadata.
+const VERSION_OUTPUT: &str = concat!(env!("CARGO_PKG_NAME"), " ", env!("CARGO_PKG_VERSION"), "\n");
 
 /// Exit status when the command succeeds with no blocking findings (or warnings only for
 /// `validate`).
@@ -88,6 +93,7 @@ enum CommandOutcome {
     Links(Vec<String>),
     Toc(String),
     Help(&'static str),
+    Version(&'static str),
 }
 
 /// Validated bundle root and in-memory snapshot loaded for one CLI invocation.
@@ -185,8 +191,9 @@ impl Error for CliError {
 /// Returns `Ok(ExitCode)` with status `0` (no blocking findings, including `validate` warnings
 /// written to `stdout`, `format` write mode when all in-bundle `.md` files format cleanly, every
 /// valid `find` or `links` invocation with zero or more concept paths written to `stdout`, every
-/// valid `toc` invocation with a nested Markdown bullet list or empty `stdout`, and every valid
-/// `help` / `--help` / `-h` invocation writing help text to `stdout`),
+/// valid `toc` invocation with a nested Markdown bullet list or empty `stdout`, every valid
+/// `help` / `--help` / `-h` invocation writing help text to `stdout`, and every valid
+/// `version` / `--version` / `-V` invocation writing the semantic version line to `stdout`),
 /// `1` (blocking findings written to `stdout`: broken links for `deadlinks`, conformance errors
 /// alongside any warnings for `validate`, unformatted files in `format --check`, or formatting
 /// errors for `format`), or `2` (operational, `find` / `links` / `toc` query, or CLI usage
@@ -254,6 +261,7 @@ where
         }
         CommandOutcome::Toc(rendered) => emit_text(&rendered, "table of contents", stdout, stderr),
         CommandOutcome::Help(rendered) => emit_text(rendered, "help text", stdout, stderr),
+        CommandOutcome::Version(rendered) => emit_text(rendered, "version output", stdout, stderr),
     }
 }
 
@@ -330,6 +338,7 @@ where
             Ok(CommandOutcome::Toc(rendered))
         }
         Command::Help { topic } => Ok(CommandOutcome::Help(render_help(topic))),
+        Command::Version => Ok(CommandOutcome::Version(VERSION_OUTPUT)),
     }
 }
 
@@ -573,6 +582,7 @@ mod tests {
             "links",
             "toc",
             "help",
+            "version",
         ] {
             let mut stdout = Vec::new();
             let mut stderr = Vec::new();
@@ -595,6 +605,8 @@ mod tests {
             assert!(err_text.contains("okfq links [--bundle <path>] <concept>"));
             assert!(err_text.contains("okfq toc [--bundle <path>] [<subdir>] [--depth <n>]"));
             assert!(err_text.contains("okfq help [<subcommand>]"));
+            assert!(err_text.contains("okfq version"));
+            assert!(err_text.contains("okfq <--help|-h|--version|-V>"));
             assert!(err_text.contains("Run 'okfq help' for more information."));
         }
     }
@@ -1289,7 +1301,7 @@ mod tests {
             );
         }
 
-        // 2. All 7 subcommand help forms (`help <cmd>`, `<cmd> --help`, `<cmd> -h`) produce
+        // 2. All 8 subcommand help forms (`help <cmd>`, `<cmd> --help`, `<cmd> -h`) produce
         //    byte-for-byte identical stdout per topic, exit 0, empty stderr, and never call
         //    `get_cwd` or `get_now`.
         for (name, topic) in [
@@ -1300,6 +1312,7 @@ mod tests {
             ("links", HelpTopic::Links),
             ("toc", HelpTopic::Toc),
             ("help", HelpTopic::Help),
+            ("version", HelpTopic::Version),
         ] {
             let expected = render_subcommand_help(topic);
             for argv in [
@@ -1346,10 +1359,11 @@ mod tests {
         for (argv, expected_needle) in [
             (vec!["okfq"], "missing subcommand"),
             (vec!["okfq", "help", "unknown"], "'unknown'"),
-            (vec!["okfq", "help", "version"], "'version'"),
+            (vec!["okfq", "help", "VERSION"], "'VERSION'"),
             (vec!["okfq", "unknown", "--help"], "'unknown'"),
             (vec!["okfq", "unknown", "-h"], "'unknown'"),
             (vec!["okfq", "help", "deadlinks", "extra"], "'extra'"),
+            (vec!["okfq", "help", "version", "extra"], "'extra'"),
             (vec!["okfq", "help", "--bundle", "./docs"], "'--bundle'"),
             (vec!["okfq", "--help", "extra"], "'extra'"),
             (vec!["okfq", "deadlinks", "--help", "extra"], "'extra'"),
@@ -1358,6 +1372,7 @@ mod tests {
                 "'--bundle'",
             ),
             (vec!["okfq", "help", "--help", "extra"], "'extra'"),
+            (vec!["okfq", "version", "--help", "extra"], "'extra'"),
         ] {
             let cwd_called = AtomicBool::new(false);
             let now_called = AtomicBool::new(false);
@@ -1408,6 +1423,9 @@ mod tests {
             vec!["okfq", "help", "deadlinks"],
             vec!["okfq", "toc", "--help"],
             vec!["okfq", "help", "-h"],
+            vec!["okfq", "help", "version"],
+            vec!["okfq", "version", "--help"],
+            vec!["okfq", "version", "-h"],
         ] {
             let mut err_buf = Vec::new();
             let code = run_with_env(
@@ -1428,6 +1446,207 @@ mod tests {
         let mut ok_stdout = Vec::new();
         let err_write_fail = run_with_env(
             os_args(&["okfq", "help", "unknown"]),
+            || Err(io::Error::new(io::ErrorKind::NotFound, "cwd must not run")),
+            || Err(SystemClockError::OutOfRange),
+            &mut ok_stdout,
+            &mut FailingWriter,
+        );
+        assert!(err_write_fail.is_err());
+        assert!(ok_stdout.is_empty());
+    }
+
+    #[test]
+    fn version_never_invokes_current_dir_or_clock_and_handles_invalid_forms_and_broken_stdout() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        use crate::cli::help::{HelpTopic, render_subcommand_help};
+
+        let expected_version =
+            format!("{} {}\n", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
+
+        // 1. All three version invocation forms produce byte-for-byte identical single-line
+        //    output matching `Cargo.toml` metadata, exit 0, empty stderr, and never call
+        //    `get_cwd` or `get_now`.
+        for argv in [
+            vec!["okfq", "version"],
+            vec!["okfq", "--version"],
+            vec!["okfq", "-V"],
+        ] {
+            let cwd_called = AtomicBool::new(false);
+            let now_called = AtomicBool::new(false);
+            let mut stdout = Vec::new();
+            let mut stderr = Vec::new();
+            let code = run_with_env(
+                os_args(&argv),
+                || {
+                    cwd_called.store(true, Ordering::SeqCst);
+                    Err(io::Error::new(io::ErrorKind::NotFound, "cwd must not run"))
+                },
+                || {
+                    now_called.store(true, Ordering::SeqCst);
+                    Err(SystemClockError::OutOfRange)
+                },
+                &mut stdout,
+                &mut stderr,
+            )
+            .expect("writing version output to Vec must succeed");
+
+            assert_eq!(code, ExitCode::from(EXIT_OK));
+            assert!(
+                !cwd_called.load(Ordering::SeqCst),
+                "cwd called for {argv:?}"
+            );
+            assert!(
+                !now_called.load(Ordering::SeqCst),
+                "now called for {argv:?}"
+            );
+            assert!(stderr.is_empty());
+            assert_eq!(
+                String::from_utf8(stdout).expect("UTF-8 stdout"),
+                expected_version
+            );
+        }
+
+        // 2. `okfq version --help`, `okfq version -h`, and `okfq help version` produce
+        //    byte-for-byte identical `version` subcommand help, exit 0, empty stderr, and never
+        //    call `get_cwd` or `get_now`.
+        let expected_help = render_subcommand_help(HelpTopic::Version);
+        for argv in [
+            vec!["okfq", "version", "--help"],
+            vec!["okfq", "version", "-h"],
+            vec!["okfq", "help", "version"],
+        ] {
+            let cwd_called = AtomicBool::new(false);
+            let now_called = AtomicBool::new(false);
+            let mut stdout = Vec::new();
+            let mut stderr = Vec::new();
+            let code = run_with_env(
+                os_args(&argv),
+                || {
+                    cwd_called.store(true, Ordering::SeqCst);
+                    Err(io::Error::new(io::ErrorKind::NotFound, "cwd must not run"))
+                },
+                || {
+                    now_called.store(true, Ordering::SeqCst);
+                    Err(SystemClockError::OutOfRange)
+                },
+                &mut stdout,
+                &mut stderr,
+            )
+            .expect("writing version help to Vec must succeed");
+
+            assert_eq!(code, ExitCode::from(EXIT_OK));
+            assert!(
+                !cwd_called.load(Ordering::SeqCst),
+                "cwd called for {argv:?}"
+            );
+            assert!(
+                !now_called.load(Ordering::SeqCst),
+                "now called for {argv:?}"
+            );
+            assert!(stderr.is_empty());
+            assert_eq!(
+                String::from_utf8(stdout).expect("UTF-8 stdout"),
+                expected_help
+            );
+        }
+
+        // 3. Case-mismatched and invalid version invocations exit 2 with empty stdout, stderr
+        //    naming the offending argument/flag and guiding to `okfq help`, and never call
+        //    `get_cwd` or `get_now`.
+        for (argv, expected_needle) in [
+            (vec!["okfq", "-v"], "'-v'"),
+            (vec!["okfq", "--VERSION"], "'--VERSION'"),
+            (vec!["okfq", "VERSION"], "'VERSION'"),
+            (vec!["okfq", "version", "extra"], "'extra'"),
+            (vec!["okfq", "--version", "extra"], "'extra'"),
+            (vec!["okfq", "-V", "extra"], "'extra'"),
+            (vec!["okfq", "version", "--bundle", "./docs"], "'--bundle'"),
+            (vec!["okfq", "version", "--version"], "'--version'"),
+            (vec!["okfq", "version", "-V"], "'-V'"),
+            (vec!["okfq", "--version", "--help"], "'--help'"),
+            (vec!["okfq", "--version", "-h"], "'-h'"),
+            (vec!["okfq", "-V", "--help"], "'--help'"),
+            (vec!["okfq", "-V", "-h"], "'-h'"),
+            (vec!["okfq", "--version", "-V"], "'-V'"),
+            (vec!["okfq", "-V", "--version"], "'--version'"),
+            (
+                vec!["okfq", "--version", "--bundle", "./docs"],
+                "'--bundle'",
+            ),
+            (vec!["okfq", "version", "--help", "extra"], "'extra'"),
+            (vec!["okfq", "version", "-h", "extra"], "'extra'"),
+            (
+                vec!["okfq", "version", "--help", "--bundle", "./docs"],
+                "'--bundle'",
+            ),
+        ] {
+            let cwd_called = AtomicBool::new(false);
+            let now_called = AtomicBool::new(false);
+            let mut stdout = Vec::new();
+            let mut stderr = Vec::new();
+            let code = run_with_env(
+                os_args(&argv),
+                || {
+                    cwd_called.store(true, Ordering::SeqCst);
+                    Err(io::Error::new(io::ErrorKind::NotFound, "cwd must not run"))
+                },
+                || {
+                    now_called.store(true, Ordering::SeqCst);
+                    Err(SystemClockError::OutOfRange)
+                },
+                &mut stdout,
+                &mut stderr,
+            )
+            .expect("writing diagnostic to Vec stderr must succeed");
+
+            assert_eq!(code, ExitCode::from(EXIT_OPERATIONAL_ERROR));
+            assert!(
+                !cwd_called.load(Ordering::SeqCst),
+                "cwd called for {argv:?}"
+            );
+            assert!(
+                !now_called.load(Ordering::SeqCst),
+                "now called for {argv:?}"
+            );
+            assert!(stdout.is_empty());
+            let err_text = String::from_utf8(stderr).expect("UTF-8 stderr");
+            assert!(
+                err_text.contains(expected_needle),
+                "stderr for {argv:?} must contain {expected_needle:?}: {err_text}"
+            );
+            assert!(
+                err_text.contains("okfq help"),
+                "stderr for {argv:?} must guide to `okfq help`: {err_text}"
+            );
+        }
+
+        // 4. Broken stdout while writing version output returns exit 2 with a stderr diagnostic
+        //    without panicking, and broken stderr propagates `Err` without panicking.
+        for argv in [
+            vec!["okfq", "version"],
+            vec!["okfq", "--version"],
+            vec!["okfq", "-V"],
+        ] {
+            let mut err_buf = Vec::new();
+            let code = run_with_env(
+                os_args(&argv),
+                || Err(io::Error::new(io::ErrorKind::NotFound, "cwd must not run")),
+                || Err(SystemClockError::OutOfRange),
+                &mut FailingWriter,
+                &mut err_buf,
+            )
+            .expect("writing broken-stdout diagnostic to Vec stderr must succeed");
+
+            assert_eq!(code, ExitCode::from(EXIT_OPERATIONAL_ERROR));
+            let err_text = String::from_utf8(err_buf).expect("UTF-8 stderr");
+            assert!(err_text.contains("version output"));
+            assert!(err_text.contains("broken pipe"));
+        }
+
+        let mut ok_stdout = Vec::new();
+        let err_write_fail = run_with_env(
+            os_args(&["okfq", "version", "extra"]),
             || Err(io::Error::new(io::ErrorKind::NotFound, "cwd must not run")),
             || Err(SystemClockError::OutOfRange),
             &mut ok_stdout,
