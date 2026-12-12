@@ -1,0 +1,530 @@
+//! Static global and subcommand help rendering for `okfq`.
+//!
+//! All help pages are compile-time static UTF-8 strings terminated by LF. Rendering performs zero
+//! filesystem operations, never resolves the current working directory, never reads the system
+//! clock, and produces deterministic byte-for-byte identical output across repeated invocations.
+
+use std::ffi::OsStr;
+
+/// Supported `okfq` subcommands with dedicated subcommand help pages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HelpTopic {
+    /// `okfq deadlinks`
+    Deadlinks,
+    /// `okfq validate`
+    Validate,
+    /// `okfq format`
+    Format,
+    /// `okfq find`
+    Find,
+    /// `okfq links`
+    Links,
+    /// `okfq toc`
+    Toc,
+    /// `okfq help`
+    Help,
+}
+
+impl HelpTopic {
+    /// Parses a case-sensitive lowercase ASCII subcommand name into a [`HelpTopic`].
+    #[must_use]
+    pub fn from_os_str(arg: &OsStr) -> Option<Self> {
+        match arg.to_str()? {
+            "deadlinks" => Some(Self::Deadlinks),
+            "validate" => Some(Self::Validate),
+            "format" => Some(Self::Format),
+            "find" => Some(Self::Find),
+            "links" => Some(Self::Links),
+            "toc" => Some(Self::Toc),
+            "help" => Some(Self::Help),
+            _ => None,
+        }
+    }
+}
+
+const GLOBAL_HELP: &str = "\
+okfq - CLI toolkit for Open Knowledge Format (OKF v0.3) bundles
+
+Usage:
+  okfq <subcommand> [options] [args]
+  okfq [--help | -h]
+
+Subcommands:
+  deadlinks  Check in-bundle Markdown links and OKF path fields (read-only)
+  validate   Check OKF v0.3 bundle conformance and report errors and warnings (read-only)
+  format     Format YAML 1.2 frontmatter and Markdown bodies with UAX #11 GFM tables
+  find       List concepts matching tag, type, field, text/regex, status, trust, or stale filters (read-only)
+  links      Traverse concept-to-concept Markdown link and OKF path-field edges (read-only)
+  toc        Display a nested Markdown table of contents for a bundle or subdirectory (read-only)
+  help       Display global CLI usage or subcommand-specific help
+
+Options:
+  -h, --help  Display this global help message and exit
+
+Run 'okfq help <subcommand>' or 'okfq <subcommand> --help' for subcommand details.
+";
+
+const DEADLINKS_HELP: &str = "\
+okfq deadlinks - Check in-bundle Markdown links and OKF path fields
+
+Usage:
+  okfq deadlinks [--bundle <path>]
+  okfq deadlinks <--help|-h>
+
+Summary:
+  Read-only verification of in-bundle CommonMark links and OKF path fields
+  (resource, sources[].resource, computation, executor.resource,
+  attester.resource, and superseded_by) under the bundle root. External URLs,
+  scope descriptors, paths resolving outside the bundle root, dot-paths, and
+  external-target symbolic links are excluded.
+
+Options:
+  --bundle <path>  Bundle root directory (default: .)
+  -h, --help       Display help for deadlinks and exit
+
+Exit Status:
+  0  No broken in-bundle links or OKF path fields found
+  1  One or more broken in-bundle links or OKF path fields reported on stdout
+  2  Operational or CLI usage error reported on stderr
+";
+
+const VALIDATE_HELP: &str = "\
+okfq validate - Check OKF v0.3 bundle conformance
+
+Usage:
+  okfq validate [--bundle <path>]
+  okfq validate <--help|-h>
+
+Summary:
+  Read-only OKF v0.3 bundle conformance check reporting conformance errors and
+  non-blocking warnings (frontmatter syntax, duplicate keys, reserved index.md
+  and log.md rules, non-concept .md files, required entry keys, timestamps,
+  field shapes, and vocabulary values) under the bundle root.
+
+Options:
+  --bundle <path>  Bundle root directory (default: .)
+  -h, --help       Display help for validate and exit
+
+Exit Status:
+  0  Bundle is conformant (no conformance errors; warnings may be reported on stdout)
+  1  One or more conformance errors reported on stdout
+  2  Operational or CLI usage error reported on stderr
+";
+
+const FORMAT_HELP: &str = "\
+okfq format - Format YAML 1.2 frontmatter and Markdown bodies in an OKF bundle
+
+Usage:
+  okfq format [--bundle <path>] [--check]
+  okfq format <--help|-h>
+
+Summary:
+  Formats in-bundle .md files under the bundle root with canonical YAML 1.2
+  frontmatter and safe Markdown body normalization including Unicode UAX #11
+  East Asian Width aligned GFM tables. By default (write mode), overwrites
+  only valid in-bundle .md files whose formatted bytes differ; with --check
+  (check mode), verifies formatting strictly read-only without modifying files.
+
+Options:
+  --bundle <path>  Bundle root directory (default: .)
+  --check          Check formatting read-only without modifying files (default: write mode)
+  -h, --help       Display help for format and exit
+
+Exit Status:
+  0  All in-bundle .md files formatted cleanly (write mode) or already formatted (check mode)
+  1  Unformatted files (--check) or formatting errors reported on stdout
+  2  Operational or CLI usage error reported on stderr
+";
+
+const FIND_HELP: &str = "\
+okfq find - List concepts in an OKF v0.3 bundle matching filter predicates
+
+Usage:
+  okfq find [--bundle <path>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale]
+  okfq find <--help|-h>
+
+Summary:
+  Read-only concept search listing bundle-relative paths of concepts matching
+  every given filter, sorted ascending by Unicode code point, one path per line
+  on stdout. Different filter flags combine with AND.
+
+Options:
+  --bundle <path>        Bundle root directory (default: .)
+  --tag <tag>            Require exact tag in tags; repeatable, AND (default: none)
+  --type <type>          Match exact concept type; repeatable, OR (default: none)
+  --where <field=value>  Require frontmatter key or dotted path equality; repeatable, AND (default: none)
+  --match <pattern>      Match title, description, or body text; at most once (default: none)
+  --regex                Treat --match <pattern> as a regular expression; requires --match (default: case-insensitive substring)
+  --status <status>      Match effective status (absent status defaults to stable) (default: all statuses)
+  --trust <tier>         Match trust tier: unverified, machine-confirmed, or human-reviewed (default: all tiers)
+  --stale                Match concepts with past or malformed stale_after (default: disabled)
+  -h, --help             Display help for find and exit
+
+Exit Status:
+  0  Query succeeded (matching concept paths printed on stdout, or empty stdout if none)
+  2  Operational, filter query, or CLI usage error reported on stderr
+";
+
+const LINKS_HELP: &str = "\
+okfq links - Traverse concept-to-concept links in an OKF v0.3 bundle
+
+Usage:
+  okfq links [--bundle <path>] <concept> [--depth <n>] [--direction <dir>] [--edge <kind>]
+  okfq links <--help|-h>
+
+Summary:
+  Read-only cycle-safe breadth-first traversal of the concept-to-concept graph
+  starting from <concept>, listing distinct reached concepts (excluding
+  <concept> itself) sorted ascending by Unicode code point, one path per line
+  on stdout.
+
+Arguments:
+  <concept>  Starting concept file path (with .md) or Concept ID (without .md) (required)
+
+Options:
+  --bundle <path>    Bundle root directory (default: .)
+  --depth <n>        Maximum hop count >= 1 (default: 1)
+  --direction <dir>  Traversal direction: out, in, or both (default: both)
+  --edge <kind>      Edge kind: all, link, or path-field (default: all)
+  -h, --help         Display help for links and exit
+
+Exit Status:
+  0  Traversal succeeded (reached concept paths printed on stdout, or empty stdout if none)
+  2  Operational, query/concept resolution, or CLI usage error reported on stderr
+";
+
+const TOC_HELP: &str = "\
+okfq toc - Display a nested Markdown table of contents for an OKF v0.3 bundle
+
+Usage:
+  okfq toc [--bundle <path>] [<subdir>] [--depth <n>]
+  okfq toc <--help|-h>
+
+Summary:
+  Read-only nested Markdown bullet list table of contents of concepts and
+  concept-bearing subdirectories under the bundle root or <subdir>, ordered
+  lexicographically by Unicode code point, written to stdout.
+
+Arguments:
+  <subdir>  Optional in-bundle subdirectory to scope the listing (default: bundle root)
+
+Options:
+  --bundle <path>  Bundle root directory (default: .)
+  --depth <n>      Child directory expansion depth >= 0 (default: unlimited)
+  -h, --help       Display help for toc and exit
+
+Exit Status:
+  0  Table of contents rendered on stdout (or empty stdout if no concepts found)
+  2  Operational, query/subdirectory resolution, or CLI usage error reported on stderr
+";
+
+const HELP_HELP: &str = "\
+okfq help - Display global CLI usage or subcommand-specific help
+
+Usage:
+  okfq help [<subcommand>]
+  okfq --help
+  okfq -h
+  okfq <subcommand> --help
+  okfq <subcommand> -h
+
+Summary:
+  Displays deterministic global CLI usage or subcommand-specific help on stdout
+  without accessing the filesystem or resolving the current working directory.
+
+Arguments:
+  <subcommand>  Optional subcommand topic: deadlinks, validate, format, find, links, toc, or help (default: global help)
+
+Options:
+  -h, --help  Display help for help and exit
+
+Exit Status:
+  0  Help text written to stdout with empty stderr
+  2  Unknown help topic, unexpected arguments, or stdout write error reported on stderr
+";
+
+/// Returns the deterministic LF-terminated global help text.
+#[must_use]
+pub const fn render_global_help() -> &'static str {
+    GLOBAL_HELP
+}
+
+/// Returns the deterministic LF-terminated help text for one supported subcommand.
+#[must_use]
+pub const fn render_subcommand_help(topic: HelpTopic) -> &'static str {
+    match topic {
+        HelpTopic::Deadlinks => DEADLINKS_HELP,
+        HelpTopic::Validate => VALIDATE_HELP,
+        HelpTopic::Format => FORMAT_HELP,
+        HelpTopic::Find => FIND_HELP,
+        HelpTopic::Links => LINKS_HELP,
+        HelpTopic::Toc => TOC_HELP,
+        HelpTopic::Help => HELP_HELP,
+    }
+}
+
+/// Returns global help when `topic` is `None`, or subcommand help when `topic` is `Some`.
+#[must_use]
+pub const fn render_help(topic: Option<HelpTopic>) -> &'static str {
+    match topic {
+        None => render_global_help(),
+        Some(topic) => render_subcommand_help(topic),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsStr;
+
+    use super::{HelpTopic, render_global_help, render_help, render_subcommand_help};
+
+    const ALL_TOPICS: [HelpTopic; 7] = [
+        HelpTopic::Deadlinks,
+        HelpTopic::Validate,
+        HelpTopic::Format,
+        HelpTopic::Find,
+        HelpTopic::Links,
+        HelpTopic::Toc,
+        HelpTopic::Help,
+    ];
+
+    #[test]
+    fn from_os_str_matches_all_supported_topics_case_sensitively() {
+        for (name, expected) in [
+            ("deadlinks", HelpTopic::Deadlinks),
+            ("validate", HelpTopic::Validate),
+            ("format", HelpTopic::Format),
+            ("find", HelpTopic::Find),
+            ("links", HelpTopic::Links),
+            ("toc", HelpTopic::Toc),
+            ("help", HelpTopic::Help),
+        ] {
+            assert_eq!(HelpTopic::from_os_str(OsStr::new(name)), Some(expected));
+        }
+
+        for unknown in [
+            "",
+            "DEADLINKS",
+            "Validate",
+            "FORMAT",
+            "FIND",
+            "Links",
+            "TOC",
+            "Help",
+            "HELP",
+            "version",
+            "unknown",
+            "--help",
+            "-h",
+        ] {
+            assert_eq!(
+                HelpTopic::from_os_str(OsStr::new(unknown)),
+                None,
+                "unexpected match for {unknown:?}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn from_os_str_rejects_non_utf8_without_panicking() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let raw = OsStr::from_bytes(b"deadlinks-\xff");
+        assert_eq!(HelpTopic::from_os_str(raw), None);
+    }
+
+    #[test]
+    fn global_help_contains_synopsis_flags_all_seven_subcommands_and_guidance() {
+        let text = render_global_help();
+        assert_eq!(render_help(None), text);
+        assert!(text.is_ascii());
+        assert!(text.ends_with('\n'));
+        assert!(!text.contains('\r'));
+
+        for needle in [
+            "Usage:",
+            "okfq <subcommand>",
+            "--help",
+            "-h",
+            "deadlinks",
+            "validate",
+            "format",
+            "find",
+            "links",
+            "toc",
+            "help",
+            "okfq help <subcommand>",
+            "okfq <subcommand> --help",
+        ] {
+            assert!(
+                text.contains(needle),
+                "global help must contain {needle:?}:\n{text}"
+            );
+        }
+
+        // `version`, `--version`, and `-V` are out of scope until #83 lands.
+        assert!(!text.contains("version"));
+        assert!(!text.contains("--version"));
+        assert!(!text.contains("-V"));
+    }
+
+    #[test]
+    fn subcommand_help_pages_cover_synopses_options_defaults_summaries_and_exit_statuses() {
+        let expectations: [(HelpTopic, &[&str], bool); 7] = [
+            (
+                HelpTopic::Deadlinks,
+                &[
+                    "okfq deadlinks [--bundle <path>]",
+                    "--bundle <path>",
+                    "default: .",
+                    "-h, --help",
+                    "Read-only",
+                    "  0  ",
+                    "  1  ",
+                    "  2  ",
+                ],
+                true,
+            ),
+            (
+                HelpTopic::Validate,
+                &[
+                    "okfq validate [--bundle <path>]",
+                    "--bundle <path>",
+                    "default: .",
+                    "-h, --help",
+                    "OKF v0.3",
+                    "Read-only",
+                    "  0  ",
+                    "  1  ",
+                    "  2  ",
+                ],
+                true,
+            ),
+            (
+                HelpTopic::Format,
+                &[
+                    "okfq format [--bundle <path>] [--check]",
+                    "--bundle <path>",
+                    "default: .",
+                    "--check",
+                    "write mode",
+                    "check mode",
+                    "YAML 1.2",
+                    "UAX #11",
+                    "-h, --help",
+                    "  0  ",
+                    "  1  ",
+                    "  2  ",
+                ],
+                true,
+            ),
+            (
+                HelpTopic::Find,
+                &[
+                    "okfq find [--bundle <path>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale]",
+                    "--bundle <path>",
+                    "default: .",
+                    "--tag <tag>",
+                    "--type <type>",
+                    "--where <field=value>",
+                    "--match <pattern>",
+                    "--regex",
+                    "--status <status>",
+                    "--trust <tier>",
+                    "--stale",
+                    "-h, --help",
+                    "Read-only",
+                    "  0  ",
+                    "  2  ",
+                ],
+                false,
+            ),
+            (
+                HelpTopic::Links,
+                &[
+                    "okfq links [--bundle <path>] <concept> [--depth <n>] [--direction <dir>] [--edge <kind>]",
+                    "<concept>",
+                    "required",
+                    "--bundle <path>",
+                    "default: .",
+                    "--depth <n>",
+                    "default: 1",
+                    "--direction <dir>",
+                    "default: both",
+                    "--edge <kind>",
+                    "default: all",
+                    "-h, --help",
+                    "Read-only",
+                    "  0  ",
+                    "  2  ",
+                ],
+                false,
+            ),
+            (
+                HelpTopic::Toc,
+                &[
+                    "okfq toc [--bundle <path>] [<subdir>] [--depth <n>]",
+                    "<subdir>",
+                    "default: bundle root",
+                    "--bundle <path>",
+                    "default: .",
+                    "--depth <n>",
+                    "default: unlimited",
+                    "-h, --help",
+                    "Read-only",
+                    "  0  ",
+                    "  2  ",
+                ],
+                false,
+            ),
+            (
+                HelpTopic::Help,
+                &[
+                    "okfq help [<subcommand>]",
+                    "okfq --help",
+                    "okfq -h",
+                    "okfq <subcommand> --help",
+                    "okfq <subcommand> -h",
+                    "<subcommand>",
+                    "default: global help",
+                    "-h, --help",
+                    "filesystem",
+                    "current working directory",
+                    "  0  ",
+                    "  2  ",
+                ],
+                false,
+            ),
+        ];
+
+        for (topic, needles, has_exit_1) in expectations {
+            let text = render_subcommand_help(topic);
+            assert_eq!(render_help(Some(topic)), text);
+            assert!(text.is_ascii());
+            assert!(text.ends_with('\n'));
+            assert!(!text.contains('\r'));
+            for needle in needles {
+                assert!(
+                    text.contains(needle),
+                    "help for {topic:?} must contain {needle:?}:\n{text}"
+                );
+            }
+            assert_eq!(
+                text.contains("  1  "),
+                has_exit_1,
+                "exit status 1 presence mismatch for {topic:?}:\n{text}"
+            );
+        }
+
+        // Every topic renders a distinct page different from global help.
+        let global = render_global_help();
+        for (i, topic_a) in ALL_TOPICS.iter().enumerate() {
+            let text_a = render_subcommand_help(*topic_a);
+            assert_ne!(text_a, global);
+            for topic_b in ALL_TOPICS.iter().skip(i + 1) {
+                assert_ne!(text_a, render_subcommand_help(*topic_b));
+            }
+        }
+    }
+}

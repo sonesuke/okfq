@@ -2,14 +2,18 @@
 //! `okfq format [--bundle <path>] [--check]`,
 //! `okfq find [--bundle <path>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale]`,
 //! `okfq links [--bundle <path>] <concept> [--depth <n>] [--direction <dir>] [--edge <kind>]`,
-//! and `okfq toc [--bundle <path>] [<subdir>] [--depth <n>]`.
+//! `okfq toc [--bundle <path>] [<subdir>] [--depth <n>]`,
+//! and `okfq help [<subcommand>]` / `--help` / `-h`.
 
 use std::error::Error;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
+use std::iter::Peekable;
 use std::path::PathBuf;
 
 use okfq::{RawFindQuery, RawLinksQuery, RawTocQuery};
+
+use crate::cli::help::HelpTopic;
 
 /// Canonical CLI usage reported on invalid invocation.
 pub const USAGE: &str = "\
@@ -17,7 +21,10 @@ usage: okfq <deadlinks|validate> [--bundle <path>]
        okfq format [--bundle <path>] [--check]
        okfq find [--bundle <path>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale]
        okfq links [--bundle <path>] <concept> [--depth <n>] [--direction <dir>] [--edge <kind>]
-       okfq toc [--bundle <path>] [<subdir>] [--depth <n>]";
+       okfq toc [--bundle <path>] [<subdir>] [--depth <n>]
+       okfq help [<subcommand>]
+       okfq <--help|-h>
+Run 'okfq help' for more information.";
 
 /// Parsed `okfq` CLI command.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,6 +60,10 @@ pub enum Command {
         bundle: Option<PathBuf>,
         query: RawTocQuery,
     },
+    /// Display global CLI usage (`topic == None`) or subcommand-specific help
+    /// (`topic == Some(...)`) without accessing the filesystem or resolving the current working
+    /// directory.
+    Help { topic: Option<HelpTopic> },
 }
 
 /// Typed CLI argument-parsing error for invalid invocations.
@@ -62,6 +73,8 @@ pub enum UsageError {
     MissingCommand,
     /// An unrecognized subcommand was provided.
     UnknownCommand { command: String },
+    /// An unrecognized subcommand topic was passed to `okfq help <topic>`.
+    UnknownHelpTopic { topic: String },
     /// `--bundle` was provided without a following `<path>` argument.
     MissingBundlePath,
     /// `--bundle` was provided more than once.
@@ -91,12 +104,18 @@ impl fmt::Display for UsageError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::MissingCommand => f.write_str(
-                "missing subcommand (expected 'deadlinks', 'validate', 'format', 'find', 'links', or 'toc')",
+                "missing subcommand (expected 'deadlinks', 'validate', 'format', 'find', 'links', 'toc', or 'help')",
             ),
             Self::UnknownCommand { command } => {
                 write!(
                     f,
-                    "unknown subcommand '{command}' (expected 'deadlinks', 'validate', 'format', 'find', 'links', or 'toc')"
+                    "unknown subcommand '{command}' (expected 'deadlinks', 'validate', 'format', 'find', 'links', 'toc', or 'help')"
+                )
+            }
+            Self::UnknownHelpTopic { topic } => {
+                write!(
+                    f,
+                    "unknown help topic '{topic}' (expected 'deadlinks', 'validate', 'format', 'find', 'links', 'toc', or 'help')"
                 )
             }
             Self::MissingBundlePath => f.write_str("missing value for --bundle path"),
@@ -128,17 +147,19 @@ impl Error for UsageError {}
 /// `okfq <deadlinks|validate> [--bundle <path>]`, `okfq format [--bundle <path>] [--check]`,
 /// `okfq find [--bundle <path>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale]`,
 /// `okfq links [--bundle <path>] <concept> [--depth <n>] [--direction <dir>] [--edge <kind>]`,
-/// and `okfq toc [--bundle <path>] [<subdir>] [--depth <n>]`.
+/// `okfq toc [--bundle <path>] [<subdir>] [--depth <n>]`,
+/// and `okfq help [<subcommand>]` / `--help` / `-h`.
 ///
 /// Supports both `--flag <value>` and `--flag=<value>` forms for value-taking options, accepts
 /// options and positional arguments (`<concept>` for `links`, `<subdir>` for `toc`) in any order
-/// after the subcommand, preserves raw OS path bytes for `--bundle`, and reports non-UTF-8 text
-/// values and invalid usage as typed [`UsageError`] values without panicking.
+/// after the subcommand, preserves raw OS path bytes for `--bundle`, handles `help`, `--help`,
+/// and `-h` without accessing the filesystem, and reports non-UTF-8 text values and invalid usage
+/// as typed [`UsageError`] values without panicking.
 pub fn parse_args<I>(args: I) -> Result<Command, UsageError>
 where
     I: IntoIterator<Item = OsString>,
 {
-    let mut iter = args.into_iter();
+    let mut iter = args.into_iter().peekable();
     // Skip argv[0] (executable name) if present.
     let _program = iter.next();
 
@@ -146,25 +167,117 @@ where
         return Err(UsageError::MissingCommand);
     };
 
+    if is_help_flag(&subcommand) {
+        parse_no_more_args(&mut iter)?;
+        return Ok(Command::Help { topic: None });
+    }
+
+    if subcommand == OsStr::new("help") {
+        return parse_help_args(&mut iter);
+    }
+
     if subcommand == OsStr::new("deadlinks") {
+        if let Some(help) = try_parse_subcommand_help(HelpTopic::Deadlinks, &mut iter)? {
+            return Ok(help);
+        }
         let bundle = parse_bundle_only_args(&mut iter)?;
         Ok(Command::Deadlinks { bundle })
     } else if subcommand == OsStr::new("validate") {
+        if let Some(help) = try_parse_subcommand_help(HelpTopic::Validate, &mut iter)? {
+            return Ok(help);
+        }
         let bundle = parse_bundle_only_args(&mut iter)?;
         Ok(Command::Validate { bundle })
     } else if subcommand == OsStr::new("format") {
+        if let Some(help) = try_parse_subcommand_help(HelpTopic::Format, &mut iter)? {
+            return Ok(help);
+        }
         parse_format_args(&mut iter)
     } else if subcommand == OsStr::new("find") {
+        if let Some(help) = try_parse_subcommand_help(HelpTopic::Find, &mut iter)? {
+            return Ok(help);
+        }
         parse_find_args(&mut iter)
     } else if subcommand == OsStr::new("links") {
+        if let Some(help) = try_parse_subcommand_help(HelpTopic::Links, &mut iter)? {
+            return Ok(help);
+        }
         parse_links_args(&mut iter)
     } else if subcommand == OsStr::new("toc") {
+        if let Some(help) = try_parse_subcommand_help(HelpTopic::Toc, &mut iter)? {
+            return Ok(help);
+        }
         parse_toc_args(&mut iter)
     } else {
         Err(UsageError::UnknownCommand {
             command: subcommand.to_string_lossy().into_owned(),
         })
     }
+}
+
+fn is_help_flag(arg: &OsStr) -> bool {
+    arg == OsStr::new("--help") || arg == OsStr::new("-h")
+}
+
+fn parse_no_more_args<I>(iter: &mut I) -> Result<(), UsageError>
+where
+    I: Iterator<Item = OsString>,
+{
+    if let Some(extra) = iter.next() {
+        return Err(UsageError::UnexpectedArgument {
+            argument: extra.to_string_lossy().into_owned(),
+        });
+    }
+    Ok(())
+}
+
+fn parse_help_args<I>(iter: &mut I) -> Result<Command, UsageError>
+where
+    I: Iterator<Item = OsString>,
+{
+    let Some(arg) = iter.next() else {
+        return Ok(Command::Help { topic: None });
+    };
+
+    if is_help_flag(&arg) {
+        parse_no_more_args(iter)?;
+        return Ok(Command::Help {
+            topic: Some(HelpTopic::Help),
+        });
+    }
+
+    if arg.as_encoded_bytes().starts_with(b"-") {
+        return Err(UsageError::UnexpectedArgument {
+            argument: arg.to_string_lossy().into_owned(),
+        });
+    }
+
+    let Some(topic) = HelpTopic::from_os_str(&arg) else {
+        return Err(UsageError::UnknownHelpTopic {
+            topic: arg.to_string_lossy().into_owned(),
+        });
+    };
+
+    parse_no_more_args(iter)?;
+    Ok(Command::Help { topic: Some(topic) })
+}
+
+fn try_parse_subcommand_help<I>(
+    topic: HelpTopic,
+    iter: &mut Peekable<I>,
+) -> Result<Option<Command>, UsageError>
+where
+    I: Iterator<Item = OsString>,
+{
+    let Some(first) = iter.peek() else {
+        return Ok(None);
+    };
+    if !is_help_flag(first) {
+        return Ok(None);
+    }
+    let _flag = iter.next();
+    parse_no_more_args(iter)?;
+    Ok(Some(Command::Help { topic: Some(topic) }))
 }
 
 fn parse_bundle_only_args<I>(iter: &mut I) -> Result<Option<PathBuf>, UsageError>
@@ -469,6 +582,7 @@ mod tests {
     use okfq::{RawFindQuery, RawLinksQuery, RawTocQuery};
 
     use super::{Command, UsageError, parse_args};
+    use crate::cli::help::HelpTopic;
 
     fn os_args(values: &[&str]) -> Vec<OsString> {
         values.iter().map(OsString::from).collect()
@@ -1690,5 +1804,192 @@ mod tests {
                 "diagnostic '{err}' must name '{bad_arg}'"
             );
         }
+    }
+
+    #[test]
+    fn parses_global_and_subcommand_help_forms_for_all_seven_subcommands() {
+        for argv in [
+            vec!["okfq", "help"],
+            vec!["okfq", "--help"],
+            vec!["okfq", "-h"],
+        ] {
+            assert_eq!(
+                parse_args(os_args(&argv)),
+                Ok(Command::Help { topic: None }),
+                "expected global help for {argv:?}"
+            );
+        }
+
+        for (name, topic) in [
+            ("deadlinks", HelpTopic::Deadlinks),
+            ("validate", HelpTopic::Validate),
+            ("format", HelpTopic::Format),
+            ("find", HelpTopic::Find),
+            ("links", HelpTopic::Links),
+            ("toc", HelpTopic::Toc),
+            ("help", HelpTopic::Help),
+        ] {
+            assert_eq!(
+                parse_args(os_args(&["okfq", "help", name])),
+                Ok(Command::Help { topic: Some(topic) }),
+                "expected subcommand help for `okfq help {name}`"
+            );
+            assert_eq!(
+                parse_args(os_args(&["okfq", name, "--help"])),
+                Ok(Command::Help { topic: Some(topic) }),
+                "expected subcommand help for `okfq {name} --help`"
+            );
+            assert_eq!(
+                parse_args(os_args(&["okfq", name, "-h"])),
+                Ok(Command::Help { topic: Some(topic) }),
+                "expected subcommand help for `okfq {name} -h`"
+            );
+        }
+
+        // Value-taking flags on `find` still accept `--help` / `-h` as flag values rather than
+        // intercepting them as help requests.
+        assert_eq!(
+            parse_args(os_args(&[
+                "okfq", "find", "--match", "--help", "--tag", "-h"
+            ])),
+            Ok(Command::Find {
+                bundle: None,
+                query: RawFindQuery {
+                    tags: vec!["-h".into()],
+                    match_pattern: Some("--help".into()),
+                    ..RawFindQuery::default()
+                },
+            })
+        );
+    }
+
+    #[test]
+    fn rejects_unknown_help_topics_and_invalid_help_arguments() {
+        // Unknown topics passed to `okfq help <unknown>` (including empty, uppercase, `version`).
+        for unknown in ["unknown", "", "DEADLINKS", "Help", "version"] {
+            let err = parse_args(os_args(&["okfq", "help", unknown]))
+                .expect_err("unknown help topic must fail");
+            assert_eq!(
+                err,
+                UsageError::UnknownHelpTopic {
+                    topic: unknown.into(),
+                }
+            );
+            assert!(err.to_string().contains(&format!("'{unknown}'")));
+        }
+
+        // Unknown subcommands before `--help` or `-h`.
+        for unknown in ["unknown", "", "DEADLINKS", "version"] {
+            for flag in ["--help", "-h"] {
+                let err = parse_args(os_args(&["okfq", unknown, flag]))
+                    .expect_err("unknown subcommand before help flag must fail");
+                assert_eq!(
+                    err,
+                    UsageError::UnknownCommand {
+                        command: unknown.into(),
+                    }
+                );
+                assert!(err.to_string().contains(&format!("'{unknown}'")));
+            }
+        }
+
+        // Extra arguments or flags on any help invocation.
+        for (argv, bad_arg) in [
+            (vec!["okfq", "help", "deadlinks", "extra"], "extra"),
+            (vec!["okfq", "help", "help", "extra"], "extra"),
+            (vec!["okfq", "help", "--bundle", "./docs"], "--bundle"),
+            (vec!["okfq", "help", "--unknown"], "--unknown"),
+            (vec!["okfq", "help", "-"], "-"),
+            (vec!["okfq", "help", "--"], "--"),
+            (vec!["okfq", "help", "--help=foo"], "--help=foo"),
+            (vec!["okfq", "help", "deadlinks", "--help"], "--help"),
+            (vec!["okfq", "help", "deadlinks", "-h"], "-h"),
+            (vec!["okfq", "help", "help", "--help"], "--help"),
+            (vec!["okfq", "help", "--help", "extra"], "extra"),
+            (vec!["okfq", "help", "-h", "extra"], "extra"),
+            (vec!["okfq", "--help", "extra"], "extra"),
+            (vec!["okfq", "-h", "extra"], "extra"),
+            (vec!["okfq", "--help", "deadlinks"], "deadlinks"),
+            (vec!["okfq", "--help", "--help"], "--help"),
+            (vec!["okfq", "-h", "-h"], "-h"),
+            (vec!["okfq", "--help", "-h"], "-h"),
+            (vec!["okfq", "--help=foo"], "--help=foo"),
+            (vec!["okfq", "deadlinks", "--help", "extra"], "extra"),
+            (
+                vec!["okfq", "deadlinks", "-h", "--bundle", "./docs"],
+                "--bundle",
+            ),
+            (
+                vec!["okfq", "deadlinks", "--bundle", "./docs", "--help"],
+                "--help",
+            ),
+            (vec!["okfq", "deadlinks", "--bundle", "./docs", "-h"], "-h"),
+            (vec!["okfq", "deadlinks", "--help=foo"], "--help=foo"),
+            (vec!["okfq", "validate", "--help", "extra"], "extra"),
+            (vec!["okfq", "format", "--check", "--help"], "--help"),
+            (vec!["okfq", "format", "--help", "--check"], "--check"),
+            (vec!["okfq", "find", "--tag", "okfq", "--help"], "--help"),
+            (vec!["okfq", "find", "-h", "--stale"], "--stale"),
+            (
+                vec!["okfq", "links", "actors/developer", "--help"],
+                "--help",
+            ),
+            (
+                vec!["okfq", "links", "--help", "actors/developer"],
+                "actors/developer",
+            ),
+            (vec!["okfq", "toc", "constraints", "--help"], "--help"),
+            (vec!["okfq", "toc", "-h", "--depth", "0"], "--depth"),
+        ] {
+            let err = parse_args(os_args(&argv)).expect_err("invalid help invocation must fail");
+            assert!(
+                err.to_string().contains(bad_arg),
+                "diagnostic '{err}' for {argv:?} must name '{bad_arg}'"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_non_utf8_help_topics_and_extra_arguments_without_panicking() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let raw_topic = OsStr::from_bytes(b"topic-\xff");
+        let raw_flag = OsStr::from_bytes(b"--flag-\xff");
+
+        let topic_err = parse_args(vec![
+            OsString::from("okfq"),
+            OsString::from("help"),
+            raw_topic.to_os_string(),
+        ])
+        .expect_err("non-UTF-8 help topic must fail");
+        assert!(matches!(topic_err, UsageError::UnknownHelpTopic { .. }));
+        assert!(topic_err.to_string().contains("topic-"));
+
+        let flag_err = parse_args(vec![
+            OsString::from("okfq"),
+            OsString::from("help"),
+            raw_flag.to_os_string(),
+        ])
+        .expect_err("non-UTF-8 help flag must fail");
+        assert!(matches!(flag_err, UsageError::UnexpectedArgument { .. }));
+        assert!(flag_err.to_string().contains("--flag-"));
+
+        let cmd_err = parse_args(vec![
+            OsString::from("okfq"),
+            raw_topic.to_os_string(),
+            OsString::from("--help"),
+        ])
+        .expect_err("non-UTF-8 unknown subcommand before --help must fail");
+        assert!(matches!(cmd_err, UsageError::UnknownCommand { .. }));
+
+        let extra_err = parse_args(vec![
+            OsString::from("okfq"),
+            OsString::from("--help"),
+            raw_topic.to_os_string(),
+        ])
+        .expect_err("non-UTF-8 extra arg after --help must fail");
+        assert!(matches!(extra_err, UsageError::UnexpectedArgument { .. }));
     }
 }
