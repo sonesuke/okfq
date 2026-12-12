@@ -6,19 +6,21 @@ pub mod core;
 pub use crate::bundle::{BundleRoot, NotDirectoryKind, OperationalError, load_bundle};
 
 pub use crate::core::{
-    BundleSnapshot, DeadLinkFinding, ExtractedReference, FindQuery, FindQueryError, FormatError,
-    FormatErrorCause, FormattedBundle, FormattedDocument, FormattedFile, FormattedFrontmatter,
-    FrontmatterError, FrontmatterSplit, MatchPattern, RawFindQuery, ReferenceKind,
-    ResolvedReference, TrustTier, UtcTimestamp, ValidationFinding, ValidationRule,
-    ValidationSeverity, WhereErrorKind, WherePredicate, YamlMapping, YamlValue, check_deadlinks,
-    compute_trust_tier, display_width, effective_status, extract_and_format_frontmatter,
-    extract_document_references, extract_markdown_links, extract_okf_path_fields, find_concepts,
-    format_bundle, format_document, format_frontmatter, format_frontmatter_block,
-    format_frontmatter_yaml, format_markdown_body, format_yaml_mapping, has_dot_path_segment,
-    has_uri_scheme, is_concept_frontmatter, is_concept_stale, is_dot_path_segment,
-    is_iso_full_date, is_markdown_path, is_okf_timestamp, is_reserved_filename,
-    is_rfc3339_date_time, is_rfc3986_relative_ref, parse_frontmatter, parse_frontmatter_yaml,
-    parse_okf_timestamp, resolve_uri_reference, split_frontmatter, validate_bundle,
+    BundleSnapshot, ConceptGraph, DeadLinkFinding, Depth, DepthErrorKind, EdgeFilter, EdgeKind,
+    ExtractedReference, FindQuery, FindQueryError, FormatError, FormatErrorCause, FormattedBundle,
+    FormattedDocument, FormattedFile, FormattedFrontmatter, FrontmatterError, FrontmatterSplit,
+    LinkDirection, LinksQuery, LinksQueryError, MatchPattern, RawFindQuery, RawLinksQuery,
+    ReferenceKind, ResolvedReference, TrustTier, UnknownConceptReason, UtcTimestamp,
+    ValidationFinding, ValidationRule, ValidationSeverity, WhereErrorKind, WherePredicate,
+    YamlMapping, YamlValue, check_deadlinks, compute_trust_tier, display_width, effective_status,
+    extract_and_format_frontmatter, extract_document_references, extract_markdown_links,
+    extract_okf_path_fields, find_concepts, format_bundle, format_document, format_frontmatter,
+    format_frontmatter_block, format_frontmatter_yaml, format_markdown_body, format_yaml_mapping,
+    has_dot_path_segment, has_uri_scheme, is_concept_frontmatter, is_concept_stale,
+    is_dot_path_segment, is_iso_full_date, is_markdown_path, is_okf_timestamp,
+    is_reserved_filename, is_rfc3339_date_time, is_rfc3986_relative_ref, parse_frontmatter,
+    parse_frontmatter_yaml, parse_okf_timestamp, resolve_starting_concept, resolve_uri_reference,
+    split_frontmatter, traverse_links, validate_bundle,
 };
 
 /// Returns the `okfq` package name.
