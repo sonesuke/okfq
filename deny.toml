@@ -1,0 +1,34 @@
+# Offline Cargo dependency policy enforced via `cargo deny check licenses bans sources`.
+# Advisory checks (`advisories`) are intentionally omitted so verification remains offline;
+# vulnerability monitoring is handled by Dependabot and CodeQL.
+
+[licenses]
+# Allow only MIT-compatible permissive SPDX licenses.
+# Unlisted, copyleft, and unknown licenses are denied by default.
+allow = [
+  "MIT",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "ISC",
+  "Zlib",
+  "Unicode-3.0",
+]
+confidence-threshold = 0.8
+unused-allowed-license = "allow"
+
+[licenses.private]
+ignore = false
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+highlight = "all"
+deny = []
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

@@ -28,6 +28,7 @@
             actionlint
             rustc
             cargo
+            cargo-deny
             clippy
             rustfmt
           ];
