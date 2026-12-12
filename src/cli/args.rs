@@ -1,4 +1,4 @@
-//! Command-line argument parsing for `okfq deadlinks [--bundle <path>]`.
+//! Command-line argument parsing for `okfq <deadlinks|validate> [--bundle <path>]`.
 
 use std::error::Error;
 use std::ffi::{OsStr, OsString};
@@ -6,7 +6,7 @@ use std::fmt;
 use std::path::PathBuf;
 
 /// Canonical CLI usage line reported on invalid invocation.
-pub const USAGE: &str = "usage: okfq deadlinks [--bundle <path>]";
+pub const USAGE: &str = "usage: okfq <deadlinks|validate> [--bundle <path>]";
 
 /// Parsed `okfq` CLI command.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -14,6 +14,9 @@ pub enum Command {
     /// Check in-bundle Markdown links and OKF path fields under `bundle` (or the current working
     /// directory `.` when `None`).
     Deadlinks { bundle: Option<PathBuf> },
+    /// Check OKF v0.3 bundle conformance and report errors and warnings under `bundle` (or the
+    /// current working directory `.` when `None`).
+    Validate { bundle: Option<PathBuf> },
 }
 
 /// Typed CLI argument-parsing error for invalid invocations.
@@ -27,16 +30,21 @@ pub enum UsageError {
     MissingBundlePath,
     /// `--bundle` was provided more than once.
     DuplicateBundleFlag,
-    /// An unrecognized flag or positional argument was provided after `deadlinks`.
+    /// An unrecognized flag or positional argument was provided after the subcommand.
     UnexpectedArgument { argument: String },
 }
 
 impl fmt::Display for UsageError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::MissingCommand => f.write_str("missing subcommand (expected 'deadlinks')"),
+            Self::MissingCommand => {
+                f.write_str("missing subcommand (expected 'deadlinks' or 'validate')")
+            }
             Self::UnknownCommand { command } => {
-                write!(f, "unknown subcommand '{command}' (expected 'deadlinks')")
+                write!(
+                    f,
+                    "unknown subcommand '{command}' (expected 'deadlinks' or 'validate')"
+                )
             }
             Self::MissingBundlePath => f.write_str("missing value for --bundle path"),
             Self::DuplicateBundleFlag => f.write_str("duplicate --bundle path option"),
@@ -49,7 +57,8 @@ impl fmt::Display for UsageError {
 
 impl Error for UsageError {}
 
-/// Parses process arguments (`argv`, including `argv[0]`) for `okfq deadlinks [--bundle <path>]`.
+/// Parses process arguments (`argv`, including `argv[0]`) for
+/// `okfq <deadlinks|validate> [--bundle <path>]`.
 ///
 /// Supports both `--bundle <path>` and `--bundle=<path>` while preserving raw OS path bytes
 /// without panicking on invalid or non-UTF-8 arguments.
@@ -57,6 +66,11 @@ pub fn parse_args<I>(args: I) -> Result<Command, UsageError>
 where
     I: IntoIterator<Item = OsString>,
 {
+    enum Subcommand {
+        Deadlinks,
+        Validate,
+    }
+
     let mut iter = args.into_iter();
     // Skip argv[0] (executable name) if present.
     let _program = iter.next();
@@ -65,11 +79,15 @@ where
         return Err(UsageError::MissingCommand);
     };
 
-    if subcommand != OsStr::new("deadlinks") {
+    let kind = if subcommand == OsStr::new("deadlinks") {
+        Subcommand::Deadlinks
+    } else if subcommand == OsStr::new("validate") {
+        Subcommand::Validate
+    } else {
         return Err(UsageError::UnknownCommand {
             command: subcommand.to_string_lossy().into_owned(),
         });
-    }
+    };
 
     let mut bundle: Option<PathBuf> = None;
 
@@ -94,7 +112,10 @@ where
         }
     }
 
-    Ok(Command::Deadlinks { bundle })
+    Ok(match kind {
+        Subcommand::Deadlinks => Command::Deadlinks { bundle },
+        Subcommand::Validate => Command::Validate { bundle },
+    })
 }
 
 #[cfg(unix)]
@@ -155,6 +176,38 @@ mod tests {
         );
     }
 
+    #[test]
+    fn parses_validate_with_omitted_and_explicit_bundle_forms() {
+        assert_eq!(
+            parse_args(os_args(&["okfq", "validate"])),
+            Ok(Command::Validate { bundle: None })
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "validate", "--bundle", "docs"])),
+            Ok(Command::Validate {
+                bundle: Some(PathBuf::from("docs")),
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "validate", "--bundle=./docs"])),
+            Ok(Command::Validate {
+                bundle: Some(PathBuf::from("./docs")),
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "validate", "--bundle", ""])),
+            Ok(Command::Validate {
+                bundle: Some(PathBuf::from("")),
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "validate", "--bundle="])),
+            Ok(Command::Validate {
+                bundle: Some(PathBuf::from("")),
+            })
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn preserves_non_utf8_paths_in_bundle_flag() {
@@ -162,6 +215,8 @@ mod tests {
         use std::os::unix::ffi::OsStrExt;
 
         let raw_path = OsStr::from_bytes(b"dir-\xff-name");
+        let raw_eq = OsStr::from_bytes(b"--bundle=dir-\xff-name");
+
         assert_eq!(
             parse_args(vec![
                 OsString::from("okfq"),
@@ -173,8 +228,6 @@ mod tests {
                 bundle: Some(PathBuf::from(raw_path)),
             })
         );
-
-        let raw_eq = OsStr::from_bytes(b"--bundle=dir-\xff-name");
         assert_eq!(
             parse_args(vec![
                 OsString::from("okfq"),
@@ -182,6 +235,27 @@ mod tests {
                 raw_eq.to_os_string(),
             ]),
             Ok(Command::Deadlinks {
+                bundle: Some(PathBuf::from(raw_path)),
+            })
+        );
+        assert_eq!(
+            parse_args(vec![
+                OsString::from("okfq"),
+                OsString::from("validate"),
+                OsString::from("--bundle"),
+                raw_path.to_os_string(),
+            ]),
+            Ok(Command::Validate {
+                bundle: Some(PathBuf::from(raw_path)),
+            })
+        );
+        assert_eq!(
+            parse_args(vec![
+                OsString::from("okfq"),
+                OsString::from("validate"),
+                raw_eq.to_os_string(),
+            ]),
+            Ok(Command::Validate {
                 bundle: Some(PathBuf::from(raw_path)),
             })
         );
@@ -195,9 +269,9 @@ mod tests {
             Err(UsageError::MissingCommand)
         );
         assert_eq!(
-            parse_args(os_args(&["okfq", "validate"])),
+            parse_args(os_args(&["okfq", "unknown"])),
             Err(UsageError::UnknownCommand {
-                command: "validate".into(),
+                command: "unknown".into(),
             })
         );
         assert_eq!(
@@ -207,7 +281,17 @@ mod tests {
             })
         );
         assert_eq!(
+            parse_args(os_args(&["okfq", "--bundle", "docs", "validate"])),
+            Err(UsageError::UnknownCommand {
+                command: "--bundle".into(),
+            })
+        );
+        assert_eq!(
             parse_args(os_args(&["okfq", "deadlinks", "--bundle"])),
+            Err(UsageError::MissingBundlePath)
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "validate", "--bundle"])),
             Err(UsageError::MissingBundlePath)
         );
         assert_eq!(
@@ -226,9 +310,37 @@ mod tests {
             Err(UsageError::DuplicateBundleFlag)
         );
         assert_eq!(
+            parse_args(os_args(&[
+                "okfq", "validate", "--bundle", "a", "--bundle", "b"
+            ])),
+            Err(UsageError::DuplicateBundleFlag)
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "validate", "--bundle=a", "--bundle=b"])),
+            Err(UsageError::DuplicateBundleFlag)
+        );
+        assert_eq!(
             parse_args(os_args(&["okfq", "deadlinks", "--unknown"])),
             Err(UsageError::UnexpectedArgument {
                 argument: "--unknown".into(),
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "validate", "--strict"])),
+            Err(UsageError::UnexpectedArgument {
+                argument: "--strict".into(),
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "validate", "--json"])),
+            Err(UsageError::UnexpectedArgument {
+                argument: "--json".into(),
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "validate", "--now", "2026-12-12"])),
+            Err(UsageError::UnexpectedArgument {
+                argument: "--now".into(),
             })
         );
         assert_eq!(
@@ -239,6 +351,12 @@ mod tests {
         );
         assert_eq!(
             parse_args(os_args(&["okfq", "deadlinks", "--bundle", "docs", "extra"])),
+            Err(UsageError::UnexpectedArgument {
+                argument: "extra".into(),
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "validate", "--bundle", "docs", "extra"])),
             Err(UsageError::UnexpectedArgument {
                 argument: "extra".into(),
             })
