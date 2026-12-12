@@ -1,6 +1,9 @@
-//! Pure core library for `okfq`.
+//! Library for `okfq`: a pure OKF core and a read-only bundle filesystem adapter.
 
+pub mod bundle;
 pub mod core;
+
+pub use crate::bundle::{BundleRoot, NotDirectoryKind, OperationalError, load_bundle};
 
 pub use crate::core::{
     BundleSnapshot, DeadLinkFinding, ExtractedReference, FrontmatterError, FrontmatterSplit,
