@@ -19,12 +19,6 @@ jobs:
 
       - uses: DeterminateSystems/nix-installer-action@v23
 
-      # terraform is unfree and not in cache.nixos.org, so cache the Nix store between runs.
-      - uses: nix-community/cache-nix-action@v7
-        with:
-          primary-key: nix-ci-${{ runner.os }}-${{ hashFiles('flake.nix', 'flake.lock') }}
-          restore-prefixes-first-match: nix-ci-${{ runner.os }}-
-
       # Key Cargo artifacts by the Nix flake and Cargo.lock so compiled dependencies match the devShell toolchain.
       - uses: actions/cache@v6
         with:
@@ -46,9 +40,9 @@ jobs:
       - name: Check GitHub Actions workflows
         run: nix develop .#ci --command actionlint
 
-      - name: Check Terraform files
+      - name: Check OpenTofu files
         run: |
-          nix develop .#ci --command terraform fmt -check -recursive bootstrap
+          nix develop .#ci --command tofu fmt -check -recursive bootstrap
           nix develop .#ci --command tflint --chdir=bootstrap
 
       - name: Check Rust files
