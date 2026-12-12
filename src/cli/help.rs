@@ -23,6 +23,8 @@ pub enum HelpTopic {
     Toc,
     /// `okfq help`
     Help,
+    /// `okfq version`
+    Version,
 }
 
 impl HelpTopic {
@@ -37,6 +39,7 @@ impl HelpTopic {
             "links" => Some(Self::Links),
             "toc" => Some(Self::Toc),
             "help" => Some(Self::Help),
+            "version" => Some(Self::Version),
             _ => None,
         }
     }
@@ -47,7 +50,7 @@ okfq - CLI toolkit for Open Knowledge Format (OKF v0.3) bundles
 
 Usage:
   okfq <subcommand> [options] [args]
-  okfq [--help | -h]
+  okfq [--help | -h | --version | -V]
 
 Subcommands:
   deadlinks  Check in-bundle Markdown links and OKF path fields (read-only)
@@ -57,9 +60,11 @@ Subcommands:
   links      Traverse concept-to-concept Markdown link and OKF path-field edges (read-only)
   toc        Display a nested Markdown table of contents for a bundle or subdirectory (read-only)
   help       Display global CLI usage or subcommand-specific help
+  version    Display the installed okfq semantic version
 
 Options:
-  -h, --help  Display this global help message and exit
+  -h, --help     Display this global help message and exit
+  -V, --version  Display the installed okfq semantic version and exit
 
 Run 'okfq help <subcommand>' or 'okfq <subcommand> --help' for subcommand details.
 ";
@@ -233,7 +238,7 @@ Summary:
   without accessing the filesystem or resolving the current working directory.
 
 Arguments:
-  <subcommand>  Optional subcommand topic: deadlinks, validate, format, find, links, toc, or help (default: global help)
+  <subcommand>  Optional subcommand topic: deadlinks, validate, format, find, links, toc, help, or version (default: global help)
 
 Options:
   -h, --help  Display help for help and exit
@@ -241,6 +246,28 @@ Options:
 Exit Status:
   0  Help text written to stdout with empty stderr
   2  Unknown help topic, unexpected arguments, or stdout write error reported on stderr
+";
+
+const VERSION_HELP: &str = "\
+okfq version - Display the installed okfq semantic version
+
+Usage:
+  okfq version
+  okfq --version
+  okfq -V
+  okfq version <--help|-h>
+
+Summary:
+  Displays the installed okfq semantic version (okfq <version>) on stdout
+  without accessing the filesystem or resolving the current working directory.
+  Accepts no options or positional arguments beyond --help and -h.
+
+Options:
+  -h, --help  Display help for version and exit
+
+Exit Status:
+  0  Version line (or version help) written to stdout with empty stderr
+  2  Unexpected arguments or stdout write error reported on stderr
 ";
 
 /// Returns the deterministic LF-terminated global help text.
@@ -260,6 +287,7 @@ pub const fn render_subcommand_help(topic: HelpTopic) -> &'static str {
         HelpTopic::Links => LINKS_HELP,
         HelpTopic::Toc => TOC_HELP,
         HelpTopic::Help => HELP_HELP,
+        HelpTopic::Version => VERSION_HELP,
     }
 }
 
@@ -278,7 +306,7 @@ mod tests {
 
     use super::{HelpTopic, render_global_help, render_help, render_subcommand_help};
 
-    const ALL_TOPICS: [HelpTopic; 7] = [
+    const ALL_TOPICS: [HelpTopic; 8] = [
         HelpTopic::Deadlinks,
         HelpTopic::Validate,
         HelpTopic::Format,
@@ -286,6 +314,7 @@ mod tests {
         HelpTopic::Links,
         HelpTopic::Toc,
         HelpTopic::Help,
+        HelpTopic::Version,
     ];
 
     #[test]
@@ -298,6 +327,7 @@ mod tests {
             ("links", HelpTopic::Links),
             ("toc", HelpTopic::Toc),
             ("help", HelpTopic::Help),
+            ("version", HelpTopic::Version),
         ] {
             assert_eq!(HelpTopic::from_os_str(OsStr::new(name)), Some(expected));
         }
@@ -312,10 +342,14 @@ mod tests {
             "TOC",
             "Help",
             "HELP",
-            "version",
+            "Version",
+            "VERSION",
             "unknown",
             "--help",
             "-h",
+            "--version",
+            "-V",
+            "-v",
         ] {
             assert_eq!(
                 HelpTopic::from_os_str(OsStr::new(unknown)),
@@ -335,7 +369,7 @@ mod tests {
     }
 
     #[test]
-    fn global_help_contains_synopsis_flags_all_seven_subcommands_and_guidance() {
+    fn global_help_contains_synopsis_flags_all_eight_subcommands_and_guidance() {
         let text = render_global_help();
         assert_eq!(render_help(None), text);
         assert!(text.is_ascii());
@@ -347,6 +381,8 @@ mod tests {
             "okfq <subcommand>",
             "--help",
             "-h",
+            "--version",
+            "-V",
             "deadlinks",
             "validate",
             "format",
@@ -354,6 +390,7 @@ mod tests {
             "links",
             "toc",
             "help",
+            "version",
             "okfq help <subcommand>",
             "okfq <subcommand> --help",
         ] {
@@ -362,16 +399,11 @@ mod tests {
                 "global help must contain {needle:?}:\n{text}"
             );
         }
-
-        // `version`, `--version`, and `-V` are out of scope until #83 lands.
-        assert!(!text.contains("version"));
-        assert!(!text.contains("--version"));
-        assert!(!text.contains("-V"));
     }
 
     #[test]
     fn subcommand_help_pages_cover_synopses_options_defaults_summaries_and_exit_statuses() {
-        let expectations: [(HelpTopic, &[&str], bool); 7] = [
+        let expectations: [(HelpTopic, &[&str], bool); 8] = [
             (
                 HelpTopic::Deadlinks,
                 &[
@@ -487,7 +519,25 @@ mod tests {
                     "okfq <subcommand> --help",
                     "okfq <subcommand> -h",
                     "<subcommand>",
+                    "version",
                     "default: global help",
+                    "-h, --help",
+                    "filesystem",
+                    "current working directory",
+                    "  0  ",
+                    "  2  ",
+                ],
+                false,
+            ),
+            (
+                HelpTopic::Version,
+                &[
+                    "okfq version",
+                    "okfq --version",
+                    "okfq -V",
+                    "okfq version <--help|-h>",
+                    "semantic version",
+                    "no options or positional arguments",
                     "-h, --help",
                     "filesystem",
                     "current working directory",
