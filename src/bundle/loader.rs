@@ -1,23 +1,28 @@
 //! Read-only directory traversal and file loading confined to a validated bundle root.
 
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::fs::{self, DirEntry};
 use std::path::{Component, Path, PathBuf};
 use std::str;
 
 use crate::bundle::error::OperationalError;
 use crate::bundle::root::BundleRoot;
-use crate::core::bundle::{BundleSnapshot, is_dot_path_segment, is_markdown_path};
+use crate::core::bundle::{BundleSnapshot, is_dot_path_segment, is_json_path, is_markdown_path};
+
+const SCHEMA_DIR_NAME: &str = ".schema";
 
 /// Loads an in-memory [`BundleSnapshot`] of the bundle rooted at `root` using read-only
-/// filesystem access (`REQ-DL-06`, `REQ-DL-07`).
+/// filesystem access (`REQ-DL-06`, `REQ-DL-07`, `REQ-VAL-05`, `REQ-VAL-07`).
 ///
 /// Traversal rules:
 ///
 /// - Directory entries are inspected with `std::fs::symlink_metadata`, never following symbolic
 ///   links implicitly, and are visited in sorted entry-name order for deterministic results.
-/// - Entries whose filename starts with `.` are skipped without being read or descended into
-///   (OKF v0.3 Section 3.2).
+/// - General traversal skips every entry whose filename starts with `.` without reading or
+///   descending into it (OKF v0.3 Section 3.2), so `.schema/` and all other dot-paths never
+///   appear in [`BundleSnapshot::directories`], [`BundleSnapshot::files`],
+///   [`BundleSnapshot::markdown_files`], or [`BundleSnapshot::external_symlinks`].
 /// - Symbolic links are followed only when `std::fs::canonicalize` resolves them to a non-dot
 ///   path inside the canonical bundle root. Symbolic links whose canonical target lies outside
 ///   the canonical bundle root are recorded on [`BundleSnapshot`] by their exact case-preserving
@@ -32,10 +37,19 @@ use crate::core::bundle::{BundleSnapshot, is_dot_path_segment, is_markdown_path}
 ///   filesystems.
 /// - In-bundle `.md` files (by exact case-sensitive extension) are read read-only into UTF-8
 ///   strings; any other regular file is recorded as an asset without being read.
+/// - As the sole scoped exception to dot-path exclusion (`docs/designs/bundle-root-path-isolation.md`),
+///   direct non-dot `.json` regular files (and symbolic links resolving to regular files inside
+///   the canonical bundle root without traversing other dot-paths) under an exact bundle-root
+///   `.schema/` directory are read read-only into UTF-8 strings and stored solely in
+///   [`BundleSnapshot::schema_entries`]. `.schema/` directories in subdirectories, nested
+///   directories inside `.schema/`, non-`.json` files, dot-files inside `.schema/`, and symbolic
+///   links escaping the canonical bundle root or failing canonicalization (such as dangling links
+///   or self-referential loops) are skipped without reading.
 /// - Entries that are not regular files, directories, or symbolic links (such as FIFOs or sockets)
 ///   and entries whose names are not valid UTF-8 are skipped.
 ///
-/// Unreadable directories, entries, and `.md` files, and `.md` files that are not valid UTF-8,
+/// Unreadable directories (including bundle-root `.schema/`), entries, `.md` files, and direct
+/// `.schema/*.json` files, as well as `.md` and `.schema/*.json` files that are not valid UTF-8,
 /// are returned as typed [`OperationalError`] values retaining the failing path and underlying
 /// cause.
 pub fn load_bundle(root: &BundleRoot) -> Result<BundleSnapshot, OperationalError> {
@@ -50,6 +64,8 @@ pub fn load_bundle(root: &BundleRoot) -> Result<BundleSnapshot, OperationalError
         &mut snapshot,
         &mut active_directories,
     )?;
+
+    load_bundle_schemas(root, &mut snapshot)?;
 
     Ok(snapshot)
 }
@@ -262,4 +278,220 @@ fn resolve_symlink(root: &BundleRoot, link_path: &Path) -> SymlinkResolution {
         }
     }
     SymlinkResolution::InBundle(target)
+}
+
+/// Loads direct `.json` regular files (and in-bundle symbolic links to regular files) from an
+/// exact bundle-root `.schema/` directory into `snapshot` using read-only filesystem access
+/// (`docs/behaviors/validate.md`, `docs/designs/bundle-root-path-isolation.md`).
+fn load_bundle_schemas(
+    root: &BundleRoot,
+    snapshot: &mut BundleSnapshot,
+) -> Result<(), OperationalError> {
+    let Some(schema_entry_path) = find_root_schema_entry(root)? else {
+        return Ok(());
+    };
+
+    let schema_diagnostic_path = root.diagnostic_path(Some(SCHEMA_DIR_NAME));
+    let Some(canonical_schema_dir) =
+        resolve_schema_directory(root, &schema_entry_path, &schema_diagnostic_path)?
+    else {
+        return Ok(());
+    };
+
+    let read_dir = fs::read_dir(&canonical_schema_dir).map_err(|source| {
+        OperationalError::DirectoryUnreadable {
+            path: schema_diagnostic_path.clone(),
+            source,
+        }
+    })?;
+
+    let mut entries = Vec::new();
+    for entry in read_dir {
+        let entry = entry.map_err(|source| OperationalError::DirectoryUnreadable {
+            path: schema_diagnostic_path.clone(),
+            source,
+        })?;
+        entries.push(entry);
+    }
+    entries.sort_by_key(DirEntry::file_name);
+
+    for entry in entries {
+        let file_name = entry.file_name();
+        let Some(name) = file_name.to_str() else {
+            continue;
+        };
+        if name.starts_with('.') || !is_json_path(name) {
+            continue;
+        }
+
+        let relative_path = format!("{SCHEMA_DIR_NAME}/{name}");
+        let entry_diagnostic_path = root.diagnostic_path(Some(&relative_path));
+        let entry_path = entry.path();
+
+        let file_type = fs::symlink_metadata(&entry_path)
+            .map_err(|source| OperationalError::EntryUnreadable {
+                path: entry_diagnostic_path.clone(),
+                source,
+            })?
+            .file_type();
+
+        if file_type.is_file() {
+            read_schema_file(
+                snapshot,
+                &entry_path,
+                &entry_diagnostic_path,
+                &relative_path,
+            )?;
+        } else if file_type.is_symlink() {
+            let Some(target) = resolve_schema_symlink(root, &entry_path) else {
+                continue;
+            };
+            let target_type = fs::symlink_metadata(&target)
+                .map_err(|source| OperationalError::EntryUnreadable {
+                    path: entry_diagnostic_path.clone(),
+                    source,
+                })?
+                .file_type();
+            if target_type.is_file() {
+                read_schema_file(snapshot, &target, &entry_diagnostic_path, &relative_path)?;
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// Locates an entry whose exact case-sensitive filename is `.schema` directly under `root`, so
+/// differently cased names (such as `.SCHEMA`) are ignored even on case-insensitive filesystems.
+fn find_root_schema_entry(root: &BundleRoot) -> Result<Option<PathBuf>, OperationalError> {
+    let root_diagnostic_path = root.diagnostic_path(None);
+    let read_dir = fs::read_dir(root.canonical_path()).map_err(|source| {
+        OperationalError::BundleRootUnreadable {
+            path: root_diagnostic_path.clone(),
+            source,
+        }
+    })?;
+
+    for entry in read_dir {
+        let entry = entry.map_err(|source| OperationalError::BundleRootUnreadable {
+            path: root_diagnostic_path.clone(),
+            source,
+        })?;
+        if entry.file_name() == OsStr::new(SCHEMA_DIR_NAME) {
+            return Ok(Some(entry.path()));
+        }
+    }
+
+    Ok(None)
+}
+
+/// Verifies via `std::fs::symlink_metadata` and `std::fs::canonicalize` that `<bundle-root>/.schema`
+/// resolves to a directory inside `root` without escaping the canonical bundle root or traversing
+/// other dot-paths.
+fn resolve_schema_directory(
+    root: &BundleRoot,
+    schema_entry_path: &Path,
+    schema_diagnostic_path: &Path,
+) -> Result<Option<PathBuf>, OperationalError> {
+    let file_type = fs::symlink_metadata(schema_entry_path)
+        .map_err(|source| OperationalError::EntryUnreadable {
+            path: schema_diagnostic_path.to_path_buf(),
+            source,
+        })?
+        .file_type();
+
+    if file_type.is_dir() {
+        let canonical_dir = fs::canonicalize(schema_entry_path).map_err(|source| {
+            OperationalError::DirectoryUnreadable {
+                path: schema_diagnostic_path.to_path_buf(),
+                source,
+            }
+        })?;
+        if !is_allowed_in_bundle_schema_target(root, &canonical_dir) {
+            return Ok(None);
+        }
+        Ok(Some(canonical_dir))
+    } else if file_type.is_symlink() {
+        let Some(target) = resolve_schema_symlink(root, schema_entry_path) else {
+            return Ok(None);
+        };
+        let target_type = fs::symlink_metadata(&target)
+            .map_err(|source| OperationalError::EntryUnreadable {
+                path: schema_diagnostic_path.to_path_buf(),
+                source,
+            })?
+            .file_type();
+        if target_type.is_dir() {
+            Ok(Some(target))
+        } else {
+            Ok(None)
+        }
+    } else {
+        Ok(None)
+    }
+}
+
+/// Resolves a symbolic link at `<bundle-root>/.schema` or directly beneath it through
+/// `std::fs::canonicalize`, returning `None` when canonicalization fails (for example dangling
+/// links or symlink loops) or when the canonical target escapes `root` or traverses a dot-path
+/// other than the bundle-root `.schema` directory.
+fn resolve_schema_symlink(root: &BundleRoot, link_path: &Path) -> Option<PathBuf> {
+    // Per docs/designs/bundle-root-path-isolation.md, symbolic links that fail canonicalization
+    // (such as dangling links or self-referential loops) or escape the canonical bundle root are
+    // skipped without reading.
+    let Ok(target) = fs::canonicalize(link_path) else {
+        return None;
+    };
+    if !is_allowed_in_bundle_schema_target(root, &target) {
+        return None;
+    }
+    Some(target)
+}
+
+/// Returns `true` when `canonical_target` lies inside `root` with UTF-8 normal components and no
+/// dot-path segment other than a leading bundle-root `.schema` directory.
+fn is_allowed_in_bundle_schema_target(root: &BundleRoot, canonical_target: &Path) -> bool {
+    if !root.contains(canonical_target) {
+        return false;
+    }
+    let Ok(relative) = root.strip_canonical_root(canonical_target) else {
+        return false;
+    };
+    for (index, component) in relative.components().enumerate() {
+        match component {
+            Component::Normal(segment) => {
+                let Some(name) = segment.to_str() else {
+                    return false;
+                };
+                if is_dot_path_segment(name) && !(index == 0 && name == SCHEMA_DIR_NAME) {
+                    return false;
+                }
+            }
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Reads a validated bundle-root `.schema/*.json` file into UTF-8 and records it in `snapshot`'s
+/// `.schema` entry list.
+fn read_schema_file(
+    snapshot: &mut BundleSnapshot,
+    file_path: &Path,
+    diagnostic_path: &Path,
+    relative_path: &str,
+) -> Result<(), OperationalError> {
+    let bytes = fs::read(file_path).map_err(|source| OperationalError::FileUnreadable {
+        path: diagnostic_path.to_path_buf(),
+        source,
+    })?;
+    let content = str::from_utf8(&bytes).map_err(|source| OperationalError::FileNotUtf8 {
+        path: diagnostic_path.to_path_buf(),
+        source,
+    })?;
+    snapshot.insert_schema(relative_path, content);
+    Ok(())
 }
