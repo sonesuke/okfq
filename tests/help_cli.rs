@@ -207,10 +207,12 @@ fn subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands() {
         (
             "deadlinks",
             &[
-                "okfq deadlinks [--bundle <path> | <bundle>]",
+                "okfq deadlinks [--bundle <path> | <bundle>] [--quiet]",
                 "<bundle>",
                 "--bundle <path>",
                 "default: .",
+                "--quiet",
+                "default: disabled",
                 "-h, --help",
                 "Read-only",
                 "<path>:<line>: <kind>: <target>",
@@ -226,10 +228,14 @@ fn subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands() {
         (
             "validate",
             &[
-                "okfq validate [--bundle <path> | <bundle>]",
+                "okfq validate [--bundle <path> | <bundle>] [--strict] [--quiet]",
                 "<bundle>",
                 "--bundle <path>",
                 "default: .",
+                "--strict",
+                "--quiet",
+                "default: disabled",
+                "--strict: warnings fail",
                 "-h, --help",
                 "OKF v0.3",
                 "Read-only",
@@ -240,17 +246,20 @@ fn subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands() {
                 "Examples:",
                 "\n  okfq validate\n",
                 "okfq validate docs",
+                "okfq validate --strict docs",
             ],
             true,
         ),
         (
             "format",
             &[
-                "okfq format [--bundle <path> | <bundle>] [--check]",
+                "okfq format [--bundle <path> | <bundle>] [--check] [--quiet]",
                 "<bundle>",
                 "--bundle <path>",
                 "default: .",
                 "--check",
+                "--quiet",
+                "default: disabled",
                 "write mode",
                 "check mode",
                 "YAML 1.2",
@@ -269,7 +278,7 @@ fn subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands() {
         (
             "find",
             &[
-                "okfq find [--bundle <path> | <bundle>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale] [--list-types]",
+                "okfq find [--bundle <path> | <bundle>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale] [--list-types] [--quiet]",
                 "<bundle>",
                 "--bundle <path>",
                 "default: .",
@@ -282,6 +291,7 @@ fn subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands() {
                 "--trust <tier>",
                 "--stale",
                 "--list-types",
+                "--quiet",
                 "note: no concept has type '<value>'; see 'okfq find --list-types'.",
                 "-h, --help",
                 "Read-only",
@@ -298,7 +308,7 @@ fn subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands() {
         (
             "links",
             &[
-                "okfq links [--bundle <path>] <concept> [--depth <n>] [--direction <dir>] [--edge <kind>]",
+                "okfq links [--bundle <path>] <concept> [--depth <n>] [--direction <dir>] [--edge <kind>] [--quiet]",
                 "Pass the bundle root with --bundle only because the positional\n  slot is reserved for <concept>.",
                 "<concept>",
                 "host path inside the bundle root",
@@ -311,6 +321,8 @@ fn subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands() {
                 "default: both",
                 "--edge <kind>",
                 "default: all",
+                "--quiet",
+                "default: disabled",
                 "-h, --help",
                 "Read-only",
                 "  0  ",
@@ -324,7 +336,7 @@ fn subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands() {
         (
             "toc",
             &[
-                "okfq toc [--bundle <path>] [<subdir>] [--depth <n>]",
+                "okfq toc [--bundle <path>] [<subdir>] [--depth <n>] [--quiet]",
                 "Pass the bundle root with --bundle\n  only because the positional slot is reserved for <subdir>.",
                 "<subdir>",
                 "host path inside the bundle root",
@@ -333,6 +345,8 @@ fn subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands() {
                 "default: .",
                 "--depth <n>",
                 "0 = names only (default: unlimited)",
+                "--quiet",
+                "default: disabled",
                 "With --depth 0",
                 "-h, --help",
                 "Read-only",
@@ -347,11 +361,12 @@ fn subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands() {
         (
             "index",
             &[
-                "okfq index [--bundle <path> | <bundle>] [--force]",
+                "okfq index [--bundle <path> | <bundle>] [--force] [--quiet]",
                 "<bundle>",
                 "--bundle <path>",
                 "default: .",
                 "--force",
+                "--quiet",
                 "default: disabled",
                 "vaporetto",
                 "en_stem",
@@ -368,7 +383,7 @@ fn subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands() {
         (
             "search",
             &[
-                "okfq search [--bundle <path> | <bundle>] <query> [--limit <n>]",
+                "okfq search [--bundle <path> | <bundle>] <query> [--limit <n>] [--quiet]",
                 "<bundle>",
                 "<query>",
                 "required",
@@ -376,6 +391,8 @@ fn subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands() {
                 "default: .",
                 "--limit <n>",
                 "default: 20",
+                "--quiet",
+                "default: disabled",
                 "read-only",
                 "<bundle-relative-path>: <snippet>",
                 "stale",
@@ -559,6 +576,10 @@ fn invalid_help_arguments_exit_2_with_diagnostic_and_empty_stdout() {
         (&["help", "help", "extra"], "extra"),
         (&["help", "version", "extra"], "extra"),
         (&["help", "--bundle", "./docs"], "--bundle"),
+        (&["help", "--quiet"], "--quiet"),
+        (&["help", "deadlinks", "--quiet"], "--quiet"),
+        (&["--help", "--quiet"], "--quiet"),
+        (&["-h", "--quiet"], "--quiet"),
         (&["help", "--unknown"], "--unknown"),
         (&["help", "--version"], "--version"),
         (&["help", "-V"], "-V"),
@@ -1027,20 +1048,32 @@ fn domain_subcommands_do_not_regress_after_adding_help() {
     let docs_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("docs");
     let docs_arg = docs_dir.as_os_str();
 
-    for args in [
-        vec![OsStr::new("deadlinks"), OsStr::new("--bundle"), docs_arg],
-        vec![OsStr::new("validate"), OsStr::new("--bundle"), docs_arg],
-        vec![
-            OsStr::new("format"),
-            OsStr::new("--check"),
-            OsStr::new("--bundle"),
-            docs_arg,
-        ],
+    for (args, expected_stderr) in [
+        (
+            vec![OsStr::new("deadlinks"), OsStr::new("--bundle"), docs_arg],
+            "okfq deadlinks: 29 concepts, 0 dead links\n",
+        ),
+        (
+            vec![OsStr::new("validate"), OsStr::new("--bundle"), docs_arg],
+            "okfq validate: 29 concepts, 0 errors, 0 warnings\n",
+        ),
+        (
+            vec![
+                OsStr::new("format"),
+                OsStr::new("--check"),
+                OsStr::new("--bundle"),
+                docs_arg,
+            ],
+            "okfq format: 36 formatted, 0 need formatting, 0 invalid\n",
+        ),
     ] {
         let out = run_okfq(&args, None);
         assert_eq!(out.code, Some(0), "command {args:?} failed: {out:?}");
         assert!(out.stdout.is_empty(), "expected empty stdout for {args:?}");
-        assert!(out.stderr.is_empty(), "expected empty stderr for {args:?}");
+        assert_eq!(
+            out.stderr, expected_stderr,
+            "expected exact stderr summary for {args:?}"
+        );
     }
 
     let find_out = run_okfq(
@@ -1055,7 +1088,7 @@ fn domain_subcommands_do_not_regress_after_adding_help() {
     );
     assert_eq!(find_out.code, Some(0));
     assert_eq!(find_out.stdout, "actors/developer.md\n");
-    assert!(find_out.stderr.is_empty());
+    assert_eq!(find_out.stderr, "okfq find: 1 results\n");
 
     let links_out = run_okfq(
         [
@@ -1069,7 +1102,7 @@ fn domain_subcommands_do_not_regress_after_adding_help() {
     assert_eq!(links_out.code, Some(0));
     assert!(links_out.stdout.contains("actors/developer.md\n"));
     assert!(links_out.stdout.contains("behaviors/help.md\n"));
-    assert!(links_out.stderr.is_empty());
+    assert_eq!(links_out.stderr, "okfq links: 2 results\n");
 
     let toc_out = run_okfq(
         [
@@ -1083,7 +1116,7 @@ fn domain_subcommands_do_not_regress_after_adding_help() {
     );
     assert_eq!(toc_out.code, Some(0));
     assert!(toc_out.stdout.contains("- behaviors/\n"));
-    assert!(toc_out.stderr.is_empty());
+    assert_eq!(toc_out.stderr, "okfq toc: 29 concepts\n");
 
     // Passing `--help` / `-h` as a value to `find --match` / `--tag` must match concepts rather
     // than printing help.
@@ -1106,5 +1139,5 @@ fn domain_subcommands_do_not_regress_after_adding_help() {
     );
     assert_eq!(match_out.code, Some(0));
     assert_eq!(match_out.stdout, "cli.md\n");
-    assert!(match_out.stderr.is_empty());
+    assert_eq!(match_out.stderr, "okfq find: 1 results\n");
 }

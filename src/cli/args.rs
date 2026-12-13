@@ -1,10 +1,11 @@
-//! Command-line argument parsing for `okfq <deadlinks|validate> [--bundle <path> | <bundle>]`,
-//! `okfq format [--bundle <path> | <bundle>] [--check]`,
-//! `okfq find [--bundle <path> | <bundle>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale] [--list-types]`,
-//! `okfq links [--bundle <path>] <concept> [--depth <n>] [--direction <dir>] [--edge <kind>]`,
-//! `okfq toc [--bundle <path>] [<subdir>] [--depth <n>]`,
-//! `okfq index [--bundle <path> | <bundle>] [--force]`,
-//! `okfq search [--bundle <path> | <bundle>] <query> [--limit <n>]`,
+//! Command-line argument parsing for `okfq deadlinks [--bundle <path> | <bundle>] [--quiet]`,
+//! `okfq validate [--bundle <path> | <bundle>] [--strict] [--quiet]`,
+//! `okfq format [--bundle <path> | <bundle>] [--check] [--quiet]`,
+//! `okfq find [--bundle <path> | <bundle>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale] [--list-types] [--quiet]`,
+//! `okfq links [--bundle <path>] <concept> [--depth <n>] [--direction <dir>] [--edge <kind>] [--quiet]`,
+//! `okfq toc [--bundle <path>] [<subdir>] [--depth <n>] [--quiet]`,
+//! `okfq index [--bundle <path> | <bundle>] [--force] [--quiet]`,
+//! `okfq search [--bundle <path> | <bundle>] <query> [--limit <n>] [--quiet]`,
 //! `okfq help [<subcommand>]` / `--help` / `-h`,
 //! and `okfq version` / `--version` / `-V`.
 
@@ -30,52 +31,72 @@ pub const USAGE_HINT: &str =
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     /// Check in-bundle Markdown links and OKF path fields under `bundle` (or the current working
-    /// directory `.` when `None`).
-    Deadlinks { bundle: Option<PathBuf> },
+    /// directory `.` when `None`), suppressing the stderr summary when `quiet == true`.
+    Deadlinks {
+        bundle: Option<PathBuf>,
+        quiet: bool,
+    },
     /// Check OKF v0.3 bundle conformance and report errors and warnings under `bundle` (or the
-    /// current working directory `.` when `None`).
-    Validate { bundle: Option<PathBuf> },
+    /// current working directory `.` when `None`), failing with exit status `1` on warnings when
+    /// `strict == true` and suppressing the stderr summary when `quiet == true`.
+    Validate {
+        bundle: Option<PathBuf>,
+        strict: bool,
+        quiet: bool,
+    },
     /// Format all in-bundle `.md` files under `bundle` (or the current working directory `.` when
-    /// `None`) in place (`check == false`) or check formatting read-only (`check == true`).
+    /// `None`) in place (`check == false`) or check formatting read-only (`check == true`),
+    /// suppressing the stderr summary when `quiet == true`.
     Format {
         bundle: Option<PathBuf>,
         check: bool,
+        quiet: bool,
     },
     /// List concepts under `bundle` (or the current working directory `.` when `None`) that
     /// satisfy every filter in `query` (or list distinct concept `type` counts among matched
-    /// concepts when `list_types == true`), strictly read-only.
+    /// concepts when `list_types == true`), strictly read-only, suppressing the stderr summary and
+    /// `note:` hints when `quiet == true`.
     Find {
         bundle: Option<PathBuf>,
         query: RawFindQuery,
         list_types: bool,
+        quiet: bool,
     },
     /// Traverse concept-to-concept edges under `bundle` (or the current working directory `.` when
-    /// `None`) starting from `query.concept`, strictly read-only.
+    /// `None`) starting from `query.concept`, strictly read-only, suppressing the stderr summary
+    /// when `quiet == true`.
     Links {
         bundle: Option<PathBuf>,
         query: RawLinksQuery,
+        quiet: bool,
     },
     /// Display a deterministic nested Markdown table of contents under `bundle` (or the current
     /// working directory `.` when `None`), optionally scoped to `query.subdir` and expanded to
-    /// `query.depth` child-directory levels, strictly read-only.
+    /// `query.depth` child-directory levels, strictly read-only, suppressing the stderr summary
+    /// when `quiet == true`.
     Toc {
         bundle: Option<PathBuf>,
         query: RawTocQuery,
+        quiet: bool,
     },
     /// Build or update the per-bundle Japanese/English BM25 search index under the platform cache
     /// directory for `bundle` (or the current working directory `.` when `None`), optionally
-    /// forcing a full rebuild when `force == true`.
+    /// forcing a full rebuild when `force == true` and suppressing the stderr summary when
+    /// `quiet == true`.
     Index {
         bundle: Option<PathBuf>,
         force: bool,
+        quiet: bool,
     },
     /// Run a strictly read-only weighted Japanese/English BM25 full-text query against the
     /// per-bundle search index for `bundle` (or the current working directory `.` when `None`),
-    /// emitting at most `limit` ranked `<bundle-relative-path>: <snippet>` lines.
+    /// emitting at most `limit` ranked `<bundle-relative-path>: <snippet>` lines and suppressing
+    /// the stderr summary and stale-index notice when `quiet == true`.
     Search {
         bundle: Option<PathBuf>,
         query: String,
         limit: NonZeroUsize,
+        quiet: bool,
     },
     /// Display global CLI usage (`topic == None`) or subcommand-specific help
     /// (`topic == Some(...)`) without accessing the filesystem or resolving the current working
@@ -210,13 +231,14 @@ impl fmt::Display for UsageError {
 impl Error for UsageError {}
 
 /// Parses process arguments (`argv`, including `argv[0]`) for
-/// `okfq <deadlinks|validate> [--bundle <path> | <bundle>]`,
-/// `okfq format [--bundle <path> | <bundle>] [--check]`,
-/// `okfq find [--bundle <path> | <bundle>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale] [--list-types]`,
-/// `okfq links [--bundle <path>] <concept> [--depth <n>] [--direction <dir>] [--edge <kind>]`,
-/// `okfq toc [--bundle <path>] [<subdir>] [--depth <n>]`,
-/// `okfq index [--bundle <path> | <bundle>] [--force]`,
-/// `okfq search [--bundle <path> | <bundle>] <query> [--limit <n>]`,
+/// `okfq deadlinks [--bundle <path> | <bundle>] [--quiet]`,
+/// `okfq validate [--bundle <path> | <bundle>] [--strict] [--quiet]`,
+/// `okfq format [--bundle <path> | <bundle>] [--check] [--quiet]`,
+/// `okfq find [--bundle <path> | <bundle>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale] [--list-types] [--quiet]`,
+/// `okfq links [--bundle <path>] <concept> [--depth <n>] [--direction <dir>] [--edge <kind>] [--quiet]`,
+/// `okfq toc [--bundle <path>] [<subdir>] [--depth <n>] [--quiet]`,
+/// `okfq index [--bundle <path> | <bundle>] [--force] [--quiet]`,
+/// `okfq search [--bundle <path> | <bundle>] <query> [--limit <n>] [--quiet]`,
 /// `okfq help [<subcommand>]` / `--help` / `-h`,
 /// and `okfq version` / `--version` / `-V`.
 ///
@@ -266,14 +288,12 @@ where
         if let Some(help) = try_parse_subcommand_help(HelpTopic::Deadlinks, &mut iter)? {
             return Ok(help);
         }
-        let bundle = parse_bundle_only_args(&mut iter)?;
-        Ok(Command::Deadlinks { bundle })
+        parse_deadlinks_args(&mut iter)
     } else if subcommand == OsStr::new("validate") {
         if let Some(help) = try_parse_subcommand_help(HelpTopic::Validate, &mut iter)? {
             return Ok(help);
         }
-        let bundle = parse_bundle_only_args(&mut iter)?;
-        Ok(Command::Validate { bundle })
+        parse_validate_args(&mut iter)
     } else if subcommand == OsStr::new("format") {
         if let Some(help) = try_parse_subcommand_help(HelpTopic::Format, &mut iter)? {
             return Ok(help);
@@ -454,18 +474,64 @@ impl BundleSlot {
     }
 }
 
-fn parse_bundle_only_args<I>(iter: &mut I) -> Result<Option<PathBuf>, UsageError>
+fn try_parse_bool_flag(
+    slot: &mut bool,
+    arg: &OsStr,
+    flag: &'static str,
+) -> Result<bool, UsageError> {
+    if arg == OsStr::new(flag) {
+        if *slot {
+            return Err(UsageError::DuplicateFlag { flag });
+        }
+        *slot = true;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+fn parse_deadlinks_args<I>(iter: &mut I) -> Result<Command, UsageError>
 where
     I: Iterator<Item = OsString>,
 {
     let mut bundle = BundleSlot::None;
+    let mut quiet = false;
+
     while let Some(arg) = iter.next() {
-        if bundle.try_parse_flag(&arg, iter)? {
+        if bundle.try_parse_flag(&arg, iter)? || try_parse_bool_flag(&mut quiet, &arg, "--quiet")? {
             continue;
         }
         bundle.assign_positional(arg)?;
     }
-    Ok(bundle.into_option())
+
+    Ok(Command::Deadlinks {
+        bundle: bundle.into_option(),
+        quiet,
+    })
+}
+
+fn parse_validate_args<I>(iter: &mut I) -> Result<Command, UsageError>
+where
+    I: Iterator<Item = OsString>,
+{
+    let mut bundle = BundleSlot::None;
+    let mut strict = false;
+    let mut quiet = false;
+
+    while let Some(arg) = iter.next() {
+        if bundle.try_parse_flag(&arg, iter)?
+            || try_parse_bool_flag(&mut strict, &arg, "--strict")?
+            || try_parse_bool_flag(&mut quiet, &arg, "--quiet")?
+        {
+            continue;
+        }
+        bundle.assign_positional(arg)?;
+    }
+
+    Ok(Command::Validate {
+        bundle: bundle.into_option(),
+        strict,
+        quiet,
+    })
 }
 
 fn parse_format_args<I>(iter: &mut I) -> Result<Command, UsageError>
@@ -474,9 +540,10 @@ where
 {
     let mut bundle = BundleSlot::None;
     let mut check = false;
+    let mut quiet = false;
 
     while let Some(arg) = iter.next() {
-        if bundle.try_parse_flag(&arg, iter)? {
+        if bundle.try_parse_flag(&arg, iter)? || try_parse_bool_flag(&mut quiet, &arg, "--quiet")? {
             continue;
         }
         if arg == OsStr::new("--check") {
@@ -492,6 +559,7 @@ where
     Ok(Command::Format {
         bundle: bundle.into_option(),
         check,
+        quiet,
     })
 }
 
@@ -502,9 +570,10 @@ where
     let mut bundle = BundleSlot::None;
     let mut query = RawFindQuery::default();
     let mut list_types = false;
+    let mut quiet = false;
 
     while let Some(arg) = iter.next() {
-        if bundle.try_parse_flag(&arg, iter)? {
+        if bundle.try_parse_flag(&arg, iter)? || try_parse_bool_flag(&mut quiet, &arg, "--quiet")? {
             continue;
         }
         if let Some(tag) = take_utf8_flag_value(&arg, iter, "--tag", "--tag=")? {
@@ -528,32 +597,20 @@ where
         if assign_single_utf8_flag(&mut query.trust, &arg, iter, "--trust", "--trust=")? {
             continue;
         }
-        if arg == OsStr::new("--regex") {
-            if query.use_regex {
-                return Err(UsageError::DuplicateFlag { flag: "--regex" });
-            }
-            query.use_regex = true;
-        } else if arg == OsStr::new("--stale") {
-            if query.stale {
-                return Err(UsageError::DuplicateFlag { flag: "--stale" });
-            }
-            query.stale = true;
-        } else if arg == OsStr::new("--list-types") {
-            if list_types {
-                return Err(UsageError::DuplicateFlag {
-                    flag: "--list-types",
-                });
-            }
-            list_types = true;
-        } else {
-            bundle.assign_positional(arg)?;
+        if try_parse_bool_flag(&mut query.use_regex, &arg, "--regex")?
+            || try_parse_bool_flag(&mut query.stale, &arg, "--stale")?
+            || try_parse_bool_flag(&mut list_types, &arg, "--list-types")?
+        {
+            continue;
         }
+        bundle.assign_positional(arg)?;
     }
 
     Ok(Command::Find {
         bundle: bundle.into_option(),
         query,
         list_types,
+        quiet,
     })
 }
 
@@ -566,9 +623,12 @@ where
     let mut depth: Option<String> = None;
     let mut direction: Option<String> = None;
     let mut edge: Option<String> = None;
+    let mut quiet = false;
 
     while let Some(arg) = iter.next() {
-        if try_parse_bundle_arg(&mut bundle, &arg, iter)? {
+        if try_parse_bundle_arg(&mut bundle, &arg, iter)?
+            || try_parse_bool_flag(&mut quiet, &arg, "--quiet")?
+        {
             continue;
         }
         if assign_single_utf8_flag(&mut depth, &arg, iter, "--depth", "--depth=")? {
@@ -612,6 +672,7 @@ where
             direction,
             edge,
         },
+        quiet,
     })
 }
 
@@ -622,9 +683,12 @@ where
     let mut bundle: Option<PathBuf> = None;
     let mut subdir: Option<String> = None;
     let mut depth: Option<String> = None;
+    let mut quiet = false;
 
     while let Some(arg) = iter.next() {
-        if try_parse_bundle_arg(&mut bundle, &arg, iter)? {
+        if try_parse_bundle_arg(&mut bundle, &arg, iter)?
+            || try_parse_bool_flag(&mut quiet, &arg, "--quiet")?
+        {
             continue;
         }
         if assign_single_utf8_flag(&mut depth, &arg, iter, "--depth", "--depth=")? {
@@ -653,6 +717,7 @@ where
     Ok(Command::Toc {
         bundle,
         query: RawTocQuery { subdir, depth },
+        quiet,
     })
 }
 
@@ -662,24 +727,22 @@ where
 {
     let mut bundle = BundleSlot::None;
     let mut force = false;
+    let mut quiet = false;
 
     while let Some(arg) = iter.next() {
-        if bundle.try_parse_flag(&arg, iter)? {
+        if bundle.try_parse_flag(&arg, iter)?
+            || try_parse_bool_flag(&mut force, &arg, "--force")?
+            || try_parse_bool_flag(&mut quiet, &arg, "--quiet")?
+        {
             continue;
         }
-        if arg == OsStr::new("--force") {
-            if force {
-                return Err(UsageError::DuplicateFlag { flag: "--force" });
-            }
-            force = true;
-        } else {
-            bundle.assign_positional(arg)?;
-        }
+        bundle.assign_positional(arg)?;
     }
 
     Ok(Command::Index {
         bundle: bundle.into_option(),
         force,
+        quiet,
     })
 }
 
@@ -689,6 +752,7 @@ where
 {
     let mut flag_bundle: Option<PathBuf> = None;
     let mut raw_limit: Option<String> = None;
+    let mut quiet = false;
     let mut positionals: Vec<OsString> = Vec::new();
     let mut end_of_options = false;
 
@@ -698,7 +762,9 @@ where
                 end_of_options = true;
                 continue;
             }
-            if try_parse_bundle_arg(&mut flag_bundle, &arg, iter)? {
+            if try_parse_bundle_arg(&mut flag_bundle, &arg, iter)?
+                || try_parse_bool_flag(&mut quiet, &arg, "--quiet")?
+            {
                 continue;
             }
             if assign_single_utf8_flag(&mut raw_limit, &arg, iter, "--limit", "--limit=")? {
@@ -758,6 +824,7 @@ where
         bundle,
         query,
         limit,
+        quiet,
     })
 }
 
@@ -914,42 +981,85 @@ mod tests {
     fn parses_deadlinks_with_omitted_and_explicit_bundle_forms() {
         assert_eq!(
             parse_args(os_args(&["okfq", "deadlinks"])),
-            Ok(Command::Deadlinks { bundle: None })
+            Ok(Command::Deadlinks {
+                bundle: None,
+                quiet: false,
+            })
         );
         assert_eq!(
             parse_args(os_args(&["okfq", "deadlinks", "--bundle", "docs"])),
             Ok(Command::Deadlinks {
                 bundle: Some(PathBuf::from("docs")),
+                quiet: false,
             })
         );
         assert_eq!(
             parse_args(os_args(&["okfq", "deadlinks", "--bundle=./docs"])),
             Ok(Command::Deadlinks {
                 bundle: Some(PathBuf::from("./docs")),
+                quiet: false,
             })
         );
         assert_eq!(
             parse_args(os_args(&["okfq", "deadlinks", "--bundle", ""])),
             Ok(Command::Deadlinks {
                 bundle: Some(PathBuf::from("")),
+                quiet: false,
             })
         );
         assert_eq!(
             parse_args(os_args(&["okfq", "deadlinks", "--bundle="])),
             Ok(Command::Deadlinks {
                 bundle: Some(PathBuf::from("")),
+                quiet: false,
             })
         );
         assert_eq!(
             parse_args(os_args(&["okfq", "deadlinks", "docs"])),
             Ok(Command::Deadlinks {
                 bundle: Some(PathBuf::from("docs")),
+                quiet: false,
             })
         );
         assert_eq!(
             parse_args(os_args(&["okfq", "deadlinks", ""])),
             Ok(Command::Deadlinks {
                 bundle: Some(PathBuf::from("")),
+                quiet: false,
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "deadlinks", "--quiet"])),
+            Ok(Command::Deadlinks {
+                bundle: None,
+                quiet: true,
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "deadlinks", "--quiet", "docs"])),
+            Ok(Command::Deadlinks {
+                bundle: Some(PathBuf::from("docs")),
+                quiet: true,
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "deadlinks", "docs", "--quiet"])),
+            Ok(Command::Deadlinks {
+                bundle: Some(PathBuf::from("docs")),
+                quiet: true,
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&[
+                "okfq",
+                "deadlinks",
+                "--bundle",
+                "docs",
+                "--quiet",
+            ])),
+            Ok(Command::Deadlinks {
+                bundle: Some(PathBuf::from("docs")),
+                quiet: true,
             })
         );
     }
@@ -958,36 +1068,86 @@ mod tests {
     fn parses_validate_with_omitted_and_explicit_bundle_forms() {
         assert_eq!(
             parse_args(os_args(&["okfq", "validate"])),
-            Ok(Command::Validate { bundle: None })
+            Ok(Command::Validate {
+                bundle: None,
+                strict: false,
+                quiet: false,
+            })
         );
         assert_eq!(
             parse_args(os_args(&["okfq", "validate", "--bundle", "docs"])),
             Ok(Command::Validate {
                 bundle: Some(PathBuf::from("docs")),
+                strict: false,
+                quiet: false,
             })
         );
         assert_eq!(
             parse_args(os_args(&["okfq", "validate", "--bundle=./docs"])),
             Ok(Command::Validate {
                 bundle: Some(PathBuf::from("./docs")),
+                strict: false,
+                quiet: false,
             })
         );
         assert_eq!(
             parse_args(os_args(&["okfq", "validate", "--bundle", ""])),
             Ok(Command::Validate {
                 bundle: Some(PathBuf::from("")),
+                strict: false,
+                quiet: false,
             })
         );
         assert_eq!(
             parse_args(os_args(&["okfq", "validate", "--bundle="])),
             Ok(Command::Validate {
                 bundle: Some(PathBuf::from("")),
+                strict: false,
+                quiet: false,
             })
         );
         assert_eq!(
             parse_args(os_args(&["okfq", "validate", "docs"])),
             Ok(Command::Validate {
                 bundle: Some(PathBuf::from("docs")),
+                strict: false,
+                quiet: false,
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "validate", "--strict"])),
+            Ok(Command::Validate {
+                bundle: None,
+                strict: true,
+                quiet: false,
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "validate", "--quiet"])),
+            Ok(Command::Validate {
+                bundle: None,
+                strict: false,
+                quiet: true,
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&[
+                "okfq", "validate", "--strict", "docs", "--quiet"
+            ])),
+            Ok(Command::Validate {
+                bundle: Some(PathBuf::from("docs")),
+                strict: true,
+                quiet: true,
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&[
+                "okfq", "validate", "--quiet", "--bundle", "docs", "--strict",
+            ])),
+            Ok(Command::Validate {
+                bundle: Some(PathBuf::from("docs")),
+                strict: true,
+                quiet: true,
             })
         );
     }
@@ -999,6 +1159,7 @@ mod tests {
             Ok(Command::Format {
                 bundle: None,
                 check: false,
+                quiet: false,
             })
         );
         assert_eq!(
@@ -1006,6 +1167,7 @@ mod tests {
             Ok(Command::Format {
                 bundle: None,
                 check: true,
+                quiet: false,
             })
         );
         assert_eq!(
@@ -1013,6 +1175,7 @@ mod tests {
             Ok(Command::Format {
                 bundle: Some(PathBuf::from("docs")),
                 check: false,
+                quiet: false,
             })
         );
         assert_eq!(
@@ -1020,6 +1183,7 @@ mod tests {
             Ok(Command::Format {
                 bundle: Some(PathBuf::from("./docs")),
                 check: false,
+                quiet: false,
             })
         );
         assert_eq!(
@@ -1027,6 +1191,7 @@ mod tests {
             Ok(Command::Format {
                 bundle: Some(PathBuf::from("docs")),
                 check: true,
+                quiet: false,
             })
         );
         assert_eq!(
@@ -1034,6 +1199,7 @@ mod tests {
             Ok(Command::Format {
                 bundle: Some(PathBuf::from("docs")),
                 check: true,
+                quiet: false,
             })
         );
         assert_eq!(
@@ -1041,6 +1207,7 @@ mod tests {
             Ok(Command::Format {
                 bundle: Some(PathBuf::from("./docs")),
                 check: true,
+                quiet: false,
             })
         );
         assert_eq!(
@@ -1048,6 +1215,7 @@ mod tests {
             Ok(Command::Format {
                 bundle: Some(PathBuf::from("./docs")),
                 check: true,
+                quiet: false,
             })
         );
         assert_eq!(
@@ -1055,6 +1223,7 @@ mod tests {
             Ok(Command::Format {
                 bundle: Some(PathBuf::from("")),
                 check: false,
+                quiet: false,
             })
         );
         assert_eq!(
@@ -1062,6 +1231,7 @@ mod tests {
             Ok(Command::Format {
                 bundle: Some(PathBuf::from("")),
                 check: false,
+                quiet: false,
             })
         );
         assert_eq!(
@@ -1069,6 +1239,7 @@ mod tests {
             Ok(Command::Format {
                 bundle: Some(PathBuf::from("docs")),
                 check: false,
+                quiet: false,
             })
         );
         assert_eq!(
@@ -1076,6 +1247,7 @@ mod tests {
             Ok(Command::Format {
                 bundle: Some(PathBuf::from("docs")),
                 check: true,
+                quiet: false,
             })
         );
         assert_eq!(
@@ -1083,6 +1255,15 @@ mod tests {
             Ok(Command::Format {
                 bundle: Some(PathBuf::from("docs")),
                 check: true,
+                quiet: false,
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "format", "--quiet", "docs", "--check"])),
+            Ok(Command::Format {
+                bundle: Some(PathBuf::from("docs")),
+                check: true,
+                quiet: true,
             })
         );
     }
@@ -1105,6 +1286,7 @@ mod tests {
             ]),
             Ok(Command::Deadlinks {
                 bundle: Some(PathBuf::from(raw_path)),
+                quiet: false,
             })
         );
         assert_eq!(
@@ -1115,6 +1297,7 @@ mod tests {
             ]),
             Ok(Command::Deadlinks {
                 bundle: Some(PathBuf::from(raw_path)),
+                quiet: false,
             })
         );
         assert_eq!(
@@ -1125,6 +1308,7 @@ mod tests {
             ]),
             Ok(Command::Deadlinks {
                 bundle: Some(PathBuf::from(raw_path)),
+                quiet: false,
             })
         );
         assert_eq!(
@@ -1136,6 +1320,8 @@ mod tests {
             ]),
             Ok(Command::Validate {
                 bundle: Some(PathBuf::from(raw_path)),
+                strict: false,
+                quiet: false,
             })
         );
         assert_eq!(
@@ -1146,6 +1332,8 @@ mod tests {
             ]),
             Ok(Command::Validate {
                 bundle: Some(PathBuf::from(raw_path)),
+                strict: false,
+                quiet: false,
             })
         );
         assert_eq!(
@@ -1156,6 +1344,8 @@ mod tests {
             ]),
             Ok(Command::Validate {
                 bundle: Some(PathBuf::from(raw_path)),
+                strict: false,
+                quiet: false,
             })
         );
         assert_eq!(
@@ -1168,6 +1358,7 @@ mod tests {
             Ok(Command::Format {
                 bundle: Some(PathBuf::from(raw_path)),
                 check: false,
+                quiet: false,
             })
         );
         assert_eq!(
@@ -1180,6 +1371,7 @@ mod tests {
             Ok(Command::Format {
                 bundle: Some(PathBuf::from(raw_path)),
                 check: true,
+                quiet: false,
             })
         );
         assert_eq!(
@@ -1192,6 +1384,7 @@ mod tests {
             Ok(Command::Format {
                 bundle: Some(PathBuf::from(raw_path)),
                 check: true,
+                quiet: false,
             })
         );
     }
@@ -1386,11 +1579,40 @@ mod tests {
             })
         );
         assert_eq!(
-            parse_args(os_args(&["okfq", "validate", "--strict"])),
+            parse_args(os_args(&["okfq", "validate", "--strict", "--strict"])),
+            Err(UsageError::DuplicateFlag { flag: "--strict" })
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "validate", "--strict=true"])),
             Err(UsageError::UnexpectedArgument {
-                argument: "--strict".into(),
+                argument: "--strict=true".into(),
             })
         );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "validate", "--strict="])),
+            Err(UsageError::UnexpectedArgument {
+                argument: "--strict=".into(),
+            })
+        );
+        for subcommand in [
+            "deadlinks",
+            "format",
+            "find",
+            "links",
+            "toc",
+            "index",
+            "search",
+            "help",
+            "version",
+        ] {
+            assert_eq!(
+                parse_args(os_args(&["okfq", subcommand, "--strict"])),
+                Err(UsageError::UnexpectedArgument {
+                    argument: "--strict".into(),
+                }),
+                "{subcommand} must reject --strict"
+            );
+        }
         assert_eq!(
             parse_args(os_args(&["okfq", "validate", "--json"])),
             Err(UsageError::UnexpectedArgument {
@@ -1478,6 +1700,7 @@ mod tests {
                 bundle: None,
                 query: RawFindQuery::default(),
                 list_types: false,
+                quiet: false,
             })
         );
 
@@ -1518,6 +1741,7 @@ mod tests {
                     stale: true,
                 },
                 list_types: false,
+                quiet: false,
             })
         );
 
@@ -1539,6 +1763,7 @@ mod tests {
                     ..RawFindQuery::default()
                 },
                 list_types: false,
+                quiet: false,
             })
         );
 
@@ -1552,6 +1777,7 @@ mod tests {
                     ..RawFindQuery::default()
                 },
                 list_types: false,
+                quiet: false,
             })
         );
         assert_eq!(
@@ -1566,16 +1792,18 @@ mod tests {
                     ..RawFindQuery::default()
                 },
                 list_types: false,
+                quiet: false,
             })
         );
 
-        // `--list-types` alone, with positional `<bundle>`, and combined with filter flags.
+        // `--list-types` alone, with positional `<bundle>`, and combined with filter flags and `--quiet`.
         assert_eq!(
             parse_args(os_args(&["okfq", "find", "--list-types"])),
             Ok(Command::Find {
                 bundle: None,
                 query: RawFindQuery::default(),
                 list_types: true,
+                quiet: false,
             })
         );
         assert_eq!(
@@ -1584,6 +1812,7 @@ mod tests {
                 bundle: Some(PathBuf::from("docs")),
                 query: RawFindQuery::default(),
                 list_types: true,
+                quiet: false,
             })
         );
         assert_eq!(
@@ -1594,6 +1823,7 @@ mod tests {
                 "--tag",
                 "okfq",
                 "docs",
+                "--quiet",
             ])),
             Ok(Command::Find {
                 bundle: Some(PathBuf::from("docs")),
@@ -1602,6 +1832,7 @@ mod tests {
                     ..RawFindQuery::default()
                 },
                 list_types: true,
+                quiet: true,
             })
         );
     }
@@ -1626,6 +1857,7 @@ mod tests {
                 bundle: Some(PathBuf::from(raw_path)),
                 query: RawFindQuery::default(),
                 list_types: false,
+                quiet: false,
             })
         );
         assert_eq!(
@@ -1638,6 +1870,7 @@ mod tests {
                 bundle: Some(PathBuf::from(raw_path)),
                 query: RawFindQuery::default(),
                 list_types: false,
+                quiet: false,
             })
         );
         assert_eq!(
@@ -1650,6 +1883,7 @@ mod tests {
                 bundle: Some(PathBuf::from(raw_path)),
                 query: RawFindQuery::default(),
                 list_types: false,
+                quiet: false,
             })
         );
 
@@ -1817,6 +2051,7 @@ mod tests {
                     direction: None,
                     edge: None,
                 },
+                quiet: false,
             })
         );
 
@@ -1833,6 +2068,7 @@ mod tests {
                 "out",
                 "--edge",
                 "link",
+                "--quiet",
             ])),
             Ok(Command::Links {
                 bundle: Some(PathBuf::from("./docs")),
@@ -1842,6 +2078,7 @@ mod tests {
                     direction: Some("out".into()),
                     edge: Some("link".into()),
                 },
+                quiet: true,
             })
         );
 
@@ -1863,6 +2100,7 @@ mod tests {
                     direction: Some("in".into()),
                     edge: Some("path-field".into()),
                 },
+                quiet: false,
             })
         );
 
@@ -1879,6 +2117,7 @@ mod tests {
                     direction: None,
                     edge: Some(String::new()),
                 },
+                quiet: false,
             })
         );
         assert_eq!(
@@ -1891,6 +2130,7 @@ mod tests {
                     direction: None,
                     edge: None,
                 },
+                quiet: false,
             })
         );
     }
@@ -1918,6 +2158,7 @@ mod tests {
                     concept: "a/b".into(),
                     ..RawLinksQuery::default()
                 },
+                quiet: false,
             })
         );
         assert_eq!(
@@ -1933,6 +2174,7 @@ mod tests {
                     concept: "a/b".into(),
                     ..RawLinksQuery::default()
                 },
+                quiet: false,
             })
         );
 
@@ -2135,6 +2377,7 @@ mod tests {
             Ok(Command::Toc {
                 bundle: None,
                 query: RawTocQuery::default(),
+                quiet: false,
             })
         );
 
@@ -2143,6 +2386,7 @@ mod tests {
             Ok(Command::Toc {
                 bundle: Some(PathBuf::from("docs")),
                 query: RawTocQuery::default(),
+                quiet: false,
             })
         );
 
@@ -2154,6 +2398,7 @@ mod tests {
                     subdir: None,
                     depth: Some("0".into()),
                 },
+                quiet: false,
             })
         );
 
@@ -2166,6 +2411,7 @@ mod tests {
                 "constraints",
                 "--depth",
                 "1",
+                "--quiet",
             ])),
             Ok(Command::Toc {
                 bundle: Some(PathBuf::from("./docs")),
@@ -2173,6 +2419,7 @@ mod tests {
                     subdir: Some("constraints".into()),
                     depth: Some("1".into()),
                 },
+                quiet: true,
             })
         );
 
@@ -2191,6 +2438,7 @@ mod tests {
                     subdir: Some("./constraints/local/".into()),
                     depth: Some("2".into()),
                 },
+                quiet: false,
             })
         );
 
@@ -2202,6 +2450,7 @@ mod tests {
                     subdir: Some("/constraints".into()),
                     depth: Some("0".into()),
                 },
+                quiet: false,
             })
         );
 
@@ -2215,6 +2464,7 @@ mod tests {
                     subdir: Some(String::new()),
                     depth: Some("-1".into()),
                 },
+                quiet: false,
             })
         );
         assert_eq!(
@@ -2225,6 +2475,7 @@ mod tests {
                     subdir: None,
                     depth: Some(String::new()),
                 },
+                quiet: false,
             })
         );
         assert_eq!(
@@ -2232,6 +2483,7 @@ mod tests {
             Ok(Command::Toc {
                 bundle: Some(PathBuf::from("")),
                 query: RawTocQuery::default(),
+                quiet: false,
             })
         );
     }
@@ -2255,6 +2507,7 @@ mod tests {
             Ok(Command::Toc {
                 bundle: Some(PathBuf::from(raw_path)),
                 query: RawTocQuery::default(),
+                quiet: false,
             })
         );
         assert_eq!(
@@ -2270,6 +2523,7 @@ mod tests {
                     subdir: Some("constraints".into()),
                     depth: None,
                 },
+                quiet: false,
             })
         );
 
@@ -2478,6 +2732,7 @@ mod tests {
                     ..RawFindQuery::default()
                 },
                 list_types: false,
+                quiet: false,
             })
         );
     }
@@ -2636,12 +2891,14 @@ mod tests {
                     ..RawFindQuery::default()
                 },
                 list_types: false,
+                quiet: false,
             })
         );
         assert_eq!(
             parse_args(os_args(&["okfq", "deadlinks", "--bundle", "--version"])),
             Ok(Command::Deadlinks {
                 bundle: Some(PathBuf::from("--version")),
+                quiet: false,
             })
         );
     }
@@ -2839,6 +3096,7 @@ mod tests {
             Ok(Command::Index {
                 bundle: None,
                 force: false,
+                quiet: false,
             })
         );
         assert_eq!(
@@ -2846,6 +3104,7 @@ mod tests {
             Ok(Command::Index {
                 bundle: None,
                 force: true,
+                quiet: false,
             })
         );
         assert_eq!(
@@ -2853,6 +3112,7 @@ mod tests {
             Ok(Command::Index {
                 bundle: Some(PathBuf::from("docs")),
                 force: false,
+                quiet: false,
             })
         );
         assert_eq!(
@@ -2860,6 +3120,7 @@ mod tests {
             Ok(Command::Index {
                 bundle: Some(PathBuf::from("./docs")),
                 force: false,
+                quiet: false,
             })
         );
         assert_eq!(
@@ -2867,6 +3128,7 @@ mod tests {
             Ok(Command::Index {
                 bundle: Some(PathBuf::from("docs")),
                 force: true,
+                quiet: false,
             })
         );
         assert_eq!(
@@ -2874,6 +3136,7 @@ mod tests {
             Ok(Command::Index {
                 bundle: Some(PathBuf::from("docs")),
                 force: true,
+                quiet: false,
             })
         );
         assert_eq!(
@@ -2881,6 +3144,7 @@ mod tests {
             Ok(Command::Index {
                 bundle: Some(PathBuf::from("./docs")),
                 force: true,
+                quiet: false,
             })
         );
         assert_eq!(
@@ -2888,6 +3152,7 @@ mod tests {
             Ok(Command::Index {
                 bundle: Some(PathBuf::from("")),
                 force: false,
+                quiet: false,
             })
         );
         assert_eq!(
@@ -2895,6 +3160,7 @@ mod tests {
             Ok(Command::Index {
                 bundle: Some(PathBuf::from("docs")),
                 force: false,
+                quiet: false,
             })
         );
         assert_eq!(
@@ -2902,13 +3168,15 @@ mod tests {
             Ok(Command::Index {
                 bundle: Some(PathBuf::from("docs")),
                 force: true,
+                quiet: false,
             })
         );
         assert_eq!(
-            parse_args(os_args(&["okfq", "index", "--force", "docs"])),
+            parse_args(os_args(&["okfq", "index", "--force", "docs", "--quiet"])),
             Ok(Command::Index {
                 bundle: Some(PathBuf::from("docs")),
                 force: true,
+                quiet: true,
             })
         );
     }
@@ -3019,6 +3287,7 @@ mod tests {
             Ok(Command::Index {
                 bundle: Some(PathBuf::from(raw_path)),
                 force: false,
+                quiet: false,
             })
         );
         assert_eq!(
@@ -3031,6 +3300,7 @@ mod tests {
             Ok(Command::Index {
                 bundle: Some(PathBuf::from(raw_path)),
                 force: true,
+                quiet: false,
             })
         );
         assert_eq!(
@@ -3042,6 +3312,7 @@ mod tests {
             Ok(Command::Index {
                 bundle: Some(PathBuf::from(raw_path)),
                 force: false,
+                quiet: false,
             })
         );
 
@@ -3076,6 +3347,7 @@ mod tests {
                 bundle: None,
                 query: "validation".into(),
                 limit: DEFAULT_SEARCH_LIMIT,
+                quiet: false,
             })
         );
         assert_eq!(
@@ -3087,11 +3359,13 @@ mod tests {
                 "検索 engine",
                 "--limit",
                 "5",
+                "--quiet",
             ])),
             Ok(Command::Search {
                 bundle: Some(PathBuf::from("./docs")),
                 query: "検索 engine".into(),
                 limit: NonZeroUsize::new(5).expect("5 is non-zero"),
+                quiet: true,
             })
         );
         assert_eq!(
@@ -3106,6 +3380,7 @@ mod tests {
                 bundle: Some(PathBuf::from("./docs")),
                 query: "検索 engine bm25".into(),
                 limit: NonZeroUsize::MIN,
+                quiet: false,
             })
         );
         // Positional `<bundle> <query>` in exact order with flags in any position.
@@ -3115,6 +3390,7 @@ mod tests {
                 bundle: Some(PathBuf::from("./docs")),
                 query: "validation".into(),
                 limit: DEFAULT_SEARCH_LIMIT,
+                quiet: false,
             })
         );
         assert_eq!(
@@ -3130,6 +3406,7 @@ mod tests {
                 bundle: Some(PathBuf::from("./docs")),
                 query: "検索 engine".into(),
                 limit: NonZeroUsize::new(5).expect("5 is non-zero"),
+                quiet: false,
             })
         );
         assert_eq!(
@@ -3144,6 +3421,7 @@ mod tests {
                 bundle: Some(PathBuf::from("./docs")),
                 query: "validation".into(),
                 limit: NonZeroUsize::new(3).expect("3 is non-zero"),
+                quiet: false,
             })
         );
         assert_eq!(
@@ -3161,6 +3439,7 @@ mod tests {
                 bundle: Some(PathBuf::from("./docs")),
                 query: "--help -flag --limit 0".into(),
                 limit: DEFAULT_SEARCH_LIMIT,
+                quiet: false,
             })
         );
         assert_eq!(
@@ -3169,6 +3448,7 @@ mod tests {
                 bundle: None,
                 query: "--".into(),
                 limit: DEFAULT_SEARCH_LIMIT,
+                quiet: false,
             })
         );
         assert_eq!(
@@ -3177,6 +3457,26 @@ mod tests {
                 bundle: Some(PathBuf::from("docs")),
                 query: "-bar".into(),
                 limit: DEFAULT_SEARCH_LIMIT,
+                quiet: false,
+            })
+        );
+        // After `--`, `--quiet` is parsed as `<query>` rather than as a flag.
+        assert_eq!(
+            parse_args(os_args(&["okfq", "search", "--", "--quiet"])),
+            Ok(Command::Search {
+                bundle: None,
+                query: "--quiet".into(),
+                limit: DEFAULT_SEARCH_LIMIT,
+                quiet: false,
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "search", "--quiet", "--", "--quiet"])),
+            Ok(Command::Search {
+                bundle: None,
+                query: "--quiet".into(),
+                limit: DEFAULT_SEARCH_LIMIT,
+                quiet: true,
             })
         );
         // Punctuation and special characters are preserved verbatim as plain-text query.
@@ -3186,6 +3486,7 @@ mod tests {
                 bundle: None,
                 query: "title:foo (a OR b) !!!".into(),
                 limit: DEFAULT_SEARCH_LIMIT,
+                quiet: false,
             })
         );
     }
@@ -3405,6 +3706,7 @@ mod tests {
                 bundle: Some(PathBuf::from(raw_path)),
                 query: "term".into(),
                 limit: DEFAULT_SEARCH_LIMIT,
+                quiet: false,
             })
         );
         // Positional `<bundle> <query>` preserves non-UTF-8 `<bundle>` bytes.
@@ -3419,6 +3721,7 @@ mod tests {
                 bundle: Some(PathBuf::from(raw_path)),
                 query: "term".into(),
                 limit: DEFAULT_SEARCH_LIMIT,
+                quiet: false,
             })
         );
         // Non-UTF-8 `<query>` in 2-positional form still fails.
@@ -3504,5 +3807,79 @@ mod tests {
         ])
         .expect_err("non-UTF-8 unknown flag must fail");
         assert!(matches!(flag_err, UsageError::UnexpectedArgument { .. }));
+    }
+
+    #[test]
+    fn enforces_single_occurrence_quiet_on_all_eight_commands_and_rejects_on_help_and_version() {
+        for argv in [
+            vec!["okfq", "deadlinks", "--quiet", "--quiet"],
+            vec!["okfq", "validate", "--quiet", "--quiet"],
+            vec!["okfq", "format", "--quiet", "--quiet"],
+            vec!["okfq", "find", "--quiet", "--quiet"],
+            vec!["okfq", "links", "--quiet", "a/b", "--quiet"],
+            vec!["okfq", "toc", "--quiet", "--quiet"],
+            vec!["okfq", "index", "--quiet", "--quiet"],
+            vec!["okfq", "search", "--quiet", "term", "--quiet"],
+        ] {
+            assert_eq!(
+                parse_args(os_args(&argv)),
+                Err(UsageError::DuplicateFlag { flag: "--quiet" }),
+                "duplicate --quiet must fail for {argv:?}"
+            );
+        }
+
+        for subcommand in [
+            "deadlinks",
+            "validate",
+            "format",
+            "find",
+            "links",
+            "toc",
+            "index",
+            "search",
+        ] {
+            for bad in ["--quiet=true", "--quiet=", "-q"] {
+                let mut argv = vec!["okfq", subcommand, bad];
+                if subcommand == "links" {
+                    argv.push("a/b");
+                } else if subcommand == "search" {
+                    argv.push("term");
+                }
+                assert_eq!(
+                    parse_args(os_args(&argv)),
+                    Err(UsageError::UnexpectedArgument {
+                        argument: bad.into(),
+                    }),
+                    "{subcommand} must reject {bad}"
+                );
+            }
+        }
+
+        for argv in [
+            vec!["okfq", "help", "--quiet"],
+            vec!["okfq", "help", "validate", "--quiet"],
+            vec!["okfq", "--help", "--quiet"],
+            vec!["okfq", "-h", "--quiet"],
+            vec!["okfq", "validate", "--help", "--quiet"],
+            vec!["okfq", "validate", "--quiet", "--help"],
+            vec!["okfq", "version", "--quiet"],
+            vec!["okfq", "--version", "--quiet"],
+            vec!["okfq", "-V", "--quiet"],
+        ] {
+            assert!(
+                matches!(
+                    parse_args(os_args(&argv)),
+                    Err(UsageError::UnexpectedArgument { .. })
+                ),
+                "help/version must reject --quiet for {argv:?}"
+            );
+        }
+
+        assert_eq!(
+            parse_args(os_args(&["okfq", "--quiet", "validate"])),
+            Err(UsageError::UnknownCommand {
+                command: "--quiet".into(),
+            })
+        );
     }
 }

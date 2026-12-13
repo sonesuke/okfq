@@ -1,11 +1,11 @@
-//! Thin CLI adapter wiring `okfq deadlinks [--bundle <path> | <bundle>]`,
-//! `okfq validate [--bundle <path> | <bundle>]`,
-//! `okfq format [--bundle <path> | <bundle>] [--check]`,
-//! `okfq find [--bundle <path> | <bundle>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale] [--list-types]`,
-//! `okfq links [--bundle <path>] <concept> [--depth <n>] [--direction <dir>] [--edge <kind>]`,
-//! `okfq toc [--bundle <path>] [<subdir>] [--depth <n>]`,
-//! `okfq index [--bundle <path> | <bundle>] [--force]`,
-//! `okfq search [--bundle <path> | <bundle>] <query> [--limit <n>]`,
+//! Thin CLI adapter wiring `okfq deadlinks [--bundle <path> | <bundle>] [--quiet]`,
+//! `okfq validate [--bundle <path> | <bundle>] [--strict] [--quiet]`,
+//! `okfq format [--bundle <path> | <bundle>] [--check] [--quiet]`,
+//! `okfq find [--bundle <path> | <bundle>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale] [--list-types] [--quiet]`,
+//! `okfq links [--bundle <path>] <concept> [--depth <n>] [--direction <dir>] [--edge <kind>] [--quiet]`,
+//! `okfq toc [--bundle <path>] [<subdir>] [--depth <n>] [--quiet]`,
+//! `okfq index [--bundle <path> | <bundle>] [--force] [--quiet]`,
+//! `okfq search [--bundle <path> | <bundle>] <query> [--limit <n>] [--quiet]`,
 //! `okfq help [<subcommand>]` / `--help` / `-h`,
 //! and `okfq version` / `--version` / `-V`
 //! to `okfq::bundle`, `okfq::core`, and `okfq::index`.
@@ -19,8 +19,9 @@
 //! formatting / filtering / graph traversal / TOC rendering / search-document extraction, scoped
 //! bundle-confined writing (solely in `format` write mode), and per-bundle index building/reading
 //! (solely via `okfq::index`) to the library, formatting output to standard output and
-//! notices/errors to standard error, and mapping outcomes to exit statuses `0`, `1`, and `2`
-//! without panicking.
+//! summaries/notices/errors to standard error (suppressing summaries, `note:` hints, and
+//! stale-index notices when `--quiet` is active), and mapping outcomes to exit statuses `0`, `1`,
+//! and `2` without panicking.
 
 mod args;
 mod help;
@@ -36,12 +37,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use okfq::bundle::{HostPathResolution, write_formatted_bundle};
 use okfq::{
-    AbsentFilterValue, BundleRoot, BundleSnapshot, DeadLinkFinding, FindQuery, FindQueryError,
-    FormatCheckFinding, FormatError, IndexDirectory, IndexError, LinksQuery, LinksQueryError,
-    OperationalError, SearchHit, TocQuery, TocQueryError, TocSubdirErrorKind, TypeCount,
-    UnknownConceptReason, UtcTimestamp, ValidationFinding, check_deadlinks, compare_freshness,
-    evaluate_find, extract_search_documents, format_bundle, load_bundle, render_bundle_toc,
-    resolve_starting_concept, resolve_toc_subdir, traverse_links, validate_bundle,
+    AbsentFilterValue, BundleRoot, BundleSnapshot, ConceptGraph, DeadLinkFinding, FindQuery,
+    FindQueryError, FormatCheckFinding, FormatError, IndexDirectory, IndexError, LinksQuery,
+    LinksQueryError, OperationalError, SearchHit, TocNode, TocQuery, TocQueryError,
+    TocSubdirErrorKind, TypeCount, UnknownConceptReason, UtcTimestamp, ValidationFinding,
+    build_toc, check_deadlinks, compare_freshness, evaluate_find, extract_search_documents,
+    format_bundle, load_bundle, render_toc, resolve_starting_concept, resolve_toc_subdir,
+    traverse_links, validate_bundle,
 };
 
 use crate::cli::args::{Command, USAGE_HINT, UsageError, parse_args};
@@ -64,12 +66,12 @@ const CONCEPT_HINT: &str =
     "Run 'okfq toc' to list concepts, or 'okfq find' to search by type or field.";
 
 /// Exit status when the command succeeds with no blocking findings (or warnings only for
-/// `validate`).
+/// `validate` when `--strict` is not set).
 pub const EXIT_OK: u8 = 0;
 
 /// Exit status when the command reports blocking bundle findings (broken in-bundle links for
-/// `deadlinks`, conformance errors for `validate`, unformatted files in `format --check`, or
-/// formatting errors for `format`).
+/// `deadlinks`, conformance errors or warnings with `--strict` for `validate`, unformatted files
+/// in `format --check`, or formatting errors for `format`).
 pub const EXIT_FINDINGS: u8 = 1;
 
 /// Exit status when an operational error or invalid CLI invocation occurs.
@@ -99,6 +101,44 @@ impl fmt::Display for FormatFinding {
         match self {
             Self::Unformatted(finding) => write!(f, "{finding}"),
             Self::Error(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+/// Structured stderr summary counts for `okfq format` in write mode and `--check` mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FormatSummary {
+    Write {
+        formatted: usize,
+        unchanged: usize,
+        invalid: usize,
+    },
+    Check {
+        formatted: usize,
+        need_formatting: usize,
+        invalid: usize,
+    },
+}
+
+impl fmt::Display for FormatSummary {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::Write {
+                formatted,
+                unchanged,
+                invalid,
+            } => write!(
+                f,
+                "okfq format: {formatted} formatted, {unchanged} unchanged, {invalid} invalid"
+            ),
+            Self::Check {
+                formatted,
+                need_formatting,
+                invalid,
+            } => write!(
+                f,
+                "okfq format: {formatted} formatted, {need_formatting} need formatting, {invalid} invalid"
+            ),
         }
     }
 }
@@ -185,19 +225,44 @@ enum FindOutput {
 
 /// Typed result of executing a parsed CLI subcommand.
 enum CommandOutcome {
-    Deadlinks(Vec<DeadLinkFinding>),
-    Validate(Vec<ValidationFinding>),
-    Format(Vec<FormatFinding>),
+    Deadlinks {
+        findings: Vec<DeadLinkFinding>,
+        concept_count: usize,
+        quiet: bool,
+    },
+    Validate {
+        findings: Vec<ValidationFinding>,
+        concept_count: usize,
+        strict: bool,
+        quiet: bool,
+    },
+    Format {
+        findings: Vec<FormatFinding>,
+        summary: FormatSummary,
+        quiet: bool,
+    },
     Find {
         output: FindOutput,
         notes: Vec<AbsentFilterNote>,
+        quiet: bool,
     },
-    Links(Vec<String>),
-    Toc(String),
-    Index(IndexOutcome),
+    Links {
+        paths: Vec<String>,
+        quiet: bool,
+    },
+    Toc {
+        rendered: String,
+        concept_count: usize,
+        quiet: bool,
+    },
+    Index {
+        outcome: IndexOutcome,
+        quiet: bool,
+    },
     Search {
         hits: Vec<SearchHitLine>,
         stale: bool,
+        quiet: bool,
     },
     Help(&'static str),
     Version(&'static str),
@@ -409,32 +474,117 @@ where
     };
 
     match outcome {
-        CommandOutcome::Deadlinks(findings) => {
-            emit_lines(&findings, EXIT_FINDINGS, "findings", stdout, stderr)
+        CommandOutcome::Deadlinks {
+            findings,
+            concept_count,
+            quiet,
+        } => {
+            let summary = format!(
+                "okfq deadlinks: {concept_count} concepts, {} dead links",
+                findings.len()
+            );
+            emit_lines_with_summary(
+                &findings,
+                EXIT_FINDINGS,
+                "findings",
+                &summary,
+                quiet,
+                stdout,
+                stderr,
+            )
         }
-        CommandOutcome::Validate(findings) => {
-            let exit_code = if findings.iter().any(ValidationFinding::is_error) {
+        CommandOutcome::Validate {
+            findings,
+            concept_count,
+            strict,
+            quiet,
+        } => {
+            let error_count = findings.iter().filter(|finding| finding.is_error()).count();
+            let warning_count = findings
+                .iter()
+                .filter(|finding| finding.is_warning())
+                .count();
+            let exit_code = if error_count > 0 || (strict && warning_count > 0) {
                 EXIT_FINDINGS
             } else {
                 EXIT_OK
             };
-            emit_lines(&findings, exit_code, "findings", stdout, stderr)
+            let summary = if strict {
+                format!(
+                    "okfq validate: {concept_count} concepts, {error_count} errors, {warning_count} warnings (--strict: warnings fail)"
+                )
+            } else {
+                format!(
+                    "okfq validate: {concept_count} concepts, {error_count} errors, {warning_count} warnings"
+                )
+            };
+            emit_lines_with_summary(
+                &findings, exit_code, "findings", &summary, quiet, stdout, stderr,
+            )
         }
-        CommandOutcome::Format(findings) => {
-            emit_lines(&findings, EXIT_FINDINGS, "findings", stdout, stderr)
+        CommandOutcome::Format {
+            findings,
+            summary,
+            quiet,
+        } => {
+            let summary_line = summary.to_string();
+            emit_lines_with_summary(
+                &findings,
+                EXIT_FINDINGS,
+                "findings",
+                &summary_line,
+                quiet,
+                stdout,
+                stderr,
+            )
         }
-        CommandOutcome::Find { output, notes } => {
-            emit_find_results(&output, &notes, stdout, stderr)
+        CommandOutcome::Find {
+            output,
+            notes,
+            quiet,
+        } => emit_find_results(&output, &notes, quiet, stdout, stderr),
+        CommandOutcome::Links { paths, quiet } => {
+            let summary = format!("okfq links: {} results", paths.len());
+            emit_lines_with_summary(
+                &paths,
+                EXIT_OK,
+                "concept paths",
+                &summary,
+                quiet,
+                stdout,
+                stderr,
+            )
         }
-        CommandOutcome::Links(paths) => {
-            emit_lines(&paths, EXIT_OK, "concept paths", stdout, stderr)
+        CommandOutcome::Toc {
+            rendered,
+            concept_count,
+            quiet,
+        } => {
+            let summary = format!("okfq toc: {concept_count} concepts");
+            emit_text_with_summary(
+                &rendered,
+                "table of contents",
+                &summary,
+                quiet,
+                stdout,
+                stderr,
+            )
         }
-        CommandOutcome::Toc(rendered) => emit_text(&rendered, "table of contents", stdout, stderr),
-        CommandOutcome::Index(index_outcome) => {
-            let summary = index_outcome.render_summary();
-            emit_text(&summary, "index summary", stdout, stderr)
+        CommandOutcome::Index { outcome, quiet } => {
+            let stdout_summary = outcome.render_summary();
+            let stderr_summary = format!("okfq index: {} concepts", outcome.indexed_count);
+            emit_text_with_summary(
+                &stdout_summary,
+                "index summary",
+                &stderr_summary,
+                quiet,
+                stdout,
+                stderr,
+            )
         }
-        CommandOutcome::Search { hits, stale } => emit_search_results(&hits, stale, stdout, stderr),
+        CommandOutcome::Search { hits, stale, quiet } => {
+            emit_search_results(&hits, stale, quiet, stdout, stderr)
+        }
         CommandOutcome::Help(rendered) => emit_text(rendered, "help text", stdout, stderr),
         CommandOutcome::Version(rendered) => emit_text(rendered, "version output", stdout, stderr),
     }
@@ -455,18 +605,40 @@ where
     let command = parse_args(args).map_err(CliError::Usage)?;
 
     match command {
-        Command::Deadlinks { bundle } => {
+        Command::Deadlinks { bundle, quiet } => {
             let loaded = load_command_bundle(bundle, get_cwd)?;
-            Ok(CommandOutcome::Deadlinks(check_deadlinks(&loaded.snapshot)))
+            let concept_count = ConceptGraph::build(&loaded.snapshot).node_count();
+            Ok(CommandOutcome::Deadlinks {
+                findings: check_deadlinks(&loaded.snapshot),
+                concept_count,
+                quiet,
+            })
         }
-        Command::Validate { bundle } => {
+        Command::Validate {
+            bundle,
+            strict,
+            quiet,
+        } => {
             let loaded = load_command_bundle(bundle, get_cwd)?;
-            Ok(CommandOutcome::Validate(validate_bundle(&loaded.snapshot)))
+            let concept_count = ConceptGraph::build(&loaded.snapshot).node_count();
+            Ok(CommandOutcome::Validate {
+                findings: validate_bundle(&loaded.snapshot),
+                concept_count,
+                strict,
+                quiet,
+            })
         }
-        Command::Format { bundle, check } => {
+        Command::Format {
+            bundle,
+            check,
+            quiet,
+        } => {
             let loaded = load_command_bundle(bundle, get_cwd)?;
             let formatted = format_bundle(&loaded.snapshot);
             if check {
+                let need_formatting = formatted.files.iter().filter(|file| file.changed).count();
+                let already_formatted = formatted.files.len().saturating_sub(need_formatting);
+                let invalid = formatted.errors.len();
                 let mut findings = Vec::new();
                 for finding in formatted.check_findings() {
                     findings.push(FormatFinding::Unformatted(finding));
@@ -475,22 +647,42 @@ where
                     findings.push(FormatFinding::Error(error));
                 }
                 findings.sort_by(|left, right| left.path().cmp(right.path()));
-                Ok(CommandOutcome::Format(findings))
+                Ok(CommandOutcome::Format {
+                    findings,
+                    summary: FormatSummary::Check {
+                        formatted: already_formatted,
+                        need_formatting,
+                        invalid,
+                    },
+                    quiet,
+                })
             } else {
-                let _written = write_formatted_bundle(&loaded.root, &formatted)
+                let written = write_formatted_bundle(&loaded.root, &formatted)
                     .map_err(|error| map_bundle_error(error, loaded.used_default_cwd))?;
+                let formatted_count = written.len();
+                let unchanged = formatted.files.len().saturating_sub(formatted_count);
+                let invalid = formatted.errors.len();
                 let findings = formatted
                     .errors
                     .into_iter()
                     .map(FormatFinding::Error)
                     .collect();
-                Ok(CommandOutcome::Format(findings))
+                Ok(CommandOutcome::Format {
+                    findings,
+                    summary: FormatSummary::Write {
+                        formatted: formatted_count,
+                        unchanged,
+                        invalid,
+                    },
+                    quiet,
+                })
             }
         }
         Command::Find {
             bundle,
             query,
             list_types,
+            quiet,
         } => {
             // Validate filter arguments from the command line before touching the filesystem
             // (`docs/behaviors/find.md`).
@@ -508,28 +700,59 @@ where
                 .into_iter()
                 .map(AbsentFilterNote)
                 .collect();
-            Ok(CommandOutcome::Find { output, notes })
+            Ok(CommandOutcome::Find {
+                output,
+                notes,
+                quiet,
+            })
         }
-        Command::Links { bundle, query } => {
+        Command::Links {
+            bundle,
+            query,
+            quiet,
+        } => {
             // Validate traversal options from the command line before touching the filesystem
             // (`docs/behaviors/links.md`).
             let query = LinksQuery::from_raw(query).map_err(CliError::LinksQuery)?;
             let loaded = load_command_bundle(bundle, get_cwd)?;
             let query = resolve_links_query(&loaded, query)?;
             let paths = traverse_links(&loaded.snapshot, &query).map_err(CliError::LinksQuery)?;
-            Ok(CommandOutcome::Links(paths))
+            Ok(CommandOutcome::Links { paths, quiet })
         }
-        Command::Toc { bundle, query } => {
+        Command::Toc {
+            bundle,
+            query,
+            quiet,
+        } => {
             // Validate TOC options from the command line before touching the filesystem
             // (`docs/behaviors/toc.md`).
             let query = TocQuery::from_raw(query).map_err(CliError::TocQuery)?;
             let loaded = load_command_bundle(bundle, get_cwd)?;
             let query = resolve_toc_query(&loaded, query)?;
-            let rendered =
-                render_bundle_toc(&loaded.snapshot, &query).map_err(CliError::TocQuery)?;
-            Ok(CommandOutcome::Toc(rendered))
+            let nodes = build_toc(&loaded.snapshot, &query).map_err(CliError::TocQuery)?;
+            let rendered = render_toc(&nodes);
+            let concept_count = if query.depth.is_some() {
+                let full_query = TocQuery {
+                    subdir: query.subdir,
+                    depth: None,
+                };
+                let full_nodes =
+                    build_toc(&loaded.snapshot, &full_query).map_err(CliError::TocQuery)?;
+                count_toc_concepts(&full_nodes)
+            } else {
+                count_toc_concepts(&nodes)
+            };
+            Ok(CommandOutcome::Toc {
+                rendered,
+                concept_count,
+                quiet,
+            })
         }
-        Command::Index { bundle, force } => {
+        Command::Index {
+            bundle,
+            force,
+            quiet,
+        } => {
             let loaded = load_command_bundle(bundle, get_cwd)?;
             let documents = extract_search_documents(&loaded.snapshot);
             let index_dir = resolve_index_dir(&loaded.root).map_err(CliError::Index)?;
@@ -549,16 +772,20 @@ where
             } else {
                 documents.len()
             };
-            Ok(CommandOutcome::Index(IndexOutcome {
-                indexed_count,
-                index_path: index_dir.path().to_path_buf(),
-                rebuilt: needs_build,
-            }))
+            Ok(CommandOutcome::Index {
+                outcome: IndexOutcome {
+                    indexed_count,
+                    index_path: index_dir.path().to_path_buf(),
+                    rebuilt: needs_build,
+                },
+                quiet,
+            })
         }
         Command::Search {
             bundle,
             query,
             limit,
+            quiet,
         } => {
             let loaded = load_command_bundle(bundle, get_cwd)?;
             let current_documents = extract_search_documents(&loaded.snapshot);
@@ -576,11 +803,26 @@ where
                 .into_iter()
                 .map(SearchHitLine)
                 .collect();
-            Ok(CommandOutcome::Search { hits, stale })
+            Ok(CommandOutcome::Search { hits, stale, quiet })
         }
         Command::Help { topic } => Ok(CommandOutcome::Help(render_help(topic))),
         Command::Version => Ok(CommandOutcome::Version(VERSION_OUTPUT)),
     }
+}
+
+fn count_toc_concepts(nodes: &[TocNode]) -> usize {
+    let mut count = 0usize;
+    for node in nodes {
+        match node {
+            TocNode::Concept { .. } => {
+                count = count.saturating_add(1);
+            }
+            TocNode::Directory { children, .. } => {
+                count = count.saturating_add(count_toc_concepts(children));
+            }
+        }
+    }
+    count
 }
 
 fn should_append_concept_hint(error: &LinksQueryError) -> bool {
@@ -898,10 +1140,24 @@ fn map_bundle_error(error: OperationalError, used_default_cwd: bool) -> CliError
     CliError::Bundle(error)
 }
 
-fn emit_lines<T, WOut, WErr>(
+fn emit_summary<WErr: Write>(
+    stderr: &mut WErr,
+    summary: &str,
+    quiet: bool,
+) -> Result<(), io::Error> {
+    if !quiet {
+        writeln!(stderr, "{summary}")?;
+        stderr.flush()?;
+    }
+    Ok(())
+}
+
+fn emit_lines_with_summary<T, WOut, WErr>(
     lines: &[T],
     non_empty_exit: u8,
     kind_label: &str,
+    summary: &str,
+    quiet: bool,
     stdout: &mut WOut,
     stderr: &mut WErr,
 ) -> Result<ExitCode, io::Error>
@@ -910,20 +1166,22 @@ where
     WOut: Write,
     WErr: Write,
 {
-    if lines.is_empty() {
-        return Ok(ExitCode::from(EXIT_OK));
-    }
+    let exit_code = if lines.is_empty() {
+        EXIT_OK
+    } else {
+        if let Err(io_err) = write_lines(stdout, lines) {
+            writeln!(
+                stderr,
+                "error: failed to write {kind_label} to standard output: {io_err}"
+            )?;
+            stderr.flush()?;
+            return Ok(ExitCode::from(EXIT_OPERATIONAL_ERROR));
+        }
+        non_empty_exit
+    };
 
-    if let Err(io_err) = write_lines(stdout, lines) {
-        writeln!(
-            stderr,
-            "error: failed to write {kind_label} to standard output: {io_err}"
-        )?;
-        stderr.flush()?;
-        return Ok(ExitCode::from(EXIT_OPERATIONAL_ERROR));
-    }
-
-    Ok(ExitCode::from(non_empty_exit))
+    emit_summary(stderr, summary, quiet)?;
+    Ok(ExitCode::from(exit_code))
 }
 
 fn write_lines<T: fmt::Display>(stdout: &mut impl Write, lines: &[T]) -> io::Result<()> {
@@ -959,6 +1217,33 @@ where
     Ok(ExitCode::from(EXIT_OK))
 }
 
+fn emit_text_with_summary<WOut, WErr>(
+    text: &str,
+    kind_label: &str,
+    summary: &str,
+    quiet: bool,
+    stdout: &mut WOut,
+    stderr: &mut WErr,
+) -> Result<ExitCode, io::Error>
+where
+    WOut: Write,
+    WErr: Write,
+{
+    if !text.is_empty()
+        && let Err(io_err) = write_text(stdout, text)
+    {
+        writeln!(
+            stderr,
+            "error: failed to write {kind_label} to standard output: {io_err}"
+        )?;
+        stderr.flush()?;
+        return Ok(ExitCode::from(EXIT_OPERATIONAL_ERROR));
+    }
+
+    emit_summary(stderr, summary, quiet)?;
+    Ok(ExitCode::from(EXIT_OK))
+}
+
 fn write_text(stdout: &mut impl Write, text: &str) -> io::Result<()> {
     stdout.write_all(text.as_bytes())?;
     stdout.flush()
@@ -967,6 +1252,7 @@ fn write_text(stdout: &mut impl Write, text: &str) -> io::Result<()> {
 fn emit_find_results<WOut, WErr>(
     output: &FindOutput,
     notes: &[AbsentFilterNote],
+    quiet: bool,
     stdout: &mut WOut,
     stderr: &mut WErr,
 ) -> Result<ExitCode, io::Error>
@@ -974,15 +1260,17 @@ where
     WOut: Write,
     WErr: Write,
 {
-    let write_result = match output {
-        FindOutput::Paths(paths) if paths.is_empty() => Ok(()),
-        FindOutput::Paths(paths) => {
-            write_lines(stdout, paths).map_err(|io_err| ("concept paths", io_err))
-        }
-        FindOutput::TypeCounts(counts) if counts.is_empty() => Ok(()),
-        FindOutput::TypeCounts(counts) => {
-            write_lines(stdout, counts).map_err(|io_err| ("concept type counts", io_err))
-        }
+    let (result_count, write_result) = match output {
+        FindOutput::Paths(paths) if paths.is_empty() => (0, Ok(())),
+        FindOutput::Paths(paths) => (
+            paths.len(),
+            write_lines(stdout, paths).map_err(|io_err| ("concept paths", io_err)),
+        ),
+        FindOutput::TypeCounts(counts) if counts.is_empty() => (0, Ok(())),
+        FindOutput::TypeCounts(counts) => (
+            counts.len(),
+            write_lines(stdout, counts).map_err(|io_err| ("concept type counts", io_err)),
+        ),
     };
     if let Err((kind_label, io_err)) = write_result {
         writeln!(
@@ -993,8 +1281,12 @@ where
         return Ok(ExitCode::from(EXIT_OPERATIONAL_ERROR));
     }
 
-    if !notes.is_empty() {
-        write_lines(stderr, notes)?;
+    if !quiet {
+        for note in notes {
+            writeln!(stderr, "{note}")?;
+        }
+        writeln!(stderr, "okfq find: {result_count} results")?;
+        stderr.flush()?;
     }
 
     Ok(ExitCode::from(EXIT_OK))
@@ -1003,6 +1295,7 @@ where
 fn emit_search_results<WOut, WErr>(
     hits: &[SearchHitLine],
     stale: bool,
+    quiet: bool,
     stdout: &mut WOut,
     stderr: &mut WErr,
 ) -> Result<ExitCode, io::Error>
@@ -1021,8 +1314,16 @@ where
         return Ok(ExitCode::from(EXIT_OPERATIONAL_ERROR));
     }
 
-    if stale {
-        stderr.write_all(STALE_INDEX_NOTICE.as_bytes())?;
+    if !quiet {
+        if stale {
+            stderr.write_all(STALE_INDEX_NOTICE.as_bytes())?;
+        }
+        let freshness = if stale { "stale" } else { "up to date" };
+        writeln!(
+            stderr,
+            "okfq search: {} results (index: {freshness})",
+            hits.len()
+        )?;
         stderr.flush()?;
     }
 
@@ -1320,7 +1621,13 @@ mod tests {
     #[test]
     fn broken_stdout_while_writing_findings_reports_operational_error_on_stderr() {
         let docs_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("docs");
-        for subcommand in ["deadlinks", "validate"] {
+        for (subcommand, expected_summary) in [
+            ("deadlinks", "okfq deadlinks: 29 concepts, 0 dead links\n"),
+            (
+                "validate",
+                "okfq validate: 29 concepts, 0 errors, 0 warnings\n",
+            ),
+        ] {
             let mut stdout = Vec::new();
             let mut stderr = Vec::new();
             let ok_code = run_with_cwd(
@@ -1337,10 +1644,33 @@ mod tests {
             .expect("writing to Vec must succeed");
             assert_eq!(ok_code, ExitCode::from(EXIT_OK));
             assert!(stdout.is_empty());
-            assert!(stderr.is_empty());
+            assert_eq!(
+                String::from_utf8(stderr).expect("UTF-8 stderr"),
+                expected_summary
+            );
+
+            // `--quiet` suppresses the summary line.
+            let mut quiet_out = Vec::new();
+            let mut quiet_err = Vec::new();
+            let quiet_code = run_with_cwd(
+                vec![
+                    OsString::from("okfq"),
+                    OsString::from(subcommand),
+                    OsString::from("--quiet"),
+                    OsString::from("--bundle"),
+                    docs_dir.as_os_str().to_os_string(),
+                ],
+                || Ok(PathBuf::from(".")),
+                &mut quiet_out,
+                &mut quiet_err,
+            )
+            .expect("writing to Vec must succeed");
+            assert_eq!(quiet_code, ExitCode::from(EXIT_OK));
+            assert!(quiet_out.is_empty());
+            assert!(quiet_err.is_empty());
         }
 
-        // Verify broken stderr propagates Err without panicking.
+        // Verify broken stderr propagates Err without panicking (both on usage error and summary).
         let mut stdout = Vec::new();
         let err_result = run_with_cwd(
             os_args(&["okfq"]),
@@ -1349,6 +1679,20 @@ mod tests {
             &mut FailingWriter,
         );
         assert!(err_result.is_err());
+
+        let mut summary_out = Vec::new();
+        let summary_err_result = run_with_cwd(
+            vec![
+                OsString::from("okfq"),
+                OsString::from("validate"),
+                OsString::from("--bundle"),
+                docs_dir.as_os_str().to_os_string(),
+            ],
+            || Ok(PathBuf::from(".")),
+            &mut summary_out,
+            &mut FailingWriter,
+        );
+        assert!(summary_err_result.is_err());
 
         // Verify broken stdout while writing findings returns exit 2 and reports to stderr for
         // deadlinks, validate warnings-only, and validate conformance errors.
@@ -1375,53 +1719,66 @@ mod tests {
         std::fs::write(unformatted_dir.join("note.md"), "#   Heading\n")
             .expect("unformatted fixture writable");
 
-        let cases: [(&[&str], &PathBuf, u8, &str); 8] = [
+        let cases: [(&[&str], &PathBuf, u8, &str, &str); 8] = [
             (
                 &["deadlinks"],
                 &deadlinks_dir,
                 EXIT_FINDINGS,
                 "index.md:1: markdown link: missing.md\n",
+                "okfq deadlinks: 0 concepts, 1 dead links\n",
             ),
             (
                 &["validate"],
                 &warnings_dir,
                 EXIT_OK,
                 "README.md:1: warning: non-concept .md file:",
+                "okfq validate: 0 concepts, 0 errors, 1 warnings\n",
             ),
             (
                 &["validate"],
                 &errors_dir,
                 EXIT_FINDINGS,
                 "bad.md:3: error: invalid YAML frontmatter:",
+                "okfq validate: 0 concepts, 1 errors, 0 warnings\n",
             ),
             (
                 &["format", "--check"],
                 &unformatted_dir,
                 EXIT_FINDINGS,
                 "note.md:1: trailing whitespace\n",
+                "okfq format: 0 formatted, 1 need formatting, 0 invalid\n",
             ),
             (
                 &["format"],
                 &errors_dir,
                 EXIT_FINDINGS,
                 "bad.md:3: invalid YAML 1.2 frontmatter:",
+                "okfq format: 0 formatted, 0 unchanged, 1 invalid\n",
             ),
             (
                 &["find", "--type", "Actor"],
                 &docs_dir,
                 EXIT_OK,
                 "actors/developer.md\n",
+                "okfq find: 1 results\n",
             ),
             (
                 &["links", "use-cases/check-deadlinks"],
                 &docs_dir,
                 EXIT_OK,
                 "actors/developer.md\n",
+                "okfq links: 3 results\n",
             ),
-            (&["toc", "--depth", "0"], &docs_dir, EXIT_OK, "- actors/\n"),
+            (
+                &["toc", "--depth", "0"],
+                &docs_dir,
+                EXIT_OK,
+                "- actors/\n",
+                "okfq toc: 29 concepts\n",
+            ),
         ];
 
-        for (cmd_args, dir, expected_ok_code, expected_substring) in cases {
+        for (cmd_args, dir, expected_ok_code, expected_substring, expected_stderr) in cases {
             let mut argv = vec![OsString::from("okfq")];
             argv.extend(cmd_args.iter().map(OsString::from));
             argv.push(OsString::from("--bundle"));
@@ -1442,14 +1799,22 @@ mod tests {
                 .expect("writing findings to Vec must succeed");
 
             assert_eq!(fail_code, ExitCode::from(EXIT_OPERATIONAL_ERROR));
-            assert!(String::from_utf8_lossy(&err_buf).contains("broken pipe"));
+            let err_text = String::from_utf8(err_buf).expect("UTF-8 stderr");
+            assert!(err_text.contains("broken pipe"));
+            assert!(
+                !err_text.contains(expected_stderr.trim_end()),
+                "broken stdout operational error must not emit summary: {err_text:?}"
+            );
             assert_eq!(ok_code, ExitCode::from(expected_ok_code));
             let rendered = String::from_utf8(ok_out).expect("UTF-8 stdout");
             assert!(
                 rendered.contains(expected_substring),
                 "expected stdout {rendered:?} to contain {expected_substring:?}"
             );
-            assert!(ok_err.is_empty());
+            assert_eq!(
+                String::from_utf8(ok_err).expect("UTF-8 stderr"),
+                expected_stderr
+            );
         }
     }
 
@@ -1458,11 +1823,18 @@ mod tests {
         let temp = TempTestDir(
             std::env::temp_dir().join(format!("okfq-cli-validate-exit-{}", std::process::id())),
         );
+        let clean_dir = temp.0.join("clean");
         let warn_dir = temp.0.join("warn-only");
         let mixed_dir = temp.0.join("err-and-warn");
+        std::fs::create_dir_all(&clean_dir).expect("clean dir creatable");
         std::fs::create_dir_all(&warn_dir).expect("warn dir creatable");
         std::fs::create_dir_all(&mixed_dir).expect("mixed dir creatable");
 
+        std::fs::write(
+            clean_dir.join("ok.md"),
+            "---\ntype: Concept\ntitle: Clean\n---\n\n# Clean\n",
+        )
+        .expect("clean fixture writable");
         std::fs::write(warn_dir.join("README.md"), "# Non-concept\n")
             .expect("warn fixture writable");
         std::fs::write(mixed_dir.join("README.md"), "# Non-concept\n")
@@ -1480,9 +1852,63 @@ mod tests {
         )
         .expect("writing warnings must succeed");
         assert_eq!(warn_code, ExitCode::from(EXIT_OK));
-        assert!(warn_err.is_empty());
+        assert_eq!(
+            String::from_utf8(warn_err).expect("UTF-8 stderr"),
+            "okfq validate: 0 concepts, 0 errors, 1 warnings\n"
+        );
         let warn_text = String::from_utf8(warn_out).expect("UTF-8 stdout");
         assert!(warn_text.contains("README.md:1: warning: non-concept .md file:"));
+
+        // `--strict` turns warnings-only into exit 1 and annotates the stderr summary.
+        let mut strict_warn_out = Vec::new();
+        let mut strict_warn_err = Vec::new();
+        let strict_warn_code = run_with_cwd(
+            os_args(&["okfq", "validate", "--strict"]),
+            || Ok(warn_dir.clone()),
+            &mut strict_warn_out,
+            &mut strict_warn_err,
+        )
+        .expect("writing strict warnings must succeed");
+        assert_eq!(strict_warn_code, ExitCode::from(EXIT_FINDINGS));
+        assert_eq!(
+            String::from_utf8(strict_warn_err).expect("UTF-8 stderr"),
+            "okfq validate: 0 concepts, 0 errors, 1 warnings (--strict: warnings fail)\n"
+        );
+        assert_eq!(
+            String::from_utf8(strict_warn_out).expect("UTF-8 stdout"),
+            warn_text
+        );
+
+        // `--strict --quiet` still exits 1 and preserves stdout findings while silencing stderr.
+        let mut sq_out = Vec::new();
+        let mut sq_err = Vec::new();
+        let sq_code = run_with_cwd(
+            os_args(&["okfq", "validate", "--strict", "--quiet"]),
+            || Ok(warn_dir),
+            &mut sq_out,
+            &mut sq_err,
+        )
+        .expect("writing strict quiet warnings must succeed");
+        assert_eq!(sq_code, ExitCode::from(EXIT_FINDINGS));
+        assert!(sq_err.is_empty());
+        assert_eq!(String::from_utf8(sq_out).expect("UTF-8 stdout"), warn_text);
+
+        // `--strict` on a clean bundle exits 0 and annotates the stderr summary.
+        let mut clean_out = Vec::new();
+        let mut clean_err = Vec::new();
+        let clean_code = run_with_cwd(
+            os_args(&["okfq", "validate", "--strict"]),
+            || Ok(clean_dir),
+            &mut clean_out,
+            &mut clean_err,
+        )
+        .expect("writing clean strict summary must succeed");
+        assert_eq!(clean_code, ExitCode::from(EXIT_OK));
+        assert!(clean_out.is_empty());
+        assert_eq!(
+            String::from_utf8(clean_err).expect("UTF-8 stderr"),
+            "okfq validate: 1 concepts, 0 errors, 0 warnings (--strict: warnings fail)\n"
+        );
 
         let mut mixed_out = Vec::new();
         let mut mixed_err = Vec::new();
@@ -1494,7 +1920,10 @@ mod tests {
         )
         .expect("writing mixed findings must succeed");
         assert_eq!(mixed_code, ExitCode::from(EXIT_FINDINGS));
-        assert!(mixed_err.is_empty());
+        assert_eq!(
+            String::from_utf8(mixed_err).expect("UTF-8 stderr"),
+            "okfq validate: 0 concepts, 1 errors, 1 warnings\n"
+        );
         let mixed_text = String::from_utf8(mixed_out).expect("UTF-8 stdout");
         assert!(mixed_text.contains("README.md:1: warning: non-concept .md file:"));
         assert!(mixed_text.contains("dup.md:3: error: duplicate frontmatter keys:"));
@@ -1539,7 +1968,7 @@ mod tests {
         )
         .expect("unrepresentable metric writable");
 
-        // Valid schema + OKF warning only still exits 0.
+        // Valid schema + OKF warning only still exits 0 and emits the stderr summary.
         let mut warn_out = Vec::new();
         let mut warn_err = Vec::new();
         let warn_code = run_with_cwd(
@@ -1550,13 +1979,16 @@ mod tests {
         )
         .expect("writing warnings must succeed");
         assert_eq!(warn_code, ExitCode::from(EXIT_OK));
-        assert!(warn_err.is_empty());
+        assert_eq!(
+            String::from_utf8(warn_err).expect("UTF-8 stderr"),
+            "okfq validate: 1 concepts, 0 errors, 1 warnings\n"
+        );
         let warn_text = String::from_utf8(warn_out).expect("UTF-8 stdout");
         assert!(warn_text.contains("metric.md:6: warning: unknown vocabulary value: status:"));
         assert!(!warn_text.contains(": error:"));
 
         // Schema definition error + frontmatter violation + unrepresentable YAML + OKF warnings
-        // exit 1 with all findings rendered on stdout and empty stderr.
+        // exit 1 with all findings rendered on stdout and exact stderr summary.
         let mut mixed_out = Vec::new();
         let mut mixed_err = Vec::new();
         let mixed_code = run_with_cwd(
@@ -1567,7 +1999,10 @@ mod tests {
         )
         .expect("writing mixed schema findings must succeed");
         assert_eq!(mixed_code, ExitCode::from(EXIT_FINDINGS));
-        assert!(mixed_err.is_empty());
+        assert_eq!(
+            String::from_utf8(mixed_err).expect("UTF-8 stderr"),
+            "okfq validate: 2 concepts, 3 errors, 2 warnings\n"
+        );
         let mixed_text = String::from_utf8(mixed_out).expect("UTF-8 stdout");
         assert!(
             mixed_text.contains(".schema/broken.json:1: error: invalid JSON schema file: json:")
@@ -1622,7 +2057,10 @@ mod tests {
         )
         .expect("check output writable");
         assert_eq!(check_code, ExitCode::from(EXIT_FINDINGS));
-        assert!(check_err.is_empty());
+        assert_eq!(
+            String::from_utf8(check_err).expect("UTF-8 stderr"),
+            "okfq format: 0 formatted, 1 need formatting, 1 invalid\n"
+        );
         let check_text = String::from_utf8(check_out).expect("UTF-8 stdout");
         let check_lines: Vec<&str> = check_text.lines().collect();
         assert_eq!(check_lines.len(), 2);
@@ -1649,7 +2087,10 @@ mod tests {
         )
         .expect("write output writable");
         assert_eq!(write_code, ExitCode::from(EXIT_FINDINGS));
-        assert!(write_err.is_empty());
+        assert_eq!(
+            String::from_utf8(write_err).expect("UTF-8 stderr"),
+            "okfq format: 1 formatted, 0 unchanged, 1 invalid\n"
+        );
         let write_text = String::from_utf8(write_out).expect("UTF-8 stdout");
         let write_lines: Vec<&str> = write_text.lines().collect();
         assert_eq!(write_lines.len(), 1);
@@ -1765,7 +2206,10 @@ mod tests {
         .expect("stdout writable");
         assert_eq!(before_code, ExitCode::from(EXIT_OK));
         assert!(before_out.is_empty());
-        assert!(before_err.is_empty());
+        assert_eq!(
+            String::from_utf8(before_err).expect("UTF-8 stderr"),
+            "okfq find: 0 results\n"
+        );
 
         let mut at_out = Vec::new();
         let mut at_err = Vec::new();
@@ -1782,7 +2226,10 @@ mod tests {
             String::from_utf8(at_out).expect("UTF-8 stdout"),
             "boundary.md\n"
         );
-        assert!(at_err.is_empty());
+        assert_eq!(
+            String::from_utf8(at_err).expect("UTF-8 stderr"),
+            "okfq find: 1 results\n"
+        );
     }
 
     #[test]
@@ -1859,7 +2306,10 @@ mod tests {
         .expect("stdout writable");
         assert_eq!(iso_code, ExitCode::from(EXIT_OK));
         assert!(iso_out.is_empty());
-        assert!(iso_err.is_empty());
+        assert_eq!(
+            String::from_utf8(iso_err).expect("UTF-8 stderr"),
+            "okfq links: 0 results\n"
+        );
 
         let mut adj_out = Vec::new();
         let mut adj_err = Vec::new();
@@ -1876,7 +2326,10 @@ mod tests {
             String::from_utf8(adj_out).expect("UTF-8 stdout"),
             "target.md\n"
         );
-        assert!(adj_err.is_empty());
+        assert_eq!(
+            String::from_utf8(adj_err).expect("UTF-8 stderr"),
+            "okfq links: 1 results\n"
+        );
 
         let mut miss_out = Vec::new();
         let mut miss_err = Vec::new();
@@ -1954,9 +2407,13 @@ mod tests {
         )
         .expect("stderr writable");
         assert_eq!(empty_code, ExitCode::from(EXIT_OK));
-        assert!(empty_err.is_empty());
+        assert_eq!(
+            String::from_utf8(empty_err).expect("UTF-8 stderr"),
+            "okfq toc: 0 concepts\n"
+        );
 
-        // `--depth 0` lists direct concepts and unexpanded concept-bearing child directory names.
+        // `--depth 0` lists direct concepts and unexpanded concept-bearing child directory names
+        // while reporting the total concepts under the target directory on stderr.
         let mut depth0_out = Vec::new();
         let mut depth0_err = Vec::new();
         let depth0_code = run_with_env(
@@ -1972,7 +2429,10 @@ mod tests {
             String::from_utf8(depth0_out).expect("UTF-8 stdout"),
             "- [Root](root.md) - Top entry.\n- sub/\n"
         );
-        assert!(depth0_err.is_empty());
+        assert_eq!(
+            String::from_utf8(depth0_err).expect("UTF-8 stderr"),
+            "okfq toc: 2 concepts\n"
+        );
 
         // Invalid `<subdir>` exits 2 with empty stdout and diagnostic naming `<subdir>`.
         let mut miss_out = Vec::new();
@@ -2543,7 +3003,8 @@ mod tests {
         assert!(absent_err_text.contains("okfq index"));
         assert!(!cache_dir.exists());
 
-        // 2. First `okfq index` builds the index and reports singular `1 concept` + path.
+        // 2. First `okfq index` builds the index and reports singular `1 concept` + path on stdout
+        //    and `okfq index: 1 concepts` on stderr.
         let mut build_out = Vec::new();
         let mut build_err = Vec::new();
         let build_code = run_with_deps(
@@ -2556,12 +3017,15 @@ mod tests {
         )
         .expect("stdout writable");
         assert_eq!(build_code, ExitCode::from(EXIT_OK));
-        assert!(build_err.is_empty());
+        assert_eq!(
+            String::from_utf8(build_err).expect("UTF-8 stderr"),
+            "okfq index: 1 concepts\n"
+        );
         let build_text = String::from_utf8(build_out).expect("UTF-8 stdout");
         assert!(build_text.starts_with("indexed 1 concept in "));
         assert!(build_text.ends_with('\n'));
 
-        // 3. Second `okfq index` reports already up to date; `--force` rebuilds.
+        // 3. Second `okfq index` reports already up to date; `--force` rebuilds; `--quiet` silences stderr.
         let mut noop_out = Vec::new();
         let mut noop_err = Vec::new();
         let noop_code = run_with_deps(
@@ -2574,14 +3038,17 @@ mod tests {
         )
         .expect("stdout writable");
         assert_eq!(noop_code, ExitCode::from(EXIT_OK));
-        assert!(noop_err.is_empty());
+        assert_eq!(
+            String::from_utf8(noop_err).expect("UTF-8 stderr"),
+            "okfq index: 1 concepts\n"
+        );
         let noop_text = String::from_utf8(noop_out).expect("UTF-8 stdout");
         assert!(noop_text.starts_with("index already up to date (1 concept) in "));
 
         let mut force_out = Vec::new();
         let mut force_err = Vec::new();
         let force_code = run_with_deps(
-            os_args(&["okfq", "index", "--force"]),
+            os_args(&["okfq", "index", "--force", "--quiet"]),
             || Ok(bundle_dir.clone()),
             || Err(SystemClockError::OutOfRange),
             |root| IndexDirectory::new_in(&cache_dir, root),
@@ -2594,8 +3061,8 @@ mod tests {
         let force_text = String::from_utf8(force_out).expect("UTF-8 stdout");
         assert!(force_text.starts_with("indexed 1 concept in "));
 
-        // 4. Up-to-date `okfq search` returns `<path>: <snippet>` with empty stderr; zero matches
-        //    returns empty stdout and succeeds even with `FailingWriter`.
+        // 4. Up-to-date `okfq search` returns `<path>: <snippet>` with up-to-date stderr summary;
+        //    zero matches returns empty stdout and succeeds even with `FailingWriter`.
         let mut search_out = Vec::new();
         let mut search_err = Vec::new();
         let search_code = run_with_deps(
@@ -2608,7 +3075,10 @@ mod tests {
         )
         .expect("stdout writable");
         assert_eq!(search_code, ExitCode::from(EXIT_OK));
-        assert!(search_err.is_empty());
+        assert_eq!(
+            String::from_utf8(search_err).expect("UTF-8 stderr"),
+            "okfq search: 1 results (index: up to date)\n"
+        );
         let search_text = String::from_utf8(search_out).expect("UTF-8 stdout");
         assert!(search_text.starts_with("search.md: "));
         assert!(search_text.contains("BM25"));
@@ -2624,9 +3094,13 @@ mod tests {
         )
         .expect("stderr writable");
         assert_eq!(zero_code, ExitCode::from(EXIT_OK));
-        assert!(zero_err.is_empty());
+        assert_eq!(
+            String::from_utf8(zero_err).expect("UTF-8 stderr"),
+            "okfq search: 0 results (index: up to date)\n"
+        );
 
-        // 5. Modifying the concept makes search stale (exit 0 + single-line stderr notice).
+        // 5. Modifying the concept makes search stale (exit 0 + stale notice + stale summary on
+        //    stderr; `--quiet` suppresses both while preserving stdout hits).
         std::fs::write(
             bundle_dir.join("search.md"),
             "---\ntype: Concept\ntitle: Updated Search\n---\n\nFresh content.\n",
@@ -2652,10 +3126,29 @@ mod tests {
         );
         assert_eq!(
             String::from_utf8(stale_err).expect("UTF-8 stderr"),
-            STALE_INDEX_NOTICE
+            format!("{STALE_INDEX_NOTICE}okfq search: 1 results (index: stale)\n")
         );
 
-        // Stale + zero matches emits empty stdout + stale notice and does not write stdout.
+        let mut stale_quiet_out = Vec::new();
+        let mut stale_quiet_err = Vec::new();
+        let stale_quiet_code = run_with_deps(
+            os_args(&["okfq", "search", "--quiet", "BM25"]),
+            || Ok(bundle_dir.clone()),
+            || Err(SystemClockError::OutOfRange),
+            |root| IndexDirectory::new_in(&cache_dir, root),
+            &mut stale_quiet_out,
+            &mut stale_quiet_err,
+        )
+        .expect("stdout writable");
+        assert_eq!(stale_quiet_code, ExitCode::from(EXIT_OK));
+        assert!(
+            String::from_utf8(stale_quiet_out)
+                .expect("UTF-8 stdout")
+                .starts_with("search.md: ")
+        );
+        assert!(stale_quiet_err.is_empty());
+
+        // Stale + zero matches emits empty stdout + stale notice + stale summary and does not write stdout.
         let mut stale_zero_err = Vec::new();
         let stale_zero_code = run_with_deps(
             os_args(&["okfq", "search", "Fresh"]),
@@ -2669,7 +3162,7 @@ mod tests {
         assert_eq!(stale_zero_code, ExitCode::from(EXIT_OK));
         assert_eq!(
             String::from_utf8(stale_zero_err).expect("UTF-8 stderr"),
-            STALE_INDEX_NOTICE
+            format!("{STALE_INDEX_NOTICE}okfq search: 0 results (index: stale)\n")
         );
 
         // 6. Broken stdout on `index` summary and non-empty `search` results reports exit 2.
@@ -2734,7 +3227,10 @@ mod tests {
         )
         .expect("stdout writable");
         assert_eq!(rebuild_code, ExitCode::from(EXIT_OK));
-        assert!(rebuild_err.is_empty());
+        assert_eq!(
+            String::from_utf8(rebuild_err).expect("UTF-8 stderr"),
+            "okfq index: 1 concepts\n"
+        );
         assert!(
             String::from_utf8(rebuild_out)
                 .expect("UTF-8 stdout")
@@ -2786,7 +3282,7 @@ mod tests {
         )
         .expect("use case writable");
 
-        // 1. `--list-types` emits sorted `<type>\t<count>` lines on stdout and empty stderr.
+        // 1. `--list-types` emits sorted `<type>\t<count>` lines on stdout and stderr summary.
         let mut out = Vec::new();
         let mut err = Vec::new();
         let code = run_with_cwd(
@@ -2801,7 +3297,10 @@ mod tests {
             String::from_utf8(out).expect("UTF-8 stdout"),
             "Behavior\t1\nUse Case\t1\n"
         );
-        assert!(err.is_empty());
+        assert_eq!(
+            String::from_utf8(err).expect("UTF-8 stderr"),
+            "okfq find: 2 results\n"
+        );
 
         // 2. Broken stdout while writing `--list-types` reports exit 2 on stderr.
         let mut broken_err = Vec::new();
@@ -2816,7 +3315,8 @@ mod tests {
         assert!(String::from_utf8_lossy(&broken_err).contains("concept type counts"));
 
         // 3. Zero-match absent `--type`, `--status`, and `--trust` never touch stdout (even with
-        //    `FailingWriter`) and write exact one-line notes to stderr with exit 0.
+        //    `FailingWriter`) and write exact note + summary to stderr with exit 0; `--quiet`
+        //    suppresses both the note and the summary.
         for (args, expected_note) in [
             (
                 vec!["okfq", "find", "--type", "behavior"],
@@ -2842,8 +3342,21 @@ mod tests {
             assert_eq!(note_code, ExitCode::from(EXIT_OK));
             assert_eq!(
                 String::from_utf8(note_err).expect("UTF-8 stderr"),
-                expected_note
+                format!("{expected_note}okfq find: 0 results\n")
             );
+
+            let mut quiet_args = args.clone();
+            quiet_args.push("--quiet");
+            let mut quiet_err = Vec::new();
+            let quiet_code = run_with_cwd(
+                os_args(&quiet_args),
+                || Ok(bundle_dir.clone()),
+                &mut FailingWriter,
+                &mut quiet_err,
+            )
+            .expect("stderr writable");
+            assert_eq!(quiet_code, ExitCode::from(EXIT_OK));
+            assert!(quiet_err.is_empty());
         }
 
         // 4. Broken stderr while emitting absent-value note propagates `Err` without panicking.

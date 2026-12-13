@@ -25,13 +25,13 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`deadlinks`](..
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`deadlinks`](../behaviors/deadlinks.md).
+  1. `alice` runs [`deadlinks`](../behaviors/deadlinks.md) with `deadlinks options` = `default`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `valid file-relative targets`
   - `exit status` = `0`
   - `standard output` = `empty`
-  - `standard error` = `empty`
+  - `standard error` = `summary line`
 
 ### Check a bundle with valid root-relative targets
 
@@ -43,13 +43,13 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`deadlinks`](..
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`deadlinks`](../behaviors/deadlinks.md).
+  1. `alice` runs [`deadlinks`](../behaviors/deadlinks.md) with `deadlinks options` = `default`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `valid root-relative targets`
   - `exit status` = `0`
   - `standard output` = `empty`
-  - `standard error` = `empty`
+  - `standard error` = `summary line`
 
 ### Check a bundle with external URLs
 
@@ -61,13 +61,13 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`deadlinks`](..
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`deadlinks`](../behaviors/deadlinks.md).
+  1. `alice` runs [`deadlinks`](../behaviors/deadlinks.md) with `deadlinks options` = `default`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `external URLs`
   - `exit status` = `0`
   - `standard output` = `empty`
-  - `standard error` = `empty`
+  - `standard error` = `summary line`
 
 ### Check a bundle with an excluded dot-path containing a broken reference
 
@@ -79,13 +79,13 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`deadlinks`](..
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`deadlinks`](../behaviors/deadlinks.md).
+  1. `alice` runs [`deadlinks`](../behaviors/deadlinks.md) with `deadlinks options` = `default`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `excluded dot-path with broken reference`
   - `exit status` = `0`
   - `standard output` = `empty`
-  - `standard error` = `empty`
+  - `standard error` = `summary line`
 
 ### Check a bundle with a broken Markdown link target
 
@@ -97,13 +97,13 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`deadlinks`](..
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`deadlinks`](../behaviors/deadlinks.md).
+  1. `alice` runs [`deadlinks`](../behaviors/deadlinks.md) with `deadlinks options` = `default`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `broken Markdown link target`
   - `exit status` = `1`
   - `standard output` = `dead-link findings`
-  - `standard error` = `empty`
+  - `standard error` = `summary line`
 
 ### Check a bundle with a broken OKF path field target
 
@@ -115,13 +115,13 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`deadlinks`](..
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`deadlinks`](../behaviors/deadlinks.md).
+  1. `alice` runs [`deadlinks`](../behaviors/deadlinks.md) with `deadlinks options` = `default`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `broken OKF path field target`
   - `exit status` = `1`
   - `standard output` = `dead-link findings`
-  - `standard error` = `empty`
+  - `standard error` = `summary line`
 
 ### Check a bundle with a case-mismatched target
 
@@ -133,13 +133,13 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`deadlinks`](..
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`deadlinks`](../behaviors/deadlinks.md).
+  1. `alice` runs [`deadlinks`](../behaviors/deadlinks.md) with `deadlinks options` = `default`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `case-mismatched target`
   - `exit status` = `1`
   - `standard output` = `dead-link findings`
-  - `standard error` = `empty`
+  - `standard error` = `summary line`
 
 ### Check a bundle with mixed valid, external, and broken targets
 
@@ -151,13 +151,13 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`deadlinks`](..
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`deadlinks`](../behaviors/deadlinks.md).
+  1. `alice` runs [`deadlinks`](../behaviors/deadlinks.md) with `deadlinks options` = `default`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `mixed valid, external, and broken targets`
   - `exit status` = `1`
   - `standard output` = `dead-link findings`
-  - `standard error` = `empty`
+  - `standard error` = `summary line`
 
 ### Check a bundle using a positional `<bundle>`
 
@@ -169,12 +169,30 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`deadlinks`](..
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`deadlinks`](../behaviors/deadlinks.md).
+  1. `alice` runs [`deadlinks`](../behaviors/deadlinks.md) with `deadlinks options` = `default`.
 - **Expected ending state:**
   - `--bundle path` = `positional existing directory`
   - `bundle content` = `valid file-relative targets`
   - `exit status` = `0`
   - `standard output` = `empty`
+  - `standard error` = `summary line`
+
+### Check a bundle quietly with `--quiet`
+
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `broken Markdown link target`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`deadlinks`](../behaviors/deadlinks.md) with `deadlinks options` = `--quiet`.
+- **Expected ending state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `broken Markdown link target`
+  - `exit status` = `1`
+  - `standard output` = `dead-link findings`
   - `standard error` = `empty`
 
 ### Check the current working directory when `--bundle` is omitted
@@ -187,13 +205,13 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`deadlinks`](..
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`deadlinks`](../behaviors/deadlinks.md).
+  1. `alice` runs [`deadlinks`](../behaviors/deadlinks.md) with `deadlinks options` = `default`.
 - **Expected ending state:**
   - `--bundle path` = `omitted`
   - `bundle content` = `valid file-relative targets`
   - `exit status` = `0`
   - `standard output` = `empty`
-  - `standard error` = `empty`
+  - `standard error` = `summary line`
 
 ### Fail with an operational error when `--bundle path` is missing
 
@@ -205,7 +223,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`deadlinks`](..
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`deadlinks`](../behaviors/deadlinks.md).
+  1. `alice` runs [`deadlinks`](../behaviors/deadlinks.md) with `deadlinks options` = `not applicable`.
 - **Expected ending state:**
   - `--bundle path` = `missing path`
   - `bundle content` = `not applicable`
@@ -223,7 +241,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`deadlinks`](..
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`deadlinks`](../behaviors/deadlinks.md).
+  1. `alice` runs [`deadlinks`](../behaviors/deadlinks.md) with `deadlinks options` = `not applicable`.
 - **Expected ending state:**
   - `--bundle path` = `omitted (unresolvable current working directory)`
   - `bundle content` = `not applicable`
@@ -241,11 +259,11 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`deadlinks`](..
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`deadlinks`](../behaviors/deadlinks.md).
-  2. `bob` ([`Developer`](../actors/developer.md)) runs [`deadlinks`](../behaviors/deadlinks.md).
+  1. `alice` runs [`deadlinks`](../behaviors/deadlinks.md) with `deadlinks options` = `default`.
+  2. `bob` ([`Developer`](../actors/developer.md)) runs [`deadlinks`](../behaviors/deadlinks.md) with `deadlinks options` = `default`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `valid file-relative targets`
   - `exit status` = `0`
   - `standard output` = `empty`
-  - `standard error` = `empty`
+  - `standard error` = `summary line`

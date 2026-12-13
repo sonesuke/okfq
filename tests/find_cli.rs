@@ -71,9 +71,9 @@ fn assert_no_concept_paths(output: &CliOutput) {
         "expected empty stdout, got {:?}",
         output.stdout
     );
-    assert!(
-        output.stderr.is_empty(),
-        "expected empty stderr, got {:?}",
+    assert_eq!(
+        output.stderr, "okfq find: 0 results\n",
+        "expected exact zero-result stderr summary, got {:?}",
         output.stderr
     );
 }
@@ -86,9 +86,10 @@ fn assert_sorted_concept_paths(output: &CliOutput, expected_paths: &[&str]) {
         output.stdout,
         output.stderr
     );
-    assert!(
-        output.stderr.is_empty(),
-        "expected empty stderr on matching concepts, got {:?}",
+    assert_eq!(
+        output.stderr,
+        format!("okfq find: {} results\n", expected_paths.len()),
+        "expected exact stderr summary on matching concepts, got {:?}",
         output.stderr
     );
     let expected_stdout = if expected_paths.is_empty() {
@@ -115,10 +116,10 @@ fn assert_empty_with_notes(output: &CliOutput, expected_notes: &[&str]) {
         "expected empty stdout on absent filter value note, got {:?}",
         output.stdout
     );
-    let expected_stderr = format!("{}\n", expected_notes.join("\n"));
+    let expected_stderr = format!("{}\nokfq find: 0 results\n", expected_notes.join("\n"));
     assert_eq!(
         output.stderr, expected_stderr,
-        "expected exact LF-terminated stderr note(s)"
+        "expected exact LF-terminated stderr note(s) followed by summary"
     );
 }
 
@@ -130,9 +131,10 @@ fn assert_sorted_lines(output: &CliOutput, expected_lines: &[&str]) {
         output.stdout,
         output.stderr
     );
-    assert!(
-        output.stderr.is_empty(),
-        "expected empty stderr, got {:?}",
+    assert_eq!(
+        output.stderr,
+        format!("okfq find: {} results\n", expected_lines.len()),
+        "expected exact stderr summary, got {:?}",
         output.stderr
     );
     let expected_stdout = if expected_lines.is_empty() {
@@ -1436,12 +1438,14 @@ fn repository_docs_bundle_succeeds_for_unfiltered_and_filtered_explicit_and_omit
     let explicit_all = run_okfq(["find", "--bundle", "docs"], Some(&repo_root));
     let omitted_all = run_find_omitted(&docs_dir, &[]);
     assert_eq!(explicit_all.code, Some(0));
-    assert!(explicit_all.stderr.is_empty());
+    let all_paths: Vec<&str> = explicit_all.stdout.lines().collect();
+    assert_eq!(
+        explicit_all.stderr,
+        format!("okfq find: {} results\n", all_paths.len())
+    );
     assert_eq!(explicit_all.code, omitted_all.code);
     assert_eq!(explicit_all.stdout, omitted_all.stdout);
     assert_eq!(explicit_all.stderr, omitted_all.stderr);
-
-    let all_paths: Vec<&str> = explicit_all.stdout.lines().collect();
     assert!(!all_paths.is_empty(), "docs/ must contain concepts");
     let mut sorted_copy = all_paths.clone();
     sorted_copy.sort_unstable();
@@ -1490,9 +1494,13 @@ fn repository_docs_bundle_succeeds_for_unfiltered_and_filtered_explicit_and_omit
     );
     let behaviors_omitted = run_find_omitted(&docs_dir, &["--type", "Behavior"]);
     assert_eq!(behaviors.code, Some(0));
-    assert!(behaviors.stderr.is_empty());
-    assert_eq!(behaviors.stdout, behaviors_omitted.stdout);
     let behavior_paths: Vec<&str> = behaviors.stdout.lines().collect();
+    assert_eq!(
+        behaviors.stderr,
+        format!("okfq find: {} results\n", behavior_paths.len())
+    );
+    assert_eq!(behaviors.stdout, behaviors_omitted.stdout);
+    assert_eq!(behaviors.stderr, behaviors_omitted.stderr);
     assert!(behavior_paths.contains(&"behaviors/deadlinks.md"));
     assert!(behavior_paths.contains(&"behaviors/find.md"));
     assert!(behavior_paths.contains(&"behaviors/format.md"));
@@ -1506,8 +1514,11 @@ fn repository_docs_bundle_succeeds_for_unfiltered_and_filtered_explicit_and_omit
         Some(&repo_root),
     );
     assert_eq!(okfq_tagged.code, Some(0));
-    assert!(okfq_tagged.stderr.is_empty());
     let okfq_paths: Vec<&str> = okfq_tagged.stdout.lines().collect();
+    assert_eq!(
+        okfq_tagged.stderr,
+        format!("okfq find: {} results\n", okfq_paths.len())
+    );
     assert!(okfq_paths.contains(&"actors/developer.md"));
     assert!(okfq_paths.contains(&"behaviors/find.md"));
     assert!(okfq_paths.contains(&"designs/pure-core-and-io-separation.md"));
@@ -1520,8 +1531,11 @@ fn repository_docs_bundle_succeeds_for_unfiltered_and_filtered_explicit_and_omit
         Some(&repo_root),
     );
     assert_eq!(deadlinks_match.code, Some(0));
-    assert!(deadlinks_match.stderr.is_empty());
     let deadlinks_paths: Vec<&str> = deadlinks_match.stdout.lines().collect();
+    assert_eq!(
+        deadlinks_match.stderr,
+        format!("okfq find: {} results\n", deadlinks_paths.len())
+    );
     assert!(deadlinks_paths.contains(&"behaviors/deadlinks.md"));
     assert!(deadlinks_paths.contains(&"use-cases/check-deadlinks.md"));
 
@@ -1608,9 +1622,9 @@ fn list_types_outputs_sorted_tab_separated_counts_for_docs_and_filtered_sets() {
     assert_eq!(positional.stdout, flag_before.stdout);
     assert_eq!(positional.stdout, explicit.stdout);
     assert_eq!(positional.stdout, omitted.stdout);
-    assert!(flag_before.stderr.is_empty());
-    assert!(explicit.stderr.is_empty());
-    assert!(omitted.stderr.is_empty());
+    assert_eq!(flag_before.stderr, "okfq find: 5 results\n");
+    assert_eq!(explicit.stderr, "okfq find: 5 results\n");
+    assert_eq!(omitted.stderr, "okfq find: 5 results\n");
 
     // Combined with `--tag okfq`, counts reflect only concepts tagged `okfq` (`Constraint` has no
     // `okfq` tag, so it is omitted).
@@ -1758,7 +1772,7 @@ fn absent_filter_value_notes_for_type_status_trust_repeated_type_and_absence_whe
 
     // 4. Repeated `--type` (OR):
     //    - one present (`Actor`) + one absent (`Use_Case`): matches `Actor` on stdout and emits
-    //      only the note for `Use_Case` on stderr.
+    //      only the note for `Use_Case` followed by the summary on stderr.
     let repeated_mixed = run_okfq(
         ["find", "docs", "--type", "Actor", "--type", "Use_Case"],
         Some(&repo_root),
@@ -1767,7 +1781,7 @@ fn absent_filter_value_notes_for_type_status_trust_repeated_type_and_absence_whe
     assert_eq!(repeated_mixed.stdout, "actors/developer.md\n");
     assert_eq!(
         repeated_mixed.stderr,
-        "note: no concept has type 'Use_Case'; see 'okfq find --list-types'.\n"
+        "note: no concept has type 'Use_Case'; see 'okfq find --list-types'.\nokfq find: 1 results\n"
     );
 
     //    - both absent (`Use_Case`, `behavior`, plus duplicate `Use_Case`): empty stdout, one line
@@ -1795,21 +1809,21 @@ fn absent_filter_value_notes_for_type_status_trust_repeated_type_and_absence_whe
     );
 
     // 5. Absence of any note for exact matches (`--type "Use Case"`, `--status stable`, `--trust
-    //    unverified`).
+    //    unverified`), emitting only the exact stderr summary line.
     let exact_use_case = run_okfq(["find", "docs", "--type", "Use Case"], Some(&repo_root));
     assert_eq!(exact_use_case.code, Some(0));
     assert_eq!(exact_use_case.stdout.lines().count(), 10);
-    assert!(exact_use_case.stderr.is_empty());
+    assert_eq!(exact_use_case.stderr, "okfq find: 10 results\n");
 
     let exact_status = run_okfq(["find", "docs", "--status", "stable"], Some(&repo_root));
     assert_eq!(exact_status.code, Some(0));
     assert_eq!(exact_status.stdout.lines().count(), 29);
-    assert!(exact_status.stderr.is_empty());
+    assert_eq!(exact_status.stderr, "okfq find: 29 results\n");
 
     let exact_trust = run_okfq(["find", "docs", "--trust", "unverified"], Some(&repo_root));
     assert_eq!(exact_trust.code, Some(0));
     assert_eq!(exact_trust.stdout.lines().count(), 29);
-    assert!(exact_trust.stderr.is_empty());
+    assert_eq!(exact_trust.stderr, "okfq find: 29 results\n");
 
     // 6. Absence of any note when a correctly spelled filter value DOES occur in the bundle but is
     //    excluded by another filter (`--tag no-such-tag`).
@@ -1876,4 +1890,93 @@ fn absent_filter_value_notes_for_type_status_trust_repeated_type_and_absence_whe
         before,
         "absent-value note queries must never mutate docs/"
     );
+}
+
+#[test]
+fn quiet_suppresses_summary_and_absent_filter_notes_while_preserving_results_and_errors() {
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+
+    // 1. `--quiet` suppresses the summary on matched concept paths and `--list-types`.
+    let matched_quiet = run_okfq(
+        ["find", "--quiet", "docs", "--type", "Actor"],
+        Some(&repo_root),
+    );
+    assert_eq!(matched_quiet.code, Some(0));
+    assert_eq!(matched_quiet.stdout, "actors/developer.md\n");
+    assert!(matched_quiet.stderr.is_empty());
+
+    let list_types_quiet = run_okfq(
+        ["find", "docs", "--list-types", "--quiet"],
+        Some(&repo_root),
+    );
+    assert_eq!(list_types_quiet.code, Some(0));
+    assert_eq!(
+        list_types_quiet.stdout,
+        "Actor\t1\nBehavior\t10\nConstraint\t1\nRule\t7\nUse Case\t10\n"
+    );
+    assert!(list_types_quiet.stderr.is_empty());
+
+    // 2. `--quiet` suppresses BOTH absent-value `note:` hints and the stderr summary while
+    //    preserving matched stdout paths (repeated `--type` OR with one present and one absent).
+    let absent_type_quiet = run_okfq(
+        ["find", "docs", "--type", "behavior", "--quiet"],
+        Some(&repo_root),
+    );
+    assert_eq!(absent_type_quiet.code, Some(0));
+    assert!(absent_type_quiet.stdout.is_empty());
+    assert!(absent_type_quiet.stderr.is_empty());
+
+    let mixed_or_quiet = run_okfq(
+        [
+            "find", "docs", "--quiet", "--type", "Actor", "--type", "Use_Case",
+        ],
+        Some(&repo_root),
+    );
+    assert_eq!(mixed_or_quiet.code, Some(0));
+    assert_eq!(mixed_or_quiet.stdout, "actors/developer.md\n");
+    assert!(mixed_or_quiet.stderr.is_empty());
+
+    let absent_status_quiet = run_okfq(
+        ["find", "docs", "--status", "archived", "--quiet"],
+        Some(&repo_root),
+    );
+    assert_eq!(absent_status_quiet.code, Some(0));
+    assert!(absent_status_quiet.stdout.is_empty());
+    assert!(absent_status_quiet.stderr.is_empty());
+
+    let absent_trust_quiet = run_okfq(
+        ["find", "docs", "--trust", "human-reviewed", "--quiet"],
+        Some(&repo_root),
+    );
+    assert_eq!(absent_trust_quiet.code, Some(0));
+    assert!(absent_trust_quiet.stdout.is_empty());
+    assert!(absent_trust_quiet.stderr.is_empty());
+
+    // 3. `--quiet` never suppresses `error:` query/operational/usage diagnostics (exit 2).
+    let invalid_trust_quiet = run_okfq(
+        ["find", "docs", "--quiet", "--trust", "verified"],
+        Some(&repo_root),
+    );
+    assert_operational_error(&invalid_trust_quiet, &["error:", "--trust", "verified"]);
+    assert!(!invalid_trust_quiet.stderr.contains("okfq find:"));
+
+    for (args, needle) in [
+        (
+            vec!["find", "docs", "--quiet", "--quiet"],
+            "duplicate --quiet",
+        ),
+        (vec!["find", "docs", "--quiet=true"], "--quiet=true"),
+        (vec!["find", "docs", "-q"], "-q"),
+        (vec!["find", "docs", "--strict"], "--strict"),
+    ] {
+        let out = run_okfq(args, Some(&repo_root));
+        assert_operational_error(
+            &out,
+            &[
+                needle,
+                "Run 'okfq help' for the full synopsis, or 'okfq help <subcommand>' for details.",
+            ],
+        );
+        assert_eq!(out.stderr.lines().count(), 2);
+    }
 }

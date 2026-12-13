@@ -135,9 +135,10 @@ fn assert_index_built(output: &CliOutput, expected_count: usize, expected_index_
         output.stdout,
         output.stderr
     );
-    assert!(
-        output.stderr.is_empty(),
-        "expected empty stderr on build success, got {:?}",
+    assert_eq!(
+        output.stderr,
+        format!("okfq index: {expected_count} concepts\n"),
+        "expected exact stderr summary on build success, got {:?}",
         output.stderr
     );
     let noun = if expected_count == 1 {
@@ -162,9 +163,10 @@ fn assert_already_up_to_date(output: &CliOutput, expected_count: usize, expected
         output.stdout,
         output.stderr
     );
-    assert!(
-        output.stderr.is_empty(),
-        "expected empty stderr on up-to-date success, got {:?}",
+    assert_eq!(
+        output.stderr,
+        format!("okfq index: {expected_count} concepts\n"),
+        "expected exact stderr summary on up-to-date success, got {:?}",
         output.stderr
     );
     let noun = if expected_count == 1 {
@@ -778,7 +780,10 @@ fn japanese_english_and_mixed_concepts_build_noop_stale_rebuild_and_force_flows(
     );
     assert_eq!(search_new.code, Some(0));
     assert!(search_new.stdout.contains("en/tables.md:"));
-    assert!(search_new.stderr.is_empty());
+    assert_eq!(
+        search_new.stderr,
+        "okfq search: 1 results (index: up to date)\n"
+    );
 
     // Add concept -> stale -> --force rebuilds (4 concepts).
     write_file(
@@ -1081,7 +1086,10 @@ fn excluded_targets_dot_paths_schema_external_symlinks_and_malformed_frontmatter
     );
     assert_eq!(valid_hit.code, Some(0));
     assert!(valid_hit.stdout.starts_with("valid-one.md: "));
-    assert!(valid_hit.stderr.is_empty());
+    assert_eq!(
+        valid_hit.stderr,
+        "okfq search: 1 results (index: up to date)\n"
+    );
 
     let valid_beta = run_okfq(
         [
@@ -1137,7 +1145,10 @@ fn excluded_targets_dot_paths_schema_external_symlinks_and_malformed_frontmatter
             "excluded target token {excluded_token:?} must not match, got {:?}",
             search_out.stdout
         );
-        assert!(search_out.stderr.is_empty());
+        assert_eq!(
+            search_out.stderr,
+            "okfq search: 0 results (index: up to date)\n"
+        );
     }
 }
 
@@ -1544,7 +1555,7 @@ fn distinct_bundles_do_not_collide_and_repository_docs_indexes_cleanly_read_only
         &cache,
     );
     assert_eq!(docs_first.code, Some(0));
-    assert!(docs_first.stderr.is_empty());
+    assert_eq!(docs_first.stderr, "okfq index: 29 concepts\n");
     assert!(docs_first.stdout.starts_with("indexed "));
     assert!(docs_first.stdout.contains(&docs_idx.display().to_string()));
 
@@ -1559,7 +1570,7 @@ fn distinct_bundles_do_not_collide_and_repository_docs_indexes_cleanly_read_only
         &cache,
     );
     assert_eq!(docs_second.code, Some(0));
-    assert!(docs_second.stderr.is_empty());
+    assert_eq!(docs_second.stderr, "okfq index: 29 concepts\n");
     assert!(docs_second.stdout.starts_with("index already up to date ("));
     assert_eq!(fingerprint_tree(&docs_idx), docs_idx_fp);
     assert_eq!(fingerprint_tree(&docs_dir), docs_before);
@@ -1712,20 +1723,29 @@ fn broken_stdout_reports_operational_error_without_panicking_and_other_commands_
     // Existing commands remain unaffected.
     let docs_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("docs");
     let docs_arg = docs_dir.as_os_str();
-    for args in [
-        vec![OsStr::new("deadlinks"), OsStr::new("--bundle"), docs_arg],
-        vec![OsStr::new("validate"), OsStr::new("--bundle"), docs_arg],
-        vec![
-            OsStr::new("format"),
-            OsStr::new("--check"),
-            OsStr::new("--bundle"),
-            docs_arg,
-        ],
+    for (args, expected_stderr) in [
+        (
+            vec![OsStr::new("deadlinks"), OsStr::new("--bundle"), docs_arg],
+            "okfq deadlinks: 29 concepts, 0 dead links\n",
+        ),
+        (
+            vec![OsStr::new("validate"), OsStr::new("--bundle"), docs_arg],
+            "okfq validate: 29 concepts, 0 errors, 0 warnings\n",
+        ),
+        (
+            vec![
+                OsStr::new("format"),
+                OsStr::new("--check"),
+                OsStr::new("--bundle"),
+                docs_arg,
+            ],
+            "okfq format: 36 formatted, 0 need formatting, 0 invalid\n",
+        ),
     ] {
         let out = run_okfq(&args, None, &cache);
         assert_eq!(out.code, Some(0), "command {args:?} failed: {out:?}");
         assert!(out.stdout.is_empty());
-        assert!(out.stderr.is_empty());
+        assert_eq!(out.stderr, expected_stderr);
     }
 }
 
@@ -1787,4 +1807,79 @@ fn positional_bundle_builds_skips_and_force_rebuilds_and_rejects_conflict() {
         ],
     );
     assert_eq!(conflict.stderr.lines().count(), 2);
+}
+
+#[test]
+fn quiet_suppresses_stderr_summary_while_preserving_stdout_and_errors() {
+    let temp = TempDir::new("index-cli-quiet");
+    let cache = IsolatedCache::new(&temp);
+    let bundle_dir = temp.child("bundle");
+    populate_mixed_bundle(&bundle_dir);
+    let expected_idx = cache.expected_index_dir(&bundle_dir);
+
+    let built_quiet = run_okfq(
+        [
+            OsStr::new("index"),
+            OsStr::new("--quiet"),
+            bundle_dir.as_os_str(),
+        ],
+        None,
+        &cache,
+    );
+    assert_eq!(built_quiet.code, Some(0));
+    assert_eq!(
+        built_quiet.stdout,
+        format!("indexed 3 concepts in {}\n", expected_idx.display())
+    );
+    assert!(built_quiet.stderr.is_empty());
+
+    let noop_quiet = run_okfq(
+        [
+            OsStr::new("index"),
+            bundle_dir.as_os_str(),
+            OsStr::new("--quiet"),
+        ],
+        None,
+        &cache,
+    );
+    assert_eq!(noop_quiet.code, Some(0));
+    assert_eq!(
+        noop_quiet.stdout,
+        format!(
+            "index already up to date (3 concepts) in {}\n",
+            expected_idx.display()
+        )
+    );
+    assert!(noop_quiet.stderr.is_empty());
+
+    // Operational and usage errors are never suppressed by `--quiet`.
+    let missing = temp.child("no-such");
+    let missing_quiet = run_okfq(
+        [
+            OsStr::new("index"),
+            OsStr::new("--quiet"),
+            missing.as_os_str(),
+        ],
+        None,
+        &cache,
+    );
+    assert_operational_error(&missing_quiet, &["error:", "--bundle path"]);
+    assert!(!missing_quiet.stderr.contains("okfq index:"));
+
+    for (args, needle) in [
+        (vec!["index", "--quiet", "--quiet"], "duplicate --quiet"),
+        (vec!["index", "--quiet=true"], "--quiet=true"),
+        (vec!["index", "-q"], "-q"),
+        (vec!["index", "--strict"], "--strict"),
+    ] {
+        let out = run_okfq(args, None, &cache);
+        assert_operational_error(
+            &out,
+            &[
+                needle,
+                "Run 'okfq help' for the full synopsis, or 'okfq help <subcommand>' for details.",
+            ],
+        );
+        assert_eq!(out.stderr.lines().count(), 2);
+    }
 }
