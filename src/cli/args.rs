@@ -3,6 +3,8 @@
 //! `okfq find [--bundle <path>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale]`,
 //! `okfq links [--bundle <path>] <concept> [--depth <n>] [--direction <dir>] [--edge <kind>]`,
 //! `okfq toc [--bundle <path>] [<subdir>] [--depth <n>]`,
+//! `okfq index [--bundle <path>] [--force]`,
+//! `okfq search [--bundle <path>] <query> [--limit <n>]`,
 //! `okfq help [<subcommand>]` / `--help` / `-h`,
 //! and `okfq version` / `--version` / `-V`.
 
@@ -10,11 +12,15 @@ use std::error::Error;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::iter::Peekable;
+use std::num::{IntErrorKind, NonZeroUsize};
 use std::path::PathBuf;
 
 use okfq::{RawFindQuery, RawLinksQuery, RawTocQuery};
 
 use crate::cli::help::HelpTopic;
+
+/// Default maximum number of results emitted by `okfq search` when `--limit` is omitted (`20`).
+pub const DEFAULT_SEARCH_LIMIT: NonZeroUsize = NonZeroUsize::MIN.saturating_add(19);
 
 /// Canonical CLI usage reported on invalid invocation.
 pub const USAGE: &str = "\
@@ -23,6 +29,8 @@ usage: okfq <deadlinks|validate> [--bundle <path>]
        okfq find [--bundle <path>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale]
        okfq links [--bundle <path>] <concept> [--depth <n>] [--direction <dir>] [--edge <kind>]
        okfq toc [--bundle <path>] [<subdir>] [--depth <n>]
+       okfq index [--bundle <path>] [--force]
+       okfq search [--bundle <path>] <query> [--limit <n>]
        okfq help [<subcommand>]
        okfq version
        okfq <--help|-h|--version|-V>
@@ -62,6 +70,21 @@ pub enum Command {
         bundle: Option<PathBuf>,
         query: RawTocQuery,
     },
+    /// Build or update the per-bundle Japanese/English BM25 search index under the platform cache
+    /// directory for `bundle` (or the current working directory `.` when `None`), optionally
+    /// forcing a full rebuild when `force == true`.
+    Index {
+        bundle: Option<PathBuf>,
+        force: bool,
+    },
+    /// Run a strictly read-only weighted Japanese/English BM25 full-text query against the
+    /// per-bundle search index for `bundle` (or the current working directory `.` when `None`),
+    /// emitting at most `limit` ranked `<bundle-relative-path>: <snippet>` lines.
+    Search {
+        bundle: Option<PathBuf>,
+        query: String,
+        limit: NonZeroUsize,
+    },
     /// Display global CLI usage (`topic == None`) or subcommand-specific help
     /// (`topic == Some(...)`) without accessing the filesystem or resolving the current working
     /// directory.
@@ -69,6 +92,33 @@ pub enum Command {
     /// Display the installed `okfq` semantic version (`okfq <version>`) without accessing the
     /// filesystem or resolving the current working directory.
     Version,
+}
+
+/// Specific reason a `search --limit <n>` value is invalid (`docs/behaviors/search.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LimitErrorKind {
+    /// The value was empty.
+    Empty,
+    /// The value was `0`.
+    Zero,
+    /// The value was a negative integer.
+    Negative,
+    /// The value overflowed the supported positive integer range (`usize`).
+    Overflow,
+    /// The value was not a positive base-10 integer.
+    NotAnInteger,
+}
+
+impl fmt::Display for LimitErrorKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Empty => f.write_str("value is empty"),
+            Self::Zero => f.write_str("value must be at least 1"),
+            Self::Negative => f.write_str("value must not be negative"),
+            Self::Overflow => f.write_str("value exceeds supported integer range"),
+            Self::NotAnInteger => f.write_str("value is not a positive base-10 integer"),
+        }
+    }
 }
 
 /// Typed CLI argument-parsing error for invalid invocations.
@@ -92,8 +142,15 @@ pub enum UsageError {
     DuplicateFlag { flag: &'static str },
     /// A UTF-8 text flag received a non-UTF-8 argument value.
     NonUtf8FlagValue { flag: &'static str, value: String },
+    /// `--limit <n>` on `search` was not a positive base-10 integer within `usize` range.
+    InvalidLimit { value: String, kind: LimitErrorKind },
     /// The required `<concept>` positional argument for `links` was omitted.
     MissingConcept,
+    /// Zero query positional arguments were provided to `search`.
+    MissingQuery,
+    /// One or more query positional arguments were provided to `search`, but their space-joined
+    /// string was empty or contained only Unicode whitespace characters.
+    WhitespaceOnlyQuery,
     /// More positional arguments were provided than the subcommand accepts.
     ExtraPositionalArgument {
         argument: String,
@@ -109,18 +166,18 @@ impl fmt::Display for UsageError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::MissingCommand => f.write_str(
-                "missing subcommand (expected 'deadlinks', 'validate', 'format', 'find', 'links', 'toc', 'help', or 'version')",
+                "missing subcommand (expected 'deadlinks', 'validate', 'format', 'find', 'links', 'toc', 'index', 'search', 'help', or 'version')",
             ),
             Self::UnknownCommand { command } => {
                 write!(
                     f,
-                    "unknown subcommand '{command}' (expected 'deadlinks', 'validate', 'format', 'find', 'links', 'toc', 'help', or 'version')"
+                    "unknown subcommand '{command}' (expected 'deadlinks', 'validate', 'format', 'find', 'links', 'toc', 'index', 'search', 'help', or 'version')"
                 )
             }
             Self::UnknownHelpTopic { topic } => {
                 write!(
                     f,
-                    "unknown help topic '{topic}' (expected 'deadlinks', 'validate', 'format', 'find', 'links', 'toc', 'help', or 'version')"
+                    "unknown help topic '{topic}' (expected 'deadlinks', 'validate', 'format', 'find', 'links', 'toc', 'index', 'search', 'help', or 'version')"
                 )
             }
             Self::MissingBundlePath => f.write_str("missing value for --bundle path"),
@@ -131,7 +188,15 @@ impl fmt::Display for UsageError {
             Self::NonUtf8FlagValue { flag, value } => {
                 write!(f, "non-UTF-8 value '{value}' for {flag}")
             }
+            Self::InvalidLimit { value, kind } => write!(
+                f,
+                "invalid --limit value '{value}': expected a positive base-10 integer >= 1 ({kind})"
+            ),
             Self::MissingConcept => f.write_str("missing required <concept> positional argument"),
+            Self::MissingQuery => f.write_str("missing required <query> positional argument"),
+            Self::WhitespaceOnlyQuery => {
+                f.write_str("empty or whitespace-only <query> argument (expected non-empty search text)")
+            }
             Self::ExtraPositionalArgument { argument, expected } => write!(
                 f,
                 "unexpected extra positional argument '{argument}' (expected {expected})"
@@ -153,14 +218,17 @@ impl Error for UsageError {}
 /// `okfq find [--bundle <path>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale]`,
 /// `okfq links [--bundle <path>] <concept> [--depth <n>] [--direction <dir>] [--edge <kind>]`,
 /// `okfq toc [--bundle <path>] [<subdir>] [--depth <n>]`,
+/// `okfq index [--bundle <path>] [--force]`,
+/// `okfq search [--bundle <path>] <query> [--limit <n>]`,
 /// `okfq help [<subcommand>]` / `--help` / `-h`,
 /// and `okfq version` / `--version` / `-V`.
 ///
 /// Supports both `--flag <value>` and `--flag=<value>` forms for value-taking options, accepts
-/// options and positional arguments (`<concept>` for `links`, `<subdir>` for `toc`) in any order
-/// after the subcommand, preserves raw OS path bytes for `--bundle`, handles `help`, `--help`,
-/// `-h`, `version`, `--version`, and `-V` without accessing the filesystem, and reports non-UTF-8
-/// text values and invalid usage as typed [`UsageError`] values without panicking.
+/// options and positional arguments (`<concept>` for `links`, `<subdir>` for `toc`, `<query>`
+/// terms and `--` option termination for `search`) in any order after the subcommand, preserves
+/// raw OS path bytes for `--bundle`, handles `help`, `--help`, `-h`, `version`, `--version`, and
+/// `-V` without accessing the filesystem, and reports non-UTF-8 text values and invalid usage as
+/// typed [`UsageError`] values without panicking.
 pub fn parse_args<I>(args: I) -> Result<Command, UsageError>
 where
     I: IntoIterator<Item = OsString>,
@@ -227,6 +295,16 @@ where
             return Ok(help);
         }
         parse_toc_args(&mut iter)
+    } else if subcommand == OsStr::new("index") {
+        if let Some(help) = try_parse_subcommand_help(HelpTopic::Index, &mut iter)? {
+            return Ok(help);
+        }
+        parse_index_args(&mut iter)
+    } else if subcommand == OsStr::new("search") {
+        if let Some(help) = try_parse_subcommand_help(HelpTopic::Search, &mut iter)? {
+            return Ok(help);
+        }
+        parse_search_args(&mut iter)
     } else {
         Err(UsageError::UnknownCommand {
             command: subcommand.to_string_lossy().into_owned(),
@@ -495,6 +573,122 @@ where
     })
 }
 
+fn parse_index_args<I>(iter: &mut I) -> Result<Command, UsageError>
+where
+    I: Iterator<Item = OsString>,
+{
+    let mut bundle: Option<PathBuf> = None;
+    let mut force = false;
+
+    while let Some(arg) = iter.next() {
+        if try_parse_bundle_arg(&mut bundle, &arg, iter)? {
+            continue;
+        }
+        if arg == OsStr::new("--force") {
+            if force {
+                return Err(UsageError::DuplicateFlag { flag: "--force" });
+            }
+            force = true;
+        } else {
+            return Err(UsageError::UnexpectedArgument {
+                argument: arg.to_string_lossy().into_owned(),
+            });
+        }
+    }
+
+    Ok(Command::Index { bundle, force })
+}
+
+fn parse_search_args<I>(iter: &mut I) -> Result<Command, UsageError>
+where
+    I: Iterator<Item = OsString>,
+{
+    let mut bundle: Option<PathBuf> = None;
+    let mut raw_limit: Option<String> = None;
+    let mut query_terms: Vec<String> = Vec::new();
+    let mut end_of_options = false;
+
+    while let Some(arg) = iter.next() {
+        if !end_of_options {
+            if arg == OsStr::new("--") {
+                end_of_options = true;
+                continue;
+            }
+            if try_parse_bundle_arg(&mut bundle, &arg, iter)? {
+                continue;
+            }
+            if assign_single_utf8_flag(&mut raw_limit, &arg, iter, "--limit", "--limit=")? {
+                continue;
+            }
+            if arg.as_encoded_bytes().starts_with(b"-") {
+                return Err(UsageError::UnexpectedArgument {
+                    argument: arg.to_string_lossy().into_owned(),
+                });
+            }
+        }
+
+        let term = arg
+            .into_string()
+            .map_err(|raw| UsageError::NonUtf8PositionalArgument {
+                name: "<query>",
+                value: raw.to_string_lossy().into_owned(),
+            })?;
+        query_terms.push(term);
+    }
+
+    // Validate `--limit` before `<query>` presence/emptiness so `invalid --limit` takes precedence
+    // over `missing query` / `whitespace-only query` per `docs/behaviors/search.md`.
+    let limit = match raw_limit {
+        Some(raw) => parse_search_limit(&raw)?,
+        None => DEFAULT_SEARCH_LIMIT,
+    };
+
+    if query_terms.is_empty() {
+        return Err(UsageError::MissingQuery);
+    }
+
+    let query = query_terms.join(" ");
+    if query.chars().all(char::is_whitespace) {
+        return Err(UsageError::WhitespaceOnlyQuery);
+    }
+
+    Ok(Command::Search {
+        bundle,
+        query,
+        limit,
+    })
+}
+
+fn parse_search_limit(raw: &str) -> Result<NonZeroUsize, UsageError> {
+    let invalid = |kind| UsageError::InvalidLimit {
+        value: raw.to_owned(),
+        kind,
+    };
+
+    if raw.is_empty() {
+        return Err(invalid(LimitErrorKind::Empty));
+    }
+
+    if let Some(digits) = raw.strip_prefix('-') {
+        if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Err(invalid(LimitErrorKind::NotAnInteger));
+        }
+        return Err(invalid(LimitErrorKind::Negative));
+    }
+
+    if !raw.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(invalid(LimitErrorKind::NotAnInteger));
+    }
+
+    match raw.parse::<usize>() {
+        Ok(value) => NonZeroUsize::new(value).ok_or_else(|| invalid(LimitErrorKind::Zero)),
+        Err(err) if *err.kind() == IntErrorKind::PosOverflow => {
+            Err(invalid(LimitErrorKind::Overflow))
+        }
+        Err(_) => Err(invalid(LimitErrorKind::NotAnInteger)),
+    }
+}
+
 fn try_parse_bundle_arg<I>(
     bundle: &mut Option<PathBuf>,
     arg: &OsStr,
@@ -600,11 +794,12 @@ fn strip_flag_equals_prefix(arg: &OsStr, prefix: &str) -> Option<OsString> {
 #[cfg(test)]
 mod tests {
     use std::ffi::OsString;
+    use std::num::NonZeroUsize;
     use std::path::PathBuf;
 
     use okfq::{RawFindQuery, RawLinksQuery, RawTocQuery};
 
-    use super::{Command, UsageError, parse_args};
+    use super::{Command, DEFAULT_SEARCH_LIMIT, LimitErrorKind, UsageError, parse_args};
     use crate::cli::help::HelpTopic;
 
     fn os_args(values: &[&str]) -> Vec<OsString> {
@@ -1830,7 +2025,7 @@ mod tests {
     }
 
     #[test]
-    fn parses_global_and_subcommand_help_forms_for_all_eight_subcommands() {
+    fn parses_global_and_subcommand_help_forms_for_all_ten_subcommands() {
         for argv in [
             vec!["okfq", "help"],
             vec!["okfq", "--help"],
@@ -1850,6 +2045,8 @@ mod tests {
             ("find", HelpTopic::Find),
             ("links", HelpTopic::Links),
             ("toc", HelpTopic::Toc),
+            ("index", HelpTopic::Index),
+            ("search", HelpTopic::Search),
             ("help", HelpTopic::Help),
             ("version", HelpTopic::Version),
         ] {
@@ -1890,7 +2087,16 @@ mod tests {
     #[test]
     fn rejects_unknown_help_topics_and_invalid_help_arguments() {
         // Unknown topics passed to `okfq help <unknown>` (including empty and case-mismatched).
-        for unknown in ["unknown", "", "DEADLINKS", "Help", "VERSION", "Version"] {
+        for unknown in [
+            "unknown",
+            "",
+            "DEADLINKS",
+            "INDEX",
+            "SEARCH",
+            "Help",
+            "VERSION",
+            "Version",
+        ] {
             let err = parse_args(os_args(&["okfq", "help", unknown]))
                 .expect_err("unknown help topic must fail");
             assert_eq!(
@@ -1903,7 +2109,16 @@ mod tests {
         }
 
         // Unknown subcommands before `--help` or `-h`.
-        for unknown in ["unknown", "", "DEADLINKS", "VERSION", "Version", "-v"] {
+        for unknown in [
+            "unknown",
+            "",
+            "DEADLINKS",
+            "INDEX",
+            "SEARCH",
+            "VERSION",
+            "Version",
+            "-v",
+        ] {
             for flag in ["--help", "-h"] {
                 let err = parse_args(os_args(&["okfq", unknown, flag]))
                     .expect_err("unknown subcommand before help flag must fail");
@@ -2110,6 +2325,8 @@ mod tests {
             "find",
             "links",
             "toc",
+            "index",
+            "search",
             "help",
         ] {
             for flag in ["--version", "-V"] {
@@ -2214,5 +2431,502 @@ mod tests {
         ])
         .expect_err("non-UTF-8 extra arg after --help must fail");
         assert!(matches!(extra_err, UsageError::UnexpectedArgument { .. }));
+    }
+
+    #[test]
+    fn parses_index_with_omitted_explicit_bundle_and_force_in_any_order() {
+        assert_eq!(
+            parse_args(os_args(&["okfq", "index"])),
+            Ok(Command::Index {
+                bundle: None,
+                force: false,
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "index", "--force"])),
+            Ok(Command::Index {
+                bundle: None,
+                force: true,
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "index", "--bundle", "docs"])),
+            Ok(Command::Index {
+                bundle: Some(PathBuf::from("docs")),
+                force: false,
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "index", "--bundle=./docs"])),
+            Ok(Command::Index {
+                bundle: Some(PathBuf::from("./docs")),
+                force: false,
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "index", "--bundle", "docs", "--force"])),
+            Ok(Command::Index {
+                bundle: Some(PathBuf::from("docs")),
+                force: true,
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "index", "--force", "--bundle", "docs"])),
+            Ok(Command::Index {
+                bundle: Some(PathBuf::from("docs")),
+                force: true,
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "index", "--force", "--bundle=./docs"])),
+            Ok(Command::Index {
+                bundle: Some(PathBuf::from("./docs")),
+                force: true,
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "index", "--bundle="])),
+            Ok(Command::Index {
+                bundle: Some(PathBuf::from("")),
+                force: false,
+            })
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_index_usage_and_index_only_flags_on_other_subcommands() {
+        assert_eq!(
+            parse_args(os_args(&["okfq", "index", "--bundle"])),
+            Err(UsageError::MissingBundlePath)
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "index", "--force", "--bundle"])),
+            Err(UsageError::MissingBundlePath)
+        );
+        assert_eq!(
+            parse_args(os_args(&[
+                "okfq", "index", "--bundle", "a", "--bundle", "b"
+            ])),
+            Err(UsageError::DuplicateBundleFlag)
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "index", "--bundle=a", "--bundle=b"])),
+            Err(UsageError::DuplicateBundleFlag)
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "index", "--force", "--force"])),
+            Err(UsageError::DuplicateFlag { flag: "--force" })
+        );
+
+        for (argv, bad_arg) in [
+            (vec!["okfq", "index", "--check"], "--check"),
+            (vec!["okfq", "index", "--unknown"], "--unknown"),
+            (vec!["okfq", "index", "--limit", "10"], "--limit"),
+            (vec!["okfq", "index", "--json"], "--json"),
+            (vec!["okfq", "index", "--force=true"], "--force=true"),
+            (vec!["okfq", "index", "-f"], "-f"),
+            (vec!["okfq", "index", "--"], "--"),
+            (vec!["okfq", "index", "extra"], "extra"),
+            (vec!["okfq", "index", "--bundle", "docs", "extra"], "extra"),
+            (vec!["okfq", "index", "--help", "--force"], "--force"),
+            (vec!["okfq", "index", "--force", "--help"], "--help"),
+            (vec!["okfq", "--force", "index"], "--force"),
+        ] {
+            let err = parse_args(os_args(&argv)).expect_err("invalid index usage must fail");
+            assert!(
+                err.to_string().contains(bad_arg),
+                "diagnostic '{err}' for {argv:?} must name '{bad_arg}'"
+            );
+        }
+
+        for subcommand in [
+            "deadlinks",
+            "validate",
+            "format",
+            "find",
+            "links",
+            "toc",
+            "search",
+            "help",
+            "version",
+        ] {
+            assert_eq!(
+                parse_args(os_args(&["okfq", subcommand, "--force"])),
+                Err(UsageError::UnexpectedArgument {
+                    argument: "--force".into(),
+                }),
+                "{subcommand} must reject --force"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn index_preserves_non_utf8_bundle_and_rejects_non_utf8_unexpected_args() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let raw_path = OsStr::from_bytes(b"dir-\xff-name");
+        let raw_eq = OsStr::from_bytes(b"--bundle=dir-\xff-name");
+        let raw_flag = OsStr::from_bytes(b"--bad-\xff");
+
+        assert_eq!(
+            parse_args(vec![
+                OsString::from("okfq"),
+                OsString::from("index"),
+                OsString::from("--bundle"),
+                raw_path.to_os_string(),
+            ]),
+            Ok(Command::Index {
+                bundle: Some(PathBuf::from(raw_path)),
+                force: false,
+            })
+        );
+        assert_eq!(
+            parse_args(vec![
+                OsString::from("okfq"),
+                OsString::from("index"),
+                OsString::from("--force"),
+                raw_eq.to_os_string(),
+            ]),
+            Ok(Command::Index {
+                bundle: Some(PathBuf::from(raw_path)),
+                force: true,
+            })
+        );
+
+        let flag_err = parse_args(vec![
+            OsString::from("okfq"),
+            OsString::from("index"),
+            raw_flag.to_os_string(),
+        ])
+        .expect_err("non-UTF-8 unknown flag must fail");
+        assert!(matches!(flag_err, UsageError::UnexpectedArgument { .. }));
+
+        let pos_err = parse_args(vec![
+            OsString::from("okfq"),
+            OsString::from("index"),
+            raw_path.to_os_string(),
+        ])
+        .expect_err("non-UTF-8 positional must fail");
+        assert!(matches!(pos_err, UsageError::UnexpectedArgument { .. }));
+    }
+
+    #[test]
+    fn parses_search_with_flags_in_any_order_multi_term_query_and_double_dash() {
+        assert_eq!(DEFAULT_SEARCH_LIMIT.get(), 20);
+
+        assert_eq!(
+            parse_args(os_args(&["okfq", "search", "validation"])),
+            Ok(Command::Search {
+                bundle: None,
+                query: "validation".into(),
+                limit: DEFAULT_SEARCH_LIMIT,
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&[
+                "okfq", "search", "--bundle", "./docs", "検索", "engine", "--limit", "5",
+            ])),
+            Ok(Command::Search {
+                bundle: Some(PathBuf::from("./docs")),
+                query: "検索 engine".into(),
+                limit: NonZeroUsize::new(5).expect("5 is non-zero"),
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&[
+                "okfq",
+                "search",
+                "検索",
+                "--limit=1",
+                "engine",
+                "--bundle=./docs",
+                "bm25",
+            ])),
+            Ok(Command::Search {
+                bundle: Some(PathBuf::from("./docs")),
+                query: "検索 engine bm25".into(),
+                limit: NonZeroUsize::MIN,
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&[
+                "okfq", "search", "--bundle", "./docs", "--limit", "20", "--", "--help", "-flag",
+                "--limit", "0",
+            ])),
+            Ok(Command::Search {
+                bundle: Some(PathBuf::from("./docs")),
+                query: "--help -flag --limit 0".into(),
+                limit: DEFAULT_SEARCH_LIMIT,
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "search", "--", "--"])),
+            Ok(Command::Search {
+                bundle: None,
+                query: "--".into(),
+                limit: DEFAULT_SEARCH_LIMIT,
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "search", "foo", "--", "-bar"])),
+            Ok(Command::Search {
+                bundle: None,
+                query: "foo -bar".into(),
+                limit: DEFAULT_SEARCH_LIMIT,
+            })
+        );
+        // Punctuation and special characters are preserved verbatim as plain-text query.
+        assert_eq!(
+            parse_args(os_args(&["okfq", "search", "title:foo", "(a OR b)", "!!!"])),
+            Ok(Command::Search {
+                bundle: None,
+                query: "title:foo (a OR b) !!!".into(),
+                limit: DEFAULT_SEARCH_LIMIT,
+            })
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_search_limit_query_and_usage() {
+        // Invalid `--limit` values (including precedence over missing/whitespace-only query).
+        for (raw, expected_kind) in [
+            ("", LimitErrorKind::Empty),
+            ("0", LimitErrorKind::Zero),
+            ("00", LimitErrorKind::Zero),
+            ("-1", LimitErrorKind::Negative),
+            ("-0", LimitErrorKind::Negative),
+            (
+                "99999999999999999999999999999999999",
+                LimitErrorKind::Overflow,
+            ),
+            ("abc", LimitErrorKind::NotAnInteger),
+            ("1.5", LimitErrorKind::NotAnInteger),
+            ("+5", LimitErrorKind::NotAnInteger),
+            (" 5", LimitErrorKind::NotAnInteger),
+            ("-", LimitErrorKind::NotAnInteger),
+            ("-abc", LimitErrorKind::NotAnInteger),
+        ] {
+            let err = parse_args(os_args(&["okfq", "search", "--limit", raw, "term"]))
+                .expect_err("invalid --limit must fail");
+            assert_eq!(
+                err,
+                UsageError::InvalidLimit {
+                    value: raw.into(),
+                    kind: expected_kind,
+                }
+            );
+            let rendered = err.to_string();
+            assert!(rendered.contains("--limit"));
+            assert!(rendered.contains(&format!("'{raw}'")));
+
+            // Equals form and missing-query precedence.
+            let eq_arg = format!("--limit={raw}");
+            let eq_err = parse_args(os_args(&["okfq", "search", &eq_arg]))
+                .expect_err("invalid --limit= must fail before missing query");
+            assert_eq!(
+                eq_err,
+                UsageError::InvalidLimit {
+                    value: raw.into(),
+                    kind: expected_kind,
+                }
+            );
+        }
+
+        // Missing query.
+        for argv in [
+            vec!["okfq", "search"],
+            vec!["okfq", "search", "--bundle", "./docs"],
+            vec!["okfq", "search", "--limit", "5"],
+            vec!["okfq", "search", "--bundle", "./docs", "--"],
+        ] {
+            let err = parse_args(os_args(&argv)).expect_err("missing query must fail");
+            assert_eq!(err, UsageError::MissingQuery);
+            assert!(err.to_string().contains("<query>"));
+        }
+
+        // Whitespace-only query (ASCII and Unicode whitespace).
+        for argv in [
+            vec!["okfq", "search", ""],
+            vec!["okfq", "search", "   "],
+            vec!["okfq", "search", "\t\n\r"],
+            vec!["okfq", "search", "\u{3000}"],
+            vec!["okfq", "search", "", "  ", "\u{3000}"],
+            vec!["okfq", "search", "--", "   "],
+        ] {
+            let err = parse_args(os_args(&argv)).expect_err("whitespace-only query must fail");
+            assert_eq!(err, UsageError::WhitespaceOnlyQuery);
+            assert!(err.to_string().contains("<query>"));
+        }
+
+        // Missing values and duplicate single-occurrence flags.
+        assert_eq!(
+            parse_args(os_args(&["okfq", "search", "--bundle"])),
+            Err(UsageError::MissingBundlePath)
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "search", "term", "--limit"])),
+            Err(UsageError::MissingFlagValue { flag: "--limit" })
+        );
+        assert_eq!(
+            parse_args(os_args(&[
+                "okfq",
+                "search",
+                "--bundle",
+                "a",
+                "--bundle=b",
+                "term",
+            ])),
+            Err(UsageError::DuplicateBundleFlag)
+        );
+        assert_eq!(
+            parse_args(os_args(&[
+                "okfq",
+                "search",
+                "term",
+                "--limit",
+                "5",
+                "--limit=10",
+            ])),
+            Err(UsageError::DuplicateFlag { flag: "--limit" })
+        );
+
+        // Unsupported flags.
+        for (argv, bad_arg) in [
+            (vec!["okfq", "search", "term", "--force"], "--force"),
+            (vec!["okfq", "search", "term", "--json"], "--json"),
+            (vec!["okfq", "search", "term", "--regex"], "--regex"),
+            (vec!["okfq", "search", "term", "--check"], "--check"),
+            (vec!["okfq", "search", "term", "--unknown"], "--unknown"),
+            (vec!["okfq", "search", "-n", "5", "term"], "-n"),
+            (vec!["okfq", "search", "-"], "-"),
+            (vec!["okfq", "search", "--help", "term"], "term"),
+            (vec!["okfq", "search", "term", "--help"], "--help"),
+            (vec!["okfq", "search", "--limit", "5", "--help"], "--help"),
+            (vec!["okfq", "--limit", "5", "search", "term"], "--limit"),
+        ] {
+            let err = parse_args(os_args(&argv)).expect_err("invalid search flag must fail");
+            assert!(
+                err.to_string().contains(bad_arg),
+                "diagnostic '{err}' for {argv:?} must name '{bad_arg}'"
+            );
+        }
+
+        // Search-only flag rejected on all other subcommands.
+        for subcommand in [
+            "deadlinks",
+            "validate",
+            "format",
+            "find",
+            "links",
+            "toc",
+            "index",
+            "help",
+            "version",
+        ] {
+            for flag in ["--limit", "--limit=5"] {
+                assert_eq!(
+                    parse_args(os_args(&["okfq", subcommand, flag])),
+                    Err(UsageError::UnexpectedArgument {
+                        argument: flag.into(),
+                    }),
+                    "{subcommand} must reject {flag}"
+                );
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn search_preserves_non_utf8_bundle_and_rejects_non_utf8_limit_query_and_flags() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let raw_path = OsStr::from_bytes(b"dir-\xff-name");
+        let raw_flag = OsStr::from_bytes(b"--bad-\xff");
+
+        assert_eq!(
+            parse_args(vec![
+                OsString::from("okfq"),
+                OsString::from("search"),
+                OsString::from("--bundle"),
+                raw_path.to_os_string(),
+                OsString::from("term"),
+            ]),
+            Ok(Command::Search {
+                bundle: Some(PathBuf::from(raw_path)),
+                query: "term".into(),
+                limit: DEFAULT_SEARCH_LIMIT,
+            })
+        );
+
+        let limit_err = parse_args(vec![
+            OsString::from("okfq"),
+            OsString::from("search"),
+            OsString::from("--limit"),
+            raw_path.to_os_string(),
+            OsString::from("term"),
+        ])
+        .expect_err("non-UTF-8 --limit must fail");
+        assert!(matches!(
+            limit_err,
+            UsageError::NonUtf8FlagValue {
+                flag: "--limit",
+                ..
+            }
+        ));
+
+        let limit_eq_err = parse_args(vec![
+            OsString::from("okfq"),
+            OsString::from("search"),
+            OsStr::from_bytes(b"--limit=5-\xff").to_os_string(),
+            OsString::from("term"),
+        ])
+        .expect_err("non-UTF-8 --limit= must fail");
+        assert!(matches!(
+            limit_eq_err,
+            UsageError::NonUtf8FlagValue {
+                flag: "--limit",
+                ..
+            }
+        ));
+
+        let query_err = parse_args(vec![
+            OsString::from("okfq"),
+            OsString::from("search"),
+            raw_path.to_os_string(),
+        ])
+        .expect_err("non-UTF-8 query positional must fail");
+        assert!(matches!(
+            query_err,
+            UsageError::NonUtf8PositionalArgument {
+                name: "<query>",
+                ..
+            }
+        ));
+
+        let after_dd_err = parse_args(vec![
+            OsString::from("okfq"),
+            OsString::from("search"),
+            OsString::from("--"),
+            raw_path.to_os_string(),
+        ])
+        .expect_err("non-UTF-8 query after -- must fail");
+        assert!(matches!(
+            after_dd_err,
+            UsageError::NonUtf8PositionalArgument {
+                name: "<query>",
+                ..
+            }
+        ));
+
+        let flag_err = parse_args(vec![
+            OsString::from("okfq"),
+            OsString::from("search"),
+            raw_flag.to_os_string(),
+        ])
+        .expect_err("non-UTF-8 unknown flag must fail");
+        assert!(matches!(flag_err, UsageError::UnexpectedArgument { .. }));
     }
 }

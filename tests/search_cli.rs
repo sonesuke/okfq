@@ -1,0 +1,1767 @@
+//! End-to-end CLI tests invoking the compiled `okfq` binary for
+//! `okfq search [--bundle <path>] <query> [--limit <n>]`.
+//!
+//! Verifies every expected-value row in `docs/behaviors/search.md`, every flow and requirement
+//! (`REQ-SRCH-01` through `REQ-SRCH-07`) in `docs/use-cases/search-concepts.md`, multilingual
+//! Japanese (`vaporetto`) + English (`en_stem`) tokenization, weighted BM25 ranking (`title` 3.0 >
+//! ATX headings 2.0 > Markdown body 1.0), deterministic path tie-breaking, single-line UAX #11
+//! 120-column snippet elision and `description`/`title` fallbacks, `--limit` truncation,
+//! non-destructive stale-index reporting, absent/corrupt/unreadable diagnostics, strict read-only
+//! execution (zero writes and zero lockfile creation even on `0o555` index dirs), byte-for-byte
+//! repeatability, broken stdout handling without panicking, and `docs/` dogfooding.
+
+mod common;
+
+use std::ffi::OsStr;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use okfq::{
+    BundleRoot, DEFAULT_SNIPPET_MAX_COLUMNS, INDEX_CACHE_SUBDIR, INDEX_METADATA_FILENAME,
+    derive_bundle_key, display_width,
+};
+
+use crate::common::{TempDir, create_dir, fingerprint_tree, write_file};
+#[cfg(unix)]
+use crate::common::{UnreadableGuard, permission_bits_are_enforced, symlink};
+
+const OKFQ_BIN: &str = env!("CARGO_BIN_EXE_okfq");
+
+/// RAII guard that sets a directory to read-only (`0o555`) and restores `0o755` on drop.
+#[cfg(unix)]
+struct ReadOnlyDirGuard {
+    path: PathBuf,
+}
+
+#[cfg(unix)]
+impl ReadOnlyDirGuard {
+    fn new(path: PathBuf) -> Self {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o555))
+            .expect("directory must be settable to 0o555");
+        Self { path }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for ReadOnlyDirGuard {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        if let Err(error) = fs::set_permissions(&self.path, fs::Permissions::from_mode(0o755)) {
+            eprintln!(
+                "failed to restore permissions on {}: {error}",
+                self.path.display()
+            );
+        }
+    }
+}
+
+/// Isolated per-test child-process cache environment (`HOME` and `XDG_CACHE_HOME`).
+struct IsolatedCache {
+    home_dir: PathBuf,
+    xdg_cache_dir: PathBuf,
+}
+
+impl IsolatedCache {
+    fn new(temp: &TempDir) -> Self {
+        let home_dir = temp.child("fake-home");
+        let xdg_cache_dir = temp.child("fake-xdg-cache");
+        create_dir(&home_dir);
+        Self {
+            home_dir,
+            xdg_cache_dir,
+        }
+    }
+
+    fn app_cache_dir(&self) -> PathBuf {
+        #[cfg(target_os = "macos")]
+        {
+            self.home_dir.join("Library/Caches/org.sonesuke.okfq")
+        }
+        #[cfg(target_os = "linux")]
+        {
+            self.xdg_cache_dir.join("okfq")
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            self.xdg_cache_dir.join("okfq")
+        }
+    }
+
+    fn expected_index_dir(&self, bundle_dir: &Path) -> PathBuf {
+        let root = BundleRoot::new(bundle_dir).expect("bundle directory must validate");
+        let key = derive_bundle_key(&root);
+        self.app_cache_dir().join(INDEX_CACHE_SUBDIR).join(key)
+    }
+
+    fn apply(&self, command: &mut Command) {
+        command.env("HOME", &self.home_dir);
+        command.env("XDG_CACHE_HOME", &self.xdg_cache_dir);
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct CliOutput {
+    code: Option<i32>,
+    stdout: String,
+    stderr: String,
+}
+
+fn run_okfq<I, S>(args: I, cwd: Option<&Path>, cache: &IsolatedCache) -> CliOutput
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    let mut command = Command::new(OKFQ_BIN);
+    command.args(args);
+    cache.apply(&mut command);
+    if let Some(dir) = cwd {
+        command.current_dir(dir);
+    }
+    let output = command.output().expect("okfq binary must execute");
+    CliOutput {
+        code: output.status.code(),
+        stdout: String::from_utf8(output.stdout).expect("stdout must be UTF-8"),
+        stderr: String::from_utf8(output.stderr).expect("stderr must be UTF-8"),
+    }
+}
+
+fn build_bundle_index(bundle_dir: &Path, cache: &IsolatedCache) {
+    let out = run_okfq(
+        [
+            OsStr::new("index"),
+            OsStr::new("--bundle"),
+            bundle_dir.as_os_str(),
+        ],
+        None,
+        cache,
+    );
+    assert_eq!(
+        out.code,
+        Some(0),
+        "setup `okfq index` failed: stdout={:?}, stderr={:?}",
+        out.stdout,
+        out.stderr
+    );
+    assert!(out.stderr.is_empty());
+}
+
+fn assert_operational_error(output: &CliOutput, expected_needles: &[&str]) {
+    assert_eq!(
+        output.code,
+        Some(2),
+        "expected exit 2; stdout={:?}, stderr={:?}",
+        output.stdout,
+        output.stderr
+    );
+    assert!(
+        output.stdout.is_empty(),
+        "operational error must leave stdout empty, got {:?}",
+        output.stdout
+    );
+    assert!(
+        output.stderr.ends_with('\n'),
+        "stderr diagnostic must end with LF: {:?}",
+        output.stderr
+    );
+    assert!(
+        !output.stderr.contains('\r'),
+        "stderr diagnostic must use LF only: {:?}",
+        output.stderr
+    );
+    assert!(
+        !output.stderr.contains("panicked"),
+        "operational error must never panic: {:?}",
+        output.stderr
+    );
+    for needle in expected_needles {
+        assert!(
+            output.stderr.contains(needle),
+            "expected stderr {:?} to contain {:?}",
+            output.stderr,
+            needle
+        );
+    }
+}
+
+fn assert_stale_notice(stderr: &str) {
+    assert!(
+        stderr.ends_with('\n'),
+        "stale notice must be LF-terminated: {stderr:?}"
+    );
+    assert!(
+        !stderr.contains('\r'),
+        "stale notice must use LF only: {stderr:?}"
+    );
+    assert_eq!(
+        stderr.lines().count(),
+        1,
+        "stale notice must be strictly a single line: {stderr:?}"
+    );
+    assert!(
+        stderr.contains("stale"),
+        "stale notice must mention staleness: {stderr:?}"
+    );
+    assert!(
+        stderr.contains("okfq index"),
+        "stale notice must recommend running `okfq index`: {stderr:?}"
+    );
+}
+
+fn parse_result_lines(stdout: &str) -> Vec<(&str, &str)> {
+    assert!(
+        stdout.ends_with('\n'),
+        "non-empty ranked results must end with LF: {stdout:?}"
+    );
+    assert!(
+        !stdout.contains('\r'),
+        "ranked results must use LF only: {stdout:?}"
+    );
+    assert!(
+        !stdout.contains("\x1b["),
+        "ranked results must not contain ANSI highlight escapes: {stdout:?}"
+    );
+    stdout
+        .lines()
+        .map(|line| {
+            let (path, snippet) = line
+                .split_once(": ")
+                .unwrap_or_else(|| panic!("result line missing `: ` separator: {line:?}"));
+            assert!(
+                path.ends_with(".md")
+                    && !path.starts_with('/')
+                    && !path.starts_with("./")
+                    && !path.contains('\\'),
+                "invalid bundle-relative concept path in result line: {path:?}"
+            );
+            assert!(
+                !snippet.is_empty() && !snippet.contains('\t'),
+                "snippet must be normalized non-empty single line: {snippet:?}"
+            );
+            assert!(
+                display_width(snippet) <= DEFAULT_SNIPPET_MAX_COLUMNS,
+                "snippet exceeded 120 UAX #11 columns (got {}): {snippet:?}",
+                display_width(snippet)
+            );
+            (path, snippet)
+        })
+        .collect()
+}
+
+// -----------------------------------------------------------------------------
+// Invalid `--bundle path` and unresolvable cwd (`REQ-SRCH-01`, `REQ-SRCH-06`)
+// -----------------------------------------------------------------------------
+
+#[test]
+fn missing_and_non_directory_paths_exit_2_naming_bundle_path() {
+    let temp = TempDir::new("search-cli-bad-bundle");
+    let cache = IsolatedCache::new(&temp);
+    let missing = temp.child("no-such-bundle");
+    let regular_file = temp.child("README.md");
+    write_file(&regular_file, "# Not a directory\n");
+
+    assert_operational_error(
+        &run_okfq(
+            [
+                OsStr::new("search"),
+                OsStr::new("--bundle"),
+                missing.as_os_str(),
+                OsStr::new("validation"),
+            ],
+            None,
+            &cache,
+        ),
+        &["--bundle path", &missing.display().to_string()],
+    );
+    assert_operational_error(
+        &run_okfq(
+            [
+                OsStr::new("search"),
+                OsStr::new("--bundle"),
+                regular_file.as_os_str(),
+                OsStr::new("validation"),
+            ],
+            None,
+            &cache,
+        ),
+        &["--bundle path", &regular_file.display().to_string()],
+    );
+    assert_operational_error(
+        &run_okfq(["search", "--bundle=", "validation"], None, &cache),
+        &["--bundle path", "''"],
+    );
+    assert!(!cache.app_cache_dir().exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn omitted_bundle_with_unresolvable_cwd_exits_2() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = TempDir::new("search-cli-unresolvable-cwd");
+    let cache = IsolatedCache::new(&temp);
+
+    let doomed = temp.child("doomed");
+    create_dir(&doomed);
+    let mut cmd = Command::new("sh");
+    cache.apply(&mut cmd);
+    cmd.arg("-c")
+        .arg(r#"dir="$1"; bin="$2"; shift 2; cd "$dir" && rmdir "$dir" && exec "$bin" "$@""#)
+        .arg("sh")
+        .arg(&doomed)
+        .arg(OKFQ_BIN)
+        .args(["search", "validation"]);
+    let raw = cmd.output().expect("shell helper must execute okfq");
+    let out = CliOutput {
+        code: raw.status.code(),
+        stdout: String::from_utf8(raw.stdout).expect("stdout UTF-8"),
+        stderr: String::from_utf8(raw.stderr).expect("stderr UTF-8"),
+    };
+    assert_operational_error(&out, &["current working directory", "--bundle path"]);
+
+    if permission_bits_are_enforced() {
+        let locked = temp.child("locked");
+        create_dir(&locked);
+        let _restore = UnreadableGuard::new(locked.clone(), 0o700);
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o700))
+            .expect("permissions must be settable");
+
+        let mut cmd2 = Command::new("sh");
+        cache.apply(&mut cmd2);
+        cmd2.arg("-c")
+            .arg(
+                r#"dir="$1"; bin="$2"; shift 2; cd "$dir" && chmod 000 "$dir" && exec "$bin" "$@""#,
+            )
+            .arg("sh")
+            .arg(&locked)
+            .arg(OKFQ_BIN)
+            .args(["search", "validation"]);
+        let raw2 = cmd2.output().expect("shell helper must execute okfq");
+        let out2 = CliOutput {
+            code: raw2.status.code(),
+            stdout: String::from_utf8(raw2.stdout).expect("stdout UTF-8"),
+            stderr: String::from_utf8(raw2.stderr).expect("stderr UTF-8"),
+        };
+        assert_operational_error(&out2, &["current working directory", "--bundle path"]);
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Invalid `--limit`, invalid usage, missing & whitespace-only query (`REQ-SRCH-01`, `REQ-SRCH-06`)
+// -----------------------------------------------------------------------------
+
+#[test]
+fn invalid_limit_invalid_usage_missing_and_whitespace_queries_exit_2_without_panicking() {
+    let temp = TempDir::new("search-cli-invalid-args");
+    let cache = IsolatedCache::new(&temp);
+    let bundle_dir = temp.child("bundle");
+    create_dir(&bundle_dir);
+    let bundle_str = bundle_dir.display().to_string();
+
+    // 1. Invalid `--limit` (explicit and omitted `--bundle`).
+    for bad_limit in [
+        "0",
+        "00",
+        "-1",
+        "-0",
+        "",
+        "abc",
+        "1.5",
+        "+5",
+        " 5",
+        "99999999999999999999999999999999999",
+    ] {
+        let quoted = format!("'{bad_limit}'");
+        assert_operational_error(
+            &run_okfq(
+                [
+                    "search",
+                    "--bundle",
+                    &bundle_str,
+                    "term",
+                    "--limit",
+                    bad_limit,
+                ],
+                None,
+                &cache,
+            ),
+            &["--limit", &quoted, "okfq help"],
+        );
+        assert_operational_error(
+            &run_okfq(
+                ["search", "term", &format!("--limit={bad_limit}")],
+                Some(&bundle_dir),
+                &cache,
+            ),
+            &["--limit", &quoted, "okfq help"],
+        );
+    }
+
+    // 2. Invalid usage: unsupported flags, missing flag values, duplicate flags.
+    let usage_cases: Vec<(Vec<&str>, &str)> = vec![
+        (
+            vec!["search", "--bundle", &bundle_str, "term", "--force"],
+            "--force",
+        ),
+        (
+            vec!["search", "--bundle", &bundle_str, "term", "--json"],
+            "--json",
+        ),
+        (
+            vec!["search", "--bundle", &bundle_str, "term", "--regex"],
+            "--regex",
+        ),
+        (
+            vec!["search", "--bundle", &bundle_str, "term", "--check"],
+            "--check",
+        ),
+        (vec!["search", "term", "--unknown"], "--unknown"),
+        (vec!["search", "-n", "5", "term"], "-n"),
+        (vec!["search", "--bundle"], "--bundle"),
+        (vec!["search", "term", "--limit"], "--limit"),
+        (
+            vec![
+                "search",
+                "--bundle",
+                &bundle_str,
+                "--bundle",
+                &bundle_str,
+                "term",
+            ],
+            "--bundle",
+        ),
+        (
+            vec!["search", "term", "--limit", "5", "--limit=10"],
+            "--limit",
+        ),
+    ];
+    for (args, expected_needle) in usage_cases {
+        assert_operational_error(
+            &run_okfq(&args, Some(&bundle_dir), &cache),
+            &[expected_needle, "okfq help"],
+        );
+    }
+
+    // 3. Missing query (explicit & omitted `--bundle`, including `--` with nothing after).
+    for args in [
+        vec!["search"],
+        vec!["search", "--bundle", &bundle_str],
+        vec!["search", "--limit", "5"],
+        vec!["search", "--bundle", &bundle_str, "--"],
+    ] {
+        assert_operational_error(
+            &run_okfq(&args, Some(&bundle_dir), &cache),
+            &["<query>", "okfq help"],
+        );
+    }
+
+    // 4. Whitespace-only query (ASCII and Unicode whitespace).
+    for args in [
+        vec!["search", "--bundle", &bundle_str, ""],
+        vec!["search", "--bundle", &bundle_str, "   "],
+        vec!["search", "--bundle", &bundle_str, "\t\n"],
+        vec!["search", "--bundle", &bundle_str, "\u{3000}"],
+        vec!["search", "", "  ", "\u{3000}"],
+        vec!["search", "--bundle", &bundle_str, "--", "   "],
+    ] {
+        assert_operational_error(
+            &run_okfq(&args, Some(&bundle_dir), &cache),
+            &["<query>", "okfq help"],
+        );
+    }
+
+    // 5. Non-UTF-8 arguments handled without panicking.
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let raw_bad = OsStr::from_bytes(b"bad-\xff");
+        let raw_flag = OsStr::from_bytes(b"--bad-\xff");
+
+        assert_operational_error(
+            &run_okfq(
+                [
+                    OsStr::new("search"),
+                    OsStr::new("--limit"),
+                    raw_bad,
+                    OsStr::new("term"),
+                ],
+                Some(&bundle_dir),
+                &cache,
+            ),
+            &["--limit", "okfq help"],
+        );
+        assert_operational_error(
+            &run_okfq([OsStr::new("search"), raw_bad], Some(&bundle_dir), &cache),
+            &["<query>", "okfq help"],
+        );
+        assert_operational_error(
+            &run_okfq(
+                [OsStr::new("search"), OsStr::new("--"), raw_bad],
+                Some(&bundle_dir),
+                &cache,
+            ),
+            &["<query>", "okfq help"],
+        );
+        assert_operational_error(
+            &run_okfq([OsStr::new("search"), raw_flag], Some(&bundle_dir), &cache),
+            &["--bad-", "okfq help"],
+        );
+    }
+
+    assert!(!cache.app_cache_dir().exists());
+}
+
+// -----------------------------------------------------------------------------
+// Absent, corrupt/unreadable index, and unreadable bundle (`REQ-SRCH-06`)
+// -----------------------------------------------------------------------------
+
+#[test]
+fn absent_index_exits_2_guiding_to_okfq_index_and_creates_no_files() {
+    let temp = TempDir::new("search-cli-absent");
+    let cache = IsolatedCache::new(&temp);
+    let bundle_dir = temp.child("bundle");
+    write_file(
+        &bundle_dir.join("note.md"),
+        "---\ntype: Concept\ntitle: Note\n---\n\nValidation content.\n",
+    );
+    let bundle_before = fingerprint_tree(&bundle_dir);
+
+    let explicit = run_okfq(
+        [
+            OsStr::new("search"),
+            OsStr::new("--bundle"),
+            bundle_dir.as_os_str(),
+            OsStr::new("validation"),
+        ],
+        None,
+        &cache,
+    );
+    assert_operational_error(&explicit, &["no search index", "okfq index"]);
+
+    let omitted = run_okfq(["search", "validation"], Some(&bundle_dir), &cache);
+    assert_operational_error(&omitted, &["no search index", "okfq index"]);
+
+    assert!(
+        !cache.app_cache_dir().exists(),
+        "absent search must create zero cache directories"
+    );
+
+    // An existing empty per-bundle index directory also reports `absent` without writing.
+    let empty_idx = cache.expected_index_dir(&bundle_dir);
+    create_dir(&empty_idx);
+    let empty_idx_before = fingerprint_tree(&empty_idx);
+    let empty_out = run_okfq(
+        [
+            OsStr::new("search"),
+            OsStr::new("--bundle"),
+            bundle_dir.as_os_str(),
+            OsStr::new("validation"),
+        ],
+        None,
+        &cache,
+    );
+    assert_operational_error(&empty_out, &["no search index", "okfq index"]);
+    assert_eq!(fingerprint_tree(&empty_idx), empty_idx_before);
+    assert_eq!(fingerprint_tree(&bundle_dir), bundle_before);
+}
+
+#[test]
+fn unreadable_or_corrupt_index_exits_2_naming_index_directory() {
+    let temp = TempDir::new("search-cli-corrupt-index");
+    let bundle_dir = temp.child("bundle");
+    write_file(
+        &bundle_dir.join("note.md"),
+        "---\ntype: Concept\ntitle: Validation\n---\n\nValidation details.\n",
+    );
+
+    // 1. Corrupt `okfq-index-meta.json`.
+    {
+        let sub = TempDir::new("search-corrupt-meta-json");
+        let cache = IsolatedCache::new(&sub);
+        build_bundle_index(&bundle_dir, &cache);
+        let idx = cache.expected_index_dir(&bundle_dir);
+        fs::write(idx.join(INDEX_METADATA_FILENAME), b"{broken").expect("corrupt writable");
+
+        let out = run_okfq(
+            [
+                OsStr::new("search"),
+                OsStr::new("--bundle"),
+                bundle_dir.as_os_str(),
+                OsStr::new("validation"),
+            ],
+            None,
+            &cache,
+        );
+        assert_operational_error(&out, &[&idx.display().to_string()]);
+    }
+
+    // 2. Missing `okfq-index-meta.json` alongside Tantivy `meta.json`.
+    {
+        let sub = TempDir::new("search-missing-okfq-meta");
+        let cache = IsolatedCache::new(&sub);
+        build_bundle_index(&bundle_dir, &cache);
+        let idx = cache.expected_index_dir(&bundle_dir);
+        fs::remove_file(idx.join(INDEX_METADATA_FILENAME)).expect("meta removable");
+
+        let out = run_okfq(
+            [
+                OsStr::new("search"),
+                OsStr::new("--bundle"),
+                bundle_dir.as_os_str(),
+                OsStr::new("validation"),
+            ],
+            None,
+            &cache,
+        );
+        assert_operational_error(&out, &[&idx.display().to_string()]);
+    }
+
+    // 3. Orphan `okfq-index-meta.json` without Tantivy `meta.json`.
+    {
+        let sub = TempDir::new("search-orphan-okfq-meta");
+        let cache = IsolatedCache::new(&sub);
+        build_bundle_index(&bundle_dir, &cache);
+        let idx = cache.expected_index_dir(&bundle_dir);
+        fs::remove_file(idx.join("meta.json")).expect("tantivy meta removable");
+
+        let out = run_okfq(
+            [
+                OsStr::new("search"),
+                OsStr::new("--bundle"),
+                bundle_dir.as_os_str(),
+                OsStr::new("validation"),
+            ],
+            None,
+            &cache,
+        );
+        assert_operational_error(&out, &[&idx.display().to_string()]);
+    }
+
+    // 4. Corrupt Tantivy `meta.json`.
+    {
+        let sub = TempDir::new("search-corrupt-tantivy-meta");
+        let cache = IsolatedCache::new(&sub);
+        build_bundle_index(&bundle_dir, &cache);
+        let idx = cache.expected_index_dir(&bundle_dir);
+        fs::write(idx.join("meta.json"), b"not tantivy json").expect("corrupt meta.json writable");
+
+        let out = run_okfq(
+            [
+                OsStr::new("search"),
+                OsStr::new("--bundle"),
+                bundle_dir.as_os_str(),
+                OsStr::new("validation"),
+            ],
+            None,
+            &cache,
+        );
+        assert_operational_error(&out, &[&idx.display().to_string()]);
+    }
+
+    // 5. Incompatible `schema_version` and `tokenizer_signature`.
+    for bad_meta in [
+        "{\"schema_version\":999,\"tokenizer_signature\":\"vaporetto:bccwj-suw_c1.0+en_stem:v1\",\"documents\":[]}\n",
+        "{\"schema_version\":1,\"tokenizer_signature\":\"other-tokenizer\",\"documents\":[]}\n",
+    ] {
+        let sub = TempDir::new("search-incompatible-meta");
+        let cache = IsolatedCache::new(&sub);
+        build_bundle_index(&bundle_dir, &cache);
+        let idx = cache.expected_index_dir(&bundle_dir);
+        fs::write(idx.join(INDEX_METADATA_FILENAME), bad_meta).expect("bad meta writable");
+
+        let out = run_okfq(
+            [
+                OsStr::new("search"),
+                OsStr::new("--bundle"),
+                bundle_dir.as_os_str(),
+                OsStr::new("validation"),
+            ],
+            None,
+            &cache,
+        );
+        assert_operational_error(&out, &[&idx.display().to_string(), "incompatible"]);
+    }
+
+    // 6. Regular file at index directory path.
+    {
+        let sub = TempDir::new("search-file-at-index");
+        let cache = IsolatedCache::new(&sub);
+        let idx = cache.expected_index_dir(&bundle_dir);
+        write_file(&idx, b"not a directory");
+
+        let out = run_okfq(
+            [
+                OsStr::new("search"),
+                OsStr::new("--bundle"),
+                bundle_dir.as_os_str(),
+                OsStr::new("validation"),
+            ],
+            None,
+            &cache,
+        );
+        assert_operational_error(&out, &[&idx.display().to_string(), "not a directory"]);
+    }
+
+    // 7. Regular file at application cache root and cache root overlapping `--bundle`.
+    {
+        let sub = TempDir::new("search-file-at-cache-root");
+        let cache = IsolatedCache::new(&sub);
+        let app_cache = cache.app_cache_dir();
+        write_file(&app_cache, b"not a directory");
+
+        let out = run_okfq(
+            [
+                OsStr::new("search"),
+                OsStr::new("--bundle"),
+                bundle_dir.as_os_str(),
+                OsStr::new("validation"),
+            ],
+            None,
+            &cache,
+        );
+        assert_operational_error(&out, &[&app_cache.display().to_string(), "not a directory"]);
+
+        let mut overlap_cmd = Command::new(OKFQ_BIN);
+        overlap_cmd
+            .args([
+                OsStr::new("search"),
+                OsStr::new("--bundle"),
+                bundle_dir.as_os_str(),
+                OsStr::new("validation"),
+            ])
+            .env("HOME", &bundle_dir)
+            .env("XDG_CACHE_HOME", bundle_dir.join("nested-cache"));
+        let raw = overlap_cmd
+            .output()
+            .expect("okfq executes on overlapping cache");
+        let overlap_out = CliOutput {
+            code: raw.status.code(),
+            stdout: String::from_utf8(raw.stdout).expect("stdout UTF-8"),
+            stderr: String::from_utf8(raw.stderr).expect("stderr UTF-8"),
+        };
+        assert_operational_error(&overlap_out, &["overlaps the canonical bundle root"]);
+    }
+
+    // 8. Symlink escaping cache root at index directory path (Unix).
+    #[cfg(unix)]
+    {
+        let sub = TempDir::new("search-symlink-escape-index");
+        let cache = IsolatedCache::new(&sub);
+        let outside = sub.child("outside");
+        write_file(&outside.join("keep.txt"), b"untouched");
+        let outside_before = fingerprint_tree(&outside);
+
+        let idx = cache.expected_index_dir(&bundle_dir);
+        create_dir(idx.parent().expect("index parent exists"));
+        symlink(&outside, &idx);
+
+        let out = run_okfq(
+            [
+                OsStr::new("search"),
+                OsStr::new("--bundle"),
+                bundle_dir.as_os_str(),
+                OsStr::new("validation"),
+            ],
+            None,
+            &cache,
+        );
+        assert_operational_error(&out, &[&idx.display().to_string()]);
+        assert_eq!(fingerprint_tree(&outside), outside_before);
+    }
+
+    // 9. Unreadable (`0o000`) index directory on Unix.
+    #[cfg(unix)]
+    if permission_bits_are_enforced() {
+        let sub = TempDir::new("search-unreadable-index");
+        let cache = IsolatedCache::new(&sub);
+        build_bundle_index(&bundle_dir, &cache);
+        let idx = cache.expected_index_dir(&bundle_dir);
+        let _guard = UnreadableGuard::new(idx.clone(), 0o755);
+
+        let out = run_okfq(
+            [
+                OsStr::new("search"),
+                OsStr::new("--bundle"),
+                bundle_dir.as_os_str(),
+                OsStr::new("validation"),
+            ],
+            None,
+            &cache,
+        );
+        assert_operational_error(&out, &[&idx.display().to_string()]);
+    }
+}
+
+#[test]
+fn unreadable_bundle_or_file_exits_2_for_explicit_and_omitted_bundle() {
+    let temp = TempDir::new("search-cli-unreadable-bundle");
+    let cache = IsolatedCache::new(&temp);
+    let bundle_dir = temp.child("bundle");
+    write_file(
+        &bundle_dir.join("note.md"),
+        "---\ntype: Concept\ntitle: Note\n---\n\nValidation text.\n",
+    );
+    build_bundle_index(&bundle_dir, &cache);
+    let idx = cache.expected_index_dir(&bundle_dir);
+    assert!(idx.starts_with(temp.path()));
+    let idx_before = fingerprint_tree(&idx);
+
+    // Add a non-UTF-8 `.md` file so freshness inspection fails cleanly on all platforms.
+    let bad_md = bundle_dir.join("sub/invalid.md");
+    write_file(&bad_md, [0xff_u8, 0xfe_u8]);
+
+    let explicit = run_okfq(
+        [
+            OsStr::new("search"),
+            OsStr::new("--bundle"),
+            bundle_dir.as_os_str(),
+            OsStr::new("validation"),
+        ],
+        None,
+        &cache,
+    );
+    assert_operational_error(
+        &explicit,
+        &[&bundle_dir.display().to_string(), "sub/invalid.md"],
+    );
+
+    let omitted = run_okfq(["search", "validation"], Some(&bundle_dir), &cache);
+    assert_operational_error(&omitted, &["sub/invalid.md"]);
+    assert_eq!(fingerprint_tree(&idx), idx_before);
+    fs::remove_file(&bad_md).expect("remove non-utf8 fixture");
+
+    #[cfg(unix)]
+    if permission_bits_are_enforced() {
+        let locked_md = bundle_dir.join("locked/doc.md");
+        write_file(
+            &locked_md,
+            "---\ntype: Concept\ntitle: Locked\n---\n\nLocked.\n",
+        );
+        let _guard = UnreadableGuard::new(locked_md, 0o600);
+        let out = run_okfq(
+            [
+                OsStr::new("search"),
+                OsStr::new("--bundle"),
+                bundle_dir.as_os_str(),
+                OsStr::new("validation"),
+            ],
+            None,
+            &cache,
+        );
+        assert_operational_error(&out, &[&bundle_dir.display().to_string(), "locked/doc.md"]);
+        assert_eq!(fingerprint_tree(&idx), idx_before);
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Multilingual queries, option ordering, `--`, zero-token & zero-match queries
+// (`REQ-SRCH-01`, `REQ-SRCH-02`, `REQ-SRCH-03`, `REQ-SRCH-04`)
+// -----------------------------------------------------------------------------
+
+#[test]
+fn japanese_english_stemming_mixed_language_option_ordering_and_double_dash_queries() {
+    let temp = TempDir::new("search-cli-multilingual");
+    let cache = IsolatedCache::new(&temp);
+    let bundle_dir = temp.child("bundle");
+
+    write_file(
+        &bundle_dir.join("ja/concept.md"),
+        "---\ntype: Concept\ntitle: 日本語検索\ndescription: 形態素解析\n---\n\n# 検索エンジン\n\n日本語の全文検索エンジンで概念を検索する。\n",
+    );
+    write_file(
+        &bundle_dir.join("en/table-layout.md"),
+        "---\ntype: Concept\ntitle: Table Layout\ndescription: Column alignment\n---\n\n# Formatting\n\nEach table aligns every column using Unicode width.\n",
+    );
+    write_file(
+        &bundle_dir.join("mixed/cli-flags.md"),
+        "---\ntype: Concept\ntitle: 検索 Engine Options\n---\n\n# Flags\n\nThe --limit option and -flag token work alongside 日本語 検索 engine queries.\n",
+    );
+    build_bundle_index(&bundle_dir, &cache);
+
+    // 1. Japanese query.
+    let ja_out = run_okfq(
+        [
+            OsStr::new("search"),
+            OsStr::new("--bundle"),
+            bundle_dir.as_os_str(),
+            OsStr::new("日本語検索"),
+        ],
+        None,
+        &cache,
+    );
+    assert_eq!(ja_out.code, Some(0));
+    assert!(ja_out.stderr.is_empty());
+    let ja_lines = parse_result_lines(&ja_out.stdout);
+    assert!(!ja_lines.is_empty());
+    assert_eq!(ja_lines[0].0, "ja/concept.md");
+
+    // 2. English stemming query (`tables` matches `table`).
+    let en_out = run_okfq(
+        [
+            OsStr::new("search"),
+            OsStr::new("--bundle"),
+            bundle_dir.as_os_str(),
+            OsStr::new("tables"),
+        ],
+        None,
+        &cache,
+    );
+    assert_eq!(en_out.code, Some(0));
+    assert!(en_out.stderr.is_empty());
+    let en_lines = parse_result_lines(&en_out.stdout);
+    assert_eq!(en_lines.len(), 1);
+    assert_eq!(en_lines[0].0, "en/table-layout.md");
+    assert!(en_lines[0].1.contains("table"));
+
+    // 3. Mixed-language multi-argument query with flags interspersed and omitted `--bundle` parity.
+    let mixed_explicit = run_okfq(
+        [
+            OsStr::new("search"),
+            OsStr::new("検索"),
+            OsStr::new("--limit=2"),
+            OsStr::new("--bundle"),
+            bundle_dir.as_os_str(),
+            OsStr::new("engine"),
+        ],
+        None,
+        &cache,
+    );
+    let mixed_omitted = run_okfq(
+        ["search", "検索", "engine", "--limit", "2"],
+        Some(&bundle_dir),
+        &cache,
+    );
+    assert_eq!(mixed_explicit.code, Some(0));
+    assert!(mixed_explicit.stderr.is_empty());
+    assert_eq!(mixed_explicit, mixed_omitted);
+    let mixed_lines = parse_result_lines(&mixed_explicit.stdout);
+    assert_eq!(mixed_lines.len(), 2);
+    assert_eq!(mixed_lines[0].0, "mixed/cli-flags.md");
+
+    // 4. `--` terminates option parsing so `-flag` and `--limit` are searched as plain text.
+    let dd_out = run_okfq(
+        [
+            OsStr::new("search"),
+            OsStr::new("--bundle"),
+            bundle_dir.as_os_str(),
+            OsStr::new("--"),
+            OsStr::new("-flag"),
+            OsStr::new("--limit"),
+        ],
+        None,
+        &cache,
+    );
+    assert_eq!(dd_out.code, Some(0));
+    assert!(dd_out.stderr.is_empty());
+    let dd_lines = parse_result_lines(&dd_out.stdout);
+    assert_eq!(dd_lines.len(), 1);
+    assert_eq!(dd_lines[0].0, "mixed/cli-flags.md");
+
+    // 5. Special query syntax characters do not fail or act as field/regex operators;
+    //    unmatched, punctuation-only, and stop-word-only queries exit 0 with empty stdout.
+    for zero_query in [
+        "zzz-no-match",
+        "!!!",
+        "... --- ???",
+        "the and of",
+        "title:nomatch (a OR b) +c -d * ? [x] \"y\"",
+    ] {
+        let zero_out = run_okfq(
+            [
+                OsStr::new("search"),
+                OsStr::new("--bundle"),
+                bundle_dir.as_os_str(),
+                OsStr::new(zero_query),
+            ],
+            None,
+            &cache,
+        );
+        assert_eq!(zero_out.code, Some(0), "query {zero_query:?} failed");
+        assert!(
+            zero_out.stdout.is_empty(),
+            "expected empty stdout for {zero_query:?}, got {:?}",
+            zero_out.stdout
+        );
+        assert!(zero_out.stderr.is_empty());
+    }
+
+    // 6. Empty-bundle index always returns exit 0 with empty stdout.
+    let empty_bundle = temp.child("empty-bundle");
+    create_dir(&empty_bundle);
+    build_bundle_index(&empty_bundle, &cache);
+    let empty_search = run_okfq(["search", "anything"], Some(&empty_bundle), &cache);
+    assert_eq!(empty_search.code, Some(0));
+    assert!(empty_search.stdout.is_empty());
+    assert!(empty_search.stderr.is_empty());
+}
+
+// -----------------------------------------------------------------------------
+// BM25 field-weight ranking (`title` 3.0 > `headings` 2.0 > `body` 1.0) & tie-breaking
+// (`REQ-SRCH-03`)
+// -----------------------------------------------------------------------------
+
+#[test]
+fn bm25_field_weight_ranking_title_above_headings_above_body_and_path_tie_breaking() {
+    let temp = TempDir::new("search-cli-ranking");
+    let cache = IsolatedCache::new(&temp);
+
+    // 1. English ranking: `title` (3.0) > ATX heading (2.0) > body (1.0), plus equal-score ties
+    //    ordered lexicographically by bundle-relative path (including `z_title.md` beating
+    //    `a_body.md` despite later filename!).
+    let en_bundle = temp.child("en-rank");
+    write_file(
+        &en_bundle.join("a_body.md"),
+        "---\ntype: Concept\ntitle: General Notes\ndescription: Body only\n---\n\n# Overview\n\nDetailed quartz notes.\n",
+    );
+    write_file(
+        &en_bundle.join("m_heading.md"),
+        "---\ntype: Concept\ntitle: General Notes\ndescription: Heading match\n---\n\n## quartz\n\nUnrelated paragraph words.\n",
+    );
+    write_file(
+        &en_bundle.join("z_title.md"),
+        "---\ntype: Concept\ntitle: quartz\ndescription: Title match summary\n---\n\n# Overview\n\nUnrelated paragraph words.\n",
+    );
+    build_bundle_index(&en_bundle, &cache);
+
+    let en_out = run_okfq(
+        [
+            OsStr::new("search"),
+            OsStr::new("--bundle"),
+            en_bundle.as_os_str(),
+            OsStr::new("quartz"),
+        ],
+        None,
+        &cache,
+    );
+    assert_eq!(en_out.code, Some(0));
+    assert!(en_out.stderr.is_empty());
+    let en_paths: Vec<&str> = parse_result_lines(&en_out.stdout)
+        .into_iter()
+        .map(|(p, _)| p)
+        .collect();
+    assert_eq!(en_paths, vec!["z_title.md", "m_heading.md", "a_body.md"]);
+
+    // 2. Japanese ranking: `title` (3.0) > ATX heading (2.0) > body (1.0).
+    let ja_bundle = temp.child("ja-rank");
+    write_file(
+        &ja_bundle.join("a_body.md"),
+        "---\ntype: Concept\ntitle: 一般資料\ndescription: 本文一致\n---\n\n# 概要\n\n制約について説明する。\n",
+    );
+    write_file(
+        &ja_bundle.join("m_heading.md"),
+        "---\ntype: Concept\ntitle: 一般資料\ndescription: 見出し一致\n---\n\n### 制約\n\n関係のない段落文章。\n",
+    );
+    write_file(
+        &ja_bundle.join("z_title.md"),
+        "---\ntype: Concept\ntitle: 制約\ndescription: タイトル一致\n---\n\n# 概要\n\n関係のない段落文章。\n",
+    );
+    build_bundle_index(&ja_bundle, &cache);
+
+    let ja_out = run_okfq(
+        [
+            OsStr::new("search"),
+            OsStr::new("--bundle"),
+            ja_bundle.as_os_str(),
+            OsStr::new("制約"),
+        ],
+        None,
+        &cache,
+    );
+    assert_eq!(ja_out.code, Some(0));
+    assert!(ja_out.stderr.is_empty());
+    let ja_paths: Vec<&str> = parse_result_lines(&ja_out.stdout)
+        .into_iter()
+        .map(|(p, _)| p)
+        .collect();
+    assert_eq!(ja_paths, vec!["z_title.md", "m_heading.md", "a_body.md"]);
+
+    // 3. Mixed-language ranking: `title` > `headings` > `body`.
+    let mix_bundle = temp.child("mix-rank");
+    write_file(
+        &mix_bundle.join("a_body.md"),
+        "---\ntype: Concept\ntitle: Memo\ndescription: Body\n---\n\n# Notes\n\n検索 bm25 memo.\n",
+    );
+    write_file(
+        &mix_bundle.join("m_heading.md"),
+        "---\ntype: Concept\ntitle: Memo\ndescription: Heading\n---\n\n## 検索 bm25\n\nOther words here.\n",
+    );
+    write_file(
+        &mix_bundle.join("z_title.md"),
+        "---\ntype: Concept\ntitle: 検索 bm25\ndescription: Title\n---\n\n# Notes\n\nOther words here.\n",
+    );
+    build_bundle_index(&mix_bundle, &cache);
+
+    let mix_out = run_okfq(
+        [
+            OsStr::new("search"),
+            OsStr::new("--bundle"),
+            mix_bundle.as_os_str(),
+            OsStr::new("検索"),
+            OsStr::new("bm25"),
+        ],
+        None,
+        &cache,
+    );
+    assert_eq!(mix_out.code, Some(0));
+    assert!(mix_out.stderr.is_empty());
+    let mix_paths: Vec<&str> = parse_result_lines(&mix_out.stdout)
+        .into_iter()
+        .map(|(p, _)| p)
+        .collect();
+    assert_eq!(mix_paths, vec!["z_title.md", "m_heading.md", "a_body.md"]);
+
+    // 4. Deterministic ascending Unicode code point tie-breaking for identical scores.
+    let tie_bundle = temp.child("tie-rank");
+    let identical_doc = "---\ntype: Concept\ntitle: Identical\n---\n\nExact tie token cobalt.\n";
+    for rel in ["b.md", "Z.md", "a.md", "dir/c.md", "日本語.md"] {
+        write_file(&tie_bundle.join(rel), identical_doc);
+    }
+    build_bundle_index(&tie_bundle, &cache);
+
+    let tie_out = run_okfq(
+        [
+            OsStr::new("search"),
+            OsStr::new("--bundle"),
+            tie_bundle.as_os_str(),
+            OsStr::new("cobalt"),
+        ],
+        None,
+        &cache,
+    );
+    assert_eq!(tie_out.code, Some(0));
+    assert!(tie_out.stderr.is_empty());
+    let tie_paths: Vec<&str> = parse_result_lines(&tie_out.stdout)
+        .into_iter()
+        .map(|(p, _)| p)
+        .collect();
+    assert_eq!(
+        tie_paths,
+        vec!["Z.md", "a.md", "b.md", "dir/c.md", "日本語.md"]
+    );
+}
+
+// -----------------------------------------------------------------------------
+// Snippet formatting, 120-column UAX #11 elisions, and `title-only` fallbacks (`REQ-SRCH-04`)
+// -----------------------------------------------------------------------------
+
+#[test]
+fn snippets_enforce_120_uax11_columns_elisions_and_title_only_description_title_fallbacks() {
+    let temp = TempDir::new("search-cli-snippets");
+    let cache = IsolatedCache::new(&temp);
+    let bundle_dir = temp.child("bundle");
+
+    // 1. Long multi-line English body passage (> 160 ASCII cols) -> single line, <= 120 cols, `...`.
+    write_file(
+        &bundle_dir.join("long-en.md"),
+        "---\ntype: Concept\ntitle: Long English\n---\n\nThis is a very long opening sentence with many ordinary words before the middle keyword\nsapphire appears deep inside the paragraph and continues with plenty of trailing words so that both leading and trailing elision can be exercised cleanly.\n",
+    );
+
+    // 2. Long Japanese passage (> 75 full-width chars = > 150 UAX #11 display cols) -> <= 120 cols, `...`.
+    write_file(
+        &bundle_dir.join("long-ja.md"),
+        "---\ntype: Concept\ntitle: 長文概念\n---\n\nこれは非常に長い日本語の説明文であり、前半部分にも多数の全角文字が連続して配置されており、中央付近に検索対象である瑠璃色という語句が登場し、後半部分にも多数の全角文字が連続して続くことで表示幅百二十列の制限と省略記号を確認するための段落である。\n",
+    );
+
+    // 3. Title-only matches exercising `description` fallback and all absent/non-string
+    //    `description` fallbacks to `title`.
+    write_file(
+        &bundle_dir.join("title-with-desc.md"),
+        "---\ntype: Concept\ntitle: Onyxtitle\ndescription: Concise fallback description for title-only match.\n---\n\nUnrelated body text.\n",
+    );
+    write_file(
+        &bundle_dir.join("title-long-desc.md"),
+        "---\ntype: Concept\ntitle: Peridottitle\ndescription: A very long frontmatter description exceeding one hundred and twenty monospace display columns so that trailing ellipsis truncation must be applied cleanly at output time.\n---\n\nUnrelated body text.\n",
+    );
+    write_file(
+        &bundle_dir.join("title-no-desc.md"),
+        "---\ntype: Concept\ntitle: Opaltitle\n---\n\nUnrelated body text.\n",
+    );
+    write_file(
+        &bundle_dir.join("title-null-desc.md"),
+        "---\ntype: Concept\ntitle: Topaztitle\ndescription: null\n---\n\nUnrelated body text.\n",
+    );
+    write_file(
+        &bundle_dir.join("title-empty-desc.md"),
+        "---\ntype: Concept\ntitle: Garnettitle\ndescription: \"   \"\n---\n\nUnrelated body text.\n",
+    );
+    write_file(
+        &bundle_dir.join("title-list-desc.md"),
+        "---\ntype: Concept\ntitle: Beryltitle\ndescription: []\n---\n\nUnrelated body text.\n",
+    );
+    build_bundle_index(&bundle_dir, &cache);
+
+    // Long English passage.
+    let en_out = run_okfq(
+        [
+            OsStr::new("search"),
+            OsStr::new("--bundle"),
+            bundle_dir.as_os_str(),
+            OsStr::new("sapphire"),
+        ],
+        None,
+        &cache,
+    );
+    assert_eq!(en_out.code, Some(0));
+    let en_hits = parse_result_lines(&en_out.stdout);
+    assert_eq!(en_hits.len(), 1);
+    assert_eq!(en_hits[0].0, "long-en.md");
+    assert!(en_hits[0].1.contains("sapphire"));
+    assert!(en_hits[0].1.contains("..."));
+    assert!(display_width(en_hits[0].1) <= DEFAULT_SNIPPET_MAX_COLUMNS);
+
+    // Long Japanese passage (UAX #11 Wide characters = 2 columns each).
+    let ja_out = run_okfq(
+        [
+            OsStr::new("search"),
+            OsStr::new("--bundle"),
+            bundle_dir.as_os_str(),
+            OsStr::new("瑠璃色"),
+        ],
+        None,
+        &cache,
+    );
+    assert_eq!(ja_out.code, Some(0));
+    let ja_hits = parse_result_lines(&ja_out.stdout);
+    assert_eq!(ja_hits.len(), 1);
+    assert_eq!(ja_hits[0].0, "long-ja.md");
+    assert!(ja_hits[0].1.contains("瑠璃色"));
+    assert!(ja_hits[0].1.contains("..."));
+    assert!(display_width(ja_hits[0].1) <= DEFAULT_SNIPPET_MAX_COLUMNS);
+
+    // Title-only with concise description.
+    let desc_out = run_okfq(
+        [
+            OsStr::new("search"),
+            OsStr::new("--bundle"),
+            bundle_dir.as_os_str(),
+            OsStr::new("Onyxtitle"),
+        ],
+        None,
+        &cache,
+    );
+    assert_eq!(desc_out.code, Some(0));
+    let desc_hits = parse_result_lines(&desc_out.stdout);
+    assert_eq!(
+        desc_hits,
+        vec![(
+            "title-with-desc.md",
+            "Concise fallback description for title-only match."
+        )]
+    );
+
+    // Title-only with long description (> 120 cols) truncated with trailing `...`.
+    let long_desc_out = run_okfq(
+        [
+            OsStr::new("search"),
+            OsStr::new("--bundle"),
+            bundle_dir.as_os_str(),
+            OsStr::new("Peridottitle"),
+        ],
+        None,
+        &cache,
+    );
+    assert_eq!(long_desc_out.code, Some(0));
+    let long_desc_hits = parse_result_lines(&long_desc_out.stdout);
+    assert_eq!(long_desc_hits.len(), 1);
+    assert_eq!(long_desc_hits[0].0, "title-long-desc.md");
+    assert!(long_desc_hits[0].1.ends_with("..."));
+    assert!(display_width(long_desc_hits[0].1) <= DEFAULT_SNIPPET_MAX_COLUMNS);
+
+    // Title-only without usable description falls back to frontmatter `title`.
+    for (query, expected_path, expected_title) in [
+        ("Opaltitle", "title-no-desc.md", "Opaltitle"),
+        ("Topaztitle", "title-null-desc.md", "Topaztitle"),
+        ("Garnettitle", "title-empty-desc.md", "Garnettitle"),
+        ("Beryltitle", "title-list-desc.md", "Beryltitle"),
+    ] {
+        let out = run_okfq(
+            [
+                OsStr::new("search"),
+                OsStr::new("--bundle"),
+                bundle_dir.as_os_str(),
+                OsStr::new(query),
+            ],
+            None,
+            &cache,
+        );
+        assert_eq!(out.code, Some(0));
+        let hits = parse_result_lines(&out.stdout);
+        assert_eq!(hits, vec![(expected_path, expected_title)]);
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Default limit (20) and `--limit <n>` truncation (`REQ-SRCH-01`, `REQ-SRCH-04`)
+// -----------------------------------------------------------------------------
+
+#[test]
+fn default_limit_20_and_explicit_limit_truncation_with_deterministic_tie_breaking() {
+    let temp = TempDir::new("search-cli-limits");
+    let cache = IsolatedCache::new(&temp);
+    let bundle_dir = temp.child("bundle");
+
+    for i in 1..=25 {
+        write_file(
+            &bundle_dir.join(format!("c{i:02}.md")),
+            "---\ntype: Concept\ntitle: Shared Concept\n---\n\nIdentical body with emerald.\n",
+        );
+    }
+    build_bundle_index(&bundle_dir, &cache);
+
+    let default_out = run_okfq(
+        [
+            OsStr::new("search"),
+            OsStr::new("--bundle"),
+            bundle_dir.as_os_str(),
+            OsStr::new("emerald"),
+        ],
+        None,
+        &cache,
+    );
+    let explicit_20 = run_okfq(
+        [
+            OsStr::new("search"),
+            OsStr::new("--bundle"),
+            bundle_dir.as_os_str(),
+            OsStr::new("emerald"),
+            OsStr::new("--limit"),
+            OsStr::new("20"),
+        ],
+        None,
+        &cache,
+    );
+    assert_eq!(default_out.code, Some(0));
+    assert!(default_out.stderr.is_empty());
+    assert_eq!(default_out, explicit_20);
+
+    let default_paths: Vec<&str> = parse_result_lines(&default_out.stdout)
+        .into_iter()
+        .map(|(p, _)| p)
+        .collect();
+    assert_eq!(default_paths.len(), 20);
+    assert_eq!(default_paths[0], "c01.md");
+    assert_eq!(default_paths[19], "c20.md");
+
+    let limit_3 = run_okfq(
+        [
+            OsStr::new("search"),
+            OsStr::new("--bundle"),
+            bundle_dir.as_os_str(),
+            OsStr::new("emerald"),
+            OsStr::new("--limit"),
+            OsStr::new("3"),
+        ],
+        None,
+        &cache,
+    );
+    assert_eq!(limit_3.code, Some(0));
+    assert!(limit_3.stderr.is_empty());
+    let limit_3_paths: Vec<&str> = parse_result_lines(&limit_3.stdout)
+        .into_iter()
+        .map(|(p, _)| p)
+        .collect();
+    assert_eq!(limit_3_paths, vec!["c01.md", "c02.md", "c03.md"]);
+
+    // Omitted `--bundle` with `--limit 5`.
+    let omitted_5 = run_okfq(
+        ["search", "emerald", "--limit", "5"],
+        Some(&bundle_dir),
+        &cache,
+    );
+    assert_eq!(omitted_5.code, Some(0));
+    assert!(omitted_5.stderr.is_empty());
+    let omitted_5_paths: Vec<&str> = parse_result_lines(&omitted_5.stdout)
+        .into_iter()
+        .map(|(p, _)| p)
+        .collect();
+    assert_eq!(
+        omitted_5_paths,
+        vec!["c01.md", "c02.md", "c03.md", "c04.md", "c05.md"]
+    );
+}
+
+// -----------------------------------------------------------------------------
+// Non-destructive staleness reporting & excluded-file non-staleness (`REQ-SRCH-05`)
+// -----------------------------------------------------------------------------
+
+#[test]
+fn stale_index_reports_one_line_stderr_notice_reflects_existing_index_and_never_rebuilds() {
+    let temp = TempDir::new("search-cli-stale");
+    let cache = IsolatedCache::new(&temp);
+    let bundle_dir = temp.child("bundle");
+
+    write_file(
+        &bundle_dir.join("a.md"),
+        "---\ntype: Concept\ntitle: Original Concept\n---\n\nOriginal indexed token jasper.\n",
+    );
+    write_file(
+        &bundle_dir.join("b.md"),
+        "---\ntype: Concept\ntitle: Second Concept\n---\n\nSecond indexed token jasper.\n",
+    );
+    build_bundle_index(&bundle_dir, &cache);
+    let idx_dir = cache.expected_index_dir(&bundle_dir);
+
+    // Modifying/adding excluded non-concept files must NOT mark the index stale.
+    write_file(&bundle_dir.join("README.md"), "# Updated readme\n");
+    write_file(&bundle_dir.join("index.md"), "# Index\n");
+    write_file(&bundle_dir.join("assets/data.json"), "{\"k\":2}\n");
+    write_file(
+        &bundle_dir.join(".hidden/secret.md"),
+        "---\ntype: Concept\ntitle: Hidden\n---\nHidden\n",
+    );
+    let still_fresh = run_okfq(
+        [
+            OsStr::new("search"),
+            OsStr::new("--bundle"),
+            bundle_dir.as_os_str(),
+            OsStr::new("jasper"),
+        ],
+        None,
+        &cache,
+    );
+    assert_eq!(still_fresh.code, Some(0));
+    assert!(
+        still_fresh.stderr.is_empty(),
+        "excluded non-concept changes must not trigger staleness: {:?}",
+        still_fresh.stderr
+    );
+    assert_eq!(parse_result_lines(&still_fresh.stdout).len(), 2);
+
+    // Now modify `a.md` and add `c.md` -> index becomes stale.
+    write_file(
+        &bundle_dir.join("a.md"),
+        "---\ntype: Concept\ntitle: Revised Concept\n---\n\nBrand new token malachite.\n",
+    );
+    write_file(
+        &bundle_dir.join("c.md"),
+        "---\ntype: Concept\ntitle: Added Concept\n---\n\nAnother new token malachite.\n",
+    );
+    let bundle_before = fingerprint_tree(&bundle_dir);
+    let idx_before = fingerprint_tree(&idx_dir);
+
+    // 1. Stale search for old term still returns existing index hits + 1-line stale notice + exit 0.
+    let stale_hit_1 = run_okfq(
+        [
+            OsStr::new("search"),
+            OsStr::new("--bundle"),
+            bundle_dir.as_os_str(),
+            OsStr::new("jasper"),
+        ],
+        None,
+        &cache,
+    );
+    assert_eq!(stale_hit_1.code, Some(0));
+    assert_stale_notice(&stale_hit_1.stderr);
+    let stale_paths: Vec<&str> = parse_result_lines(&stale_hit_1.stdout)
+        .into_iter()
+        .map(|(p, _)| p)
+        .collect();
+    assert_eq!(stale_paths, vec!["a.md", "b.md"]);
+
+    // 2. Repeated stale search is byte-for-byte identical and never rebuilds the index.
+    let stale_hit_2 = run_okfq(
+        [
+            OsStr::new("search"),
+            OsStr::new("--bundle"),
+            bundle_dir.as_os_str(),
+            OsStr::new("jasper"),
+        ],
+        None,
+        &cache,
+    );
+    assert_eq!(stale_hit_1, stale_hit_2);
+
+    // 3. Stale search with `--limit 1` truncates to 1 result and emits stale notice.
+    let stale_limited = run_okfq(
+        [
+            OsStr::new("search"),
+            OsStr::new("--bundle"),
+            bundle_dir.as_os_str(),
+            OsStr::new("jasper"),
+            OsStr::new("--limit"),
+            OsStr::new("1"),
+        ],
+        None,
+        &cache,
+    );
+    assert_eq!(stale_limited.code, Some(0));
+    assert_stale_notice(&stale_limited.stderr);
+    assert_eq!(parse_result_lines(&stale_limited.stdout).len(), 1);
+
+    // 4. Stale search with omitted `--bundle`.
+    let stale_omitted = run_okfq(["search", "jasper"], Some(&bundle_dir), &cache);
+    assert_eq!(stale_omitted, stale_hit_1);
+
+    // 5. Stale search for newly added unindexed term (`no matching concepts`): empty stdout + stale notice + exit 0.
+    let stale_empty = run_okfq(
+        [
+            OsStr::new("search"),
+            OsStr::new("--bundle"),
+            bundle_dir.as_os_str(),
+            OsStr::new("malachite"),
+        ],
+        None,
+        &cache,
+    );
+    assert_eq!(stale_empty.code, Some(0));
+    assert!(stale_empty.stdout.is_empty());
+    assert_stale_notice(&stale_empty.stderr);
+
+    // Neither bundle nor cache index was modified by any stale search.
+    assert_eq!(fingerprint_tree(&bundle_dir), bundle_before);
+    assert_eq!(fingerprint_tree(&idx_dir), idx_before);
+
+    // 6. Rebuilding with `okfq index` restores up-to-date state and reflects updated concepts.
+    build_bundle_index(&bundle_dir, &cache);
+    let fresh_after_rebuild = run_okfq(
+        [
+            OsStr::new("search"),
+            OsStr::new("--bundle"),
+            bundle_dir.as_os_str(),
+            OsStr::new("malachite"),
+        ],
+        None,
+        &cache,
+    );
+    assert_eq!(fresh_after_rebuild.code, Some(0));
+    assert!(fresh_after_rebuild.stderr.is_empty());
+    let fresh_paths: Vec<&str> = parse_result_lines(&fresh_after_rebuild.stdout)
+        .into_iter()
+        .map(|(p, _)| p)
+        .collect();
+    assert_eq!(fresh_paths, vec!["a.md", "c.md"]);
+}
+
+// -----------------------------------------------------------------------------
+// Strictly read-only, byte-repeatable, broken stdout, and `docs/` dogfood (`REQ-SRCH-07`)
+// -----------------------------------------------------------------------------
+
+#[test]
+fn strictly_read_only_on_readonly_index_dir_byte_repeatable_broken_stdout_and_docs_dogfood() {
+    let temp = TempDir::new("search-cli-readonly-and-docs");
+    let cache = IsolatedCache::new(&temp);
+    let bundle_dir = temp.child("bundle");
+    write_file(
+        &bundle_dir.join("guide.md"),
+        "---\ntype: Concept\ntitle: Read Only Verification\n---\n\nSearch never creates lock files or writes to disk.\n",
+    );
+    build_bundle_index(&bundle_dir, &cache);
+
+    let idx_dir = cache.expected_index_dir(&bundle_dir);
+    for lock_name in [".tantivy-meta.lock", ".tantivy-writer.lock"] {
+        let lock_path = idx_dir.join(lock_name);
+        if lock_path.exists() {
+            fs::remove_file(&lock_path).expect("writer lock file removable");
+        }
+    }
+
+    let bundle_before = fingerprint_tree(&bundle_dir);
+    let cache_before = fingerprint_tree(&cache.app_cache_dir());
+
+    #[cfg(unix)]
+    let _ro_guard = if permission_bits_are_enforced() {
+        Some(ReadOnlyDirGuard::new(idx_dir.clone()))
+    } else {
+        None
+    };
+
+    let run_1 = run_okfq(
+        [
+            OsStr::new("search"),
+            OsStr::new("--bundle"),
+            bundle_dir.as_os_str(),
+            OsStr::new("lock files"),
+        ],
+        None,
+        &cache,
+    );
+    let run_2 = run_okfq(
+        [
+            OsStr::new("search"),
+            OsStr::new("--bundle"),
+            bundle_dir.as_os_str(),
+            OsStr::new("lock files"),
+        ],
+        None,
+        &cache,
+    );
+    assert_eq!(run_1.code, Some(0));
+    assert!(run_1.stderr.is_empty());
+    assert_eq!(run_1, run_2);
+    assert_eq!(parse_result_lines(&run_1.stdout).len(), 1);
+
+    // Zero writes (not even `.tantivy-meta.lock`) anywhere in cache or bundle.
+    #[cfg(unix)]
+    drop(_ro_guard);
+    assert_eq!(fingerprint_tree(&bundle_dir), bundle_before);
+    assert_eq!(fingerprint_tree(&cache.app_cache_dir()), cache_before);
+
+    // Broken stdout: exit 2 without panicking on non-empty hits; exit 0 on zero matches.
+    {
+        let (reader, writer) = io::pipe().expect("OS pipe creatable");
+        drop(reader);
+        let mut cmd = Command::new(OKFQ_BIN);
+        cache.apply(&mut cmd);
+        let raw = cmd
+            .args([
+                OsStr::new("search"),
+                OsStr::new("--bundle"),
+                bundle_dir.as_os_str(),
+                OsStr::new("lock"),
+            ])
+            .stdout(Stdio::from(writer))
+            .stderr(Stdio::piped())
+            .output()
+            .expect("okfq executes with broken stdout");
+        let out = CliOutput {
+            code: raw.status.code(),
+            stdout: String::from_utf8(raw.stdout).expect("stdout UTF-8"),
+            stderr: String::from_utf8(raw.stderr).expect("stderr UTF-8"),
+        };
+        assert_operational_error(&out, &["error: failed to write search results"]);
+    }
+    {
+        let (reader, writer) = io::pipe().expect("OS pipe creatable");
+        drop(reader);
+        let mut cmd = Command::new(OKFQ_BIN);
+        cache.apply(&mut cmd);
+        let raw = cmd
+            .args([
+                OsStr::new("search"),
+                OsStr::new("--bundle"),
+                bundle_dir.as_os_str(),
+                OsStr::new("nomatchtoken"),
+            ])
+            .stdout(Stdio::from(writer))
+            .stderr(Stdio::piped())
+            .output()
+            .expect("okfq executes with broken stdout on zero matches");
+        assert_eq!(raw.status.code(), Some(0));
+        assert!(raw.stdout.is_empty());
+        assert!(raw.stderr.is_empty());
+    }
+
+    // Dogfood end-to-end against repository `docs/` bundle (strictly read-only on `docs/`).
+    let docs_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("docs");
+    let docs_before = fingerprint_tree(&docs_dir);
+    build_bundle_index(&docs_dir, &cache);
+
+    let docs_search = run_okfq(
+        [
+            OsStr::new("search"),
+            OsStr::new("--bundle"),
+            docs_dir.as_os_str(),
+            OsStr::new("BM25"),
+            OsStr::new("--limit"),
+            OsStr::new("5"),
+        ],
+        None,
+        &cache,
+    );
+    assert_eq!(docs_search.code, Some(0));
+    assert!(docs_search.stderr.is_empty());
+    let docs_hits = parse_result_lines(&docs_search.stdout);
+    assert!(!docs_hits.is_empty() && docs_hits.len() <= 5);
+    assert!(
+        docs_hits
+            .iter()
+            .any(|(path, _)| *path == "behaviors/search.md" || *path == "behaviors/build-index.md")
+    );
+    assert_eq!(fingerprint_tree(&docs_dir), docs_before);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_search_honors_xdg_cache_home_and_home_cache_fallback() {
+    let temp = TempDir::new("search-cli-linux-xdg");
+    let fake_home = temp.child("fake-home");
+    let custom_xdg = temp.child("custom-xdg");
+    create_dir(&fake_home);
+
+    let bundle_dir = temp.child("bundle");
+    write_file(
+        &bundle_dir.join("note.md"),
+        "---\ntype: Concept\ntitle: Linux XDG Search\n---\n\nUnique token peridotite.\n",
+    );
+
+    // 1. Build and search under explicit absolute `XDG_CACHE_HOME`.
+    let build_xdg = Command::new(OKFQ_BIN)
+        .args([
+            OsStr::new("index"),
+            OsStr::new("--bundle"),
+            bundle_dir.as_os_str(),
+        ])
+        .env("HOME", &fake_home)
+        .env("XDG_CACHE_HOME", &custom_xdg)
+        .output()
+        .expect("okfq index runs under XDG_CACHE_HOME");
+    assert_eq!(build_xdg.status.code(), Some(0));
+
+    let search_xdg = Command::new(OKFQ_BIN)
+        .args([
+            OsStr::new("search"),
+            OsStr::new("--bundle"),
+            bundle_dir.as_os_str(),
+            OsStr::new("peridotite"),
+        ])
+        .env("HOME", &fake_home)
+        .env("XDG_CACHE_HOME", &custom_xdg)
+        .output()
+        .expect("okfq search runs under XDG_CACHE_HOME");
+    assert_eq!(search_xdg.status.code(), Some(0));
+    assert!(search_xdg.stderr.is_empty());
+    let xdg_stdout = String::from_utf8(search_xdg.stdout).expect("stdout UTF-8");
+    let xdg_hits = parse_result_lines(&xdg_stdout);
+    assert_eq!(xdg_hits.len(), 1);
+    assert_eq!(xdg_hits[0].0, "note.md");
+
+    // 2. Without `XDG_CACHE_HOME`, search looks under `$HOME/.cache/okfq` (absent until indexed there).
+    let absent_home = Command::new(OKFQ_BIN)
+        .args([
+            OsStr::new("search"),
+            OsStr::new("--bundle"),
+            bundle_dir.as_os_str(),
+            OsStr::new("peridotite"),
+        ])
+        .env("HOME", &fake_home)
+        .env_remove("XDG_CACHE_HOME")
+        .output()
+        .expect("okfq search runs without XDG_CACHE_HOME");
+    let absent_out = CliOutput {
+        code: absent_home.status.code(),
+        stdout: String::from_utf8(absent_home.stdout).expect("stdout UTF-8"),
+        stderr: String::from_utf8(absent_home.stderr).expect("stderr UTF-8"),
+    };
+    assert_operational_error(&absent_out, &["no search index", "okfq index"]);
+
+    // 3. Build under `$HOME/.cache/okfq` and verify relative `XDG_CACHE_HOME` falls back to it.
+    let build_home = Command::new(OKFQ_BIN)
+        .args([
+            OsStr::new("index"),
+            OsStr::new("--bundle"),
+            bundle_dir.as_os_str(),
+        ])
+        .env("HOME", &fake_home)
+        .env_remove("XDG_CACHE_HOME")
+        .output()
+        .expect("okfq index runs under default ~/.cache");
+    assert_eq!(build_home.status.code(), Some(0));
+
+    let search_rel = Command::new(OKFQ_BIN)
+        .args([
+            OsStr::new("search"),
+            OsStr::new("--bundle"),
+            bundle_dir.as_os_str(),
+            OsStr::new("peridotite"),
+        ])
+        .env("HOME", &fake_home)
+        .env("XDG_CACHE_HOME", "relative/cache")
+        .output()
+        .expect("okfq search runs with relative XDG_CACHE_HOME");
+    assert_eq!(search_rel.status.code(), Some(0));
+    assert!(search_rel.stderr.is_empty());
+    let rel_stdout = String::from_utf8(search_rel.stdout).expect("stdout UTF-8");
+    assert_eq!(rel_stdout, xdg_stdout);
+}

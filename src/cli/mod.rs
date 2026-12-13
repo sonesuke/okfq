@@ -3,18 +3,21 @@
 //! `okfq find [--bundle <path>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale]`,
 //! `okfq links [--bundle <path>] <concept> [--depth <n>] [--direction <dir>] [--edge <kind>]`,
 //! `okfq toc [--bundle <path>] [<subdir>] [--depth <n>]`,
+//! `okfq index [--bundle <path>] [--force]`,
+//! `okfq search [--bundle <path>] <query> [--limit <n>]`,
 //! `okfq help [<subcommand>]` / `--help` / `-h`,
 //! and `okfq version` / `--version` / `-V`
-//! to `okfq::bundle` and `okfq::core`.
+//! to `okfq::bundle`, `okfq::core`, and `okfq::index`.
 //!
 //! This adapter handles command-line argument parsing, static global and subcommand help rendering
 //! and compile-time semantic version rendering (without accessing the filesystem or resolving the
 //! current working directory), resolving omitted `--bundle` to the current working directory (`.`),
 //! reading the current UTC timestamp once per `find` invocation via `std::time::SystemTime::now()`,
 //! delegating read-only bundle loading, pure core checking / formatting / filtering / graph
-//! traversal / TOC rendering, and scoped bundle-confined writing (solely in `format` write mode)
-//! to the library, formatting output to standard output and operational errors to standard error,
-//! and mapping outcomes to exit statuses `0`, `1`, and `2` without panicking.
+//! traversal / TOC rendering / search-document extraction, scoped bundle-confined writing (solely
+//! in `format` write mode), and per-bundle index building/reading (solely via `okfq::index`) to
+//! the library, formatting output to standard output and notices/errors to standard error, and
+//! mapping outcomes to exit statuses `0`, `1`, and `2` without panicking.
 
 mod args;
 mod help;
@@ -31,9 +34,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use okfq::bundle::write_formatted_bundle;
 use okfq::{
     BundleRoot, BundleSnapshot, DeadLinkFinding, FindQuery, FindQueryError, FormatError,
-    LinksQuery, LinksQueryError, OperationalError, TocQuery, TocQueryError, UtcTimestamp,
-    ValidationFinding, check_deadlinks, find_concepts, format_bundle, load_bundle,
-    render_bundle_toc, traverse_links, validate_bundle,
+    IndexDirectory, IndexError, LinksQuery, LinksQueryError, OperationalError, SearchHit, TocQuery,
+    TocQueryError, UtcTimestamp, ValidationFinding, check_deadlinks, compare_freshness,
+    extract_search_documents, find_concepts, format_bundle, load_bundle, render_bundle_toc,
+    traverse_links, validate_bundle,
 };
 
 use crate::cli::args::{Command, USAGE, UsageError, parse_args};
@@ -44,6 +48,10 @@ const NANOS_PER_SECOND: u32 = 1_000_000_000;
 /// Compile-time single source of truth for `okfq version`, `okfq --version`, and `okfq -V`
 /// output, derived directly from `Cargo.toml` package metadata.
 const VERSION_OUTPUT: &str = concat!(env!("CARGO_PKG_NAME"), " ", env!("CARGO_PKG_VERSION"), "\n");
+
+/// Single-line stderr notice emitted by `okfq search` when the existing per-bundle index is stale
+/// relative to the current bundle (`docs/behaviors/search.md`, `REQ-SRCH-05`).
+const STALE_INDEX_NOTICE: &str = "notice: search index is stale relative to the current bundle; run 'okfq index' to rebuild it\n";
 
 /// Exit status when the command succeeds with no blocking findings (or warnings only for
 /// `validate`).
@@ -84,6 +92,46 @@ impl fmt::Display for FormatFinding {
     }
 }
 
+/// Typed result of executing `okfq index` (`docs/behaviors/build-index.md`).
+struct IndexOutcome {
+    indexed_count: usize,
+    index_path: PathBuf,
+    rebuilt: bool,
+}
+
+impl IndexOutcome {
+    fn render_summary(&self) -> String {
+        let noun = if self.indexed_count == 1 {
+            "concept"
+        } else {
+            "concepts"
+        };
+        if self.rebuilt {
+            format!(
+                "indexed {} {noun} in {}\n",
+                self.indexed_count,
+                self.index_path.display()
+            )
+        } else {
+            format!(
+                "index already up to date ({} {noun}) in {}\n",
+                self.indexed_count,
+                self.index_path.display()
+            )
+        }
+    }
+}
+
+/// Single `<bundle-relative-path>: <snippet>` line emitted by `okfq search`
+/// (`docs/behaviors/search.md`).
+struct SearchHitLine(SearchHit);
+
+impl fmt::Display for SearchHitLine {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.0.path, self.0.snippet)
+    }
+}
+
 /// Typed result of executing a parsed CLI subcommand.
 enum CommandOutcome {
     Deadlinks(Vec<DeadLinkFinding>),
@@ -92,6 +140,11 @@ enum CommandOutcome {
     Find(Vec<String>),
     Links(Vec<String>),
     Toc(String),
+    Index(IndexOutcome),
+    Search {
+        hits: Vec<SearchHitLine>,
+        stale: bool,
+    },
     Help(&'static str),
     Version(&'static str),
 }
@@ -144,6 +197,14 @@ enum CliError {
     },
     /// Operational failure reported by the bundle filesystem adapter.
     Bundle(OperationalError),
+    /// Operational or data-integrity failure reported by the search index adapter.
+    Index(IndexError),
+    /// No search index exists yet for the bundle when running `okfq search`
+    /// (`docs/behaviors/search.md`, `REQ-SRCH-06`).
+    IndexAbsent {
+        bundle_path: PathBuf,
+        index_path: PathBuf,
+    },
 }
 
 impl fmt::Display for CliError {
@@ -167,6 +228,16 @@ impl fmt::Display for CliError {
                 path.display()
             ),
             Self::Bundle(error) => write!(f, "error: {error}"),
+            Self::Index(error) => write!(f, "error: {error}"),
+            Self::IndexAbsent {
+                bundle_path,
+                index_path,
+            } => write!(
+                f,
+                "error: no search index exists for bundle '{}' at '{}' (run 'okfq index' to build the search index)",
+                bundle_path.display(),
+                index_path.display()
+            ),
         }
     }
 }
@@ -181,6 +252,8 @@ impl Error for CliError {
             Self::SystemClock(error) => Some(error),
             Self::CurrentDirUnresolvable { source, .. } => Some(source),
             Self::Bundle(error) => Some(error),
+            Self::Index(error) => Some(error),
+            Self::IndexAbsent { .. } => None,
         }
     }
 }
@@ -192,11 +265,14 @@ impl Error for CliError {
 /// written to `stdout`, `format` write mode when all in-bundle `.md` files format cleanly, every
 /// valid `find` or `links` invocation with zero or more concept paths written to `stdout`, every
 /// valid `toc` invocation with a nested Markdown bullet list or empty `stdout`, every valid
-/// `help` / `--help` / `-h` invocation writing help text to `stdout`, and every valid
-/// `version` / `--version` / `-V` invocation writing the semantic version line to `stdout`),
-/// `1` (blocking findings written to `stdout`: broken links for `deadlinks`, conformance errors
-/// alongside any warnings for `validate`, unformatted files in `format --check`, or formatting
-/// errors for `format`), or `2` (operational, `find` / `links` / `toc` query, or CLI usage
+/// `index` invocation writing a built or already-up-to-date summary to `stdout`, every valid
+/// `search` invocation writing ranked `<path>: <snippet>` lines or empty `stdout` plus an
+/// optional single-line stale notice on `stderr`, every valid `help` / `--help` / `-h` invocation
+/// writing help text to `stdout`, and every valid `version` / `--version` / `-V` invocation
+/// writing the semantic version line to `stdout`), `1` (blocking findings written to `stdout`:
+/// broken links for `deadlinks`, conformance errors alongside any warnings for `validate`,
+/// unformatted files in `format --check`, or formatting errors for `format`), or `2` (operational,
+/// `find` / `links` / `toc` / `search` query, absent/corrupt/inaccessible index, or CLI usage
 /// diagnostic written to `stderr`). Returns `Err(io::Error)` only if writing diagnostics to
 /// `stderr` itself fails.
 pub fn run<I, WOut, WErr>(
@@ -209,19 +285,21 @@ where
     WOut: Write,
     WErr: Write,
 {
-    run_with_env(
+    run_with_deps(
         args,
         env::current_dir,
         current_utc_timestamp,
+        IndexDirectory::for_bundle,
         stdout,
         stderr,
     )
 }
 
-fn run_with_env<I, FCwd, FNow, WOut, WErr>(
+fn run_with_deps<I, FCwd, FNow, FIndexDir, WOut, WErr>(
     args: I,
     get_cwd: FCwd,
     get_now: FNow,
+    resolve_index_dir: FIndexDir,
     stdout: &mut WOut,
     stderr: &mut WErr,
 ) -> Result<ExitCode, io::Error>
@@ -229,10 +307,11 @@ where
     I: IntoIterator<Item = OsString>,
     FCwd: FnOnce() -> io::Result<PathBuf>,
     FNow: FnOnce() -> Result<UtcTimestamp, SystemClockError>,
+    FIndexDir: FnOnce(&BundleRoot) -> Result<IndexDirectory, IndexError>,
     WOut: Write,
     WErr: Write,
 {
-    let outcome = match execute(args, get_cwd, get_now) {
+    let outcome = match execute(args, get_cwd, get_now, resolve_index_dir) {
         Ok(outcome) => outcome,
         Err(error) => {
             writeln!(stderr, "{error}")?;
@@ -260,16 +339,27 @@ where
             emit_lines(&paths, EXIT_OK, "concept paths", stdout, stderr)
         }
         CommandOutcome::Toc(rendered) => emit_text(&rendered, "table of contents", stdout, stderr),
+        CommandOutcome::Index(index_outcome) => {
+            let summary = index_outcome.render_summary();
+            emit_text(&summary, "index summary", stdout, stderr)
+        }
+        CommandOutcome::Search { hits, stale } => emit_search_results(&hits, stale, stdout, stderr),
         CommandOutcome::Help(rendered) => emit_text(rendered, "help text", stdout, stderr),
         CommandOutcome::Version(rendered) => emit_text(rendered, "version output", stdout, stderr),
     }
 }
 
-fn execute<I, FCwd, FNow>(args: I, get_cwd: FCwd, get_now: FNow) -> Result<CommandOutcome, CliError>
+fn execute<I, FCwd, FNow, FIndexDir>(
+    args: I,
+    get_cwd: FCwd,
+    get_now: FNow,
+    resolve_index_dir: FIndexDir,
+) -> Result<CommandOutcome, CliError>
 where
     I: IntoIterator<Item = OsString>,
     FCwd: FnOnce() -> io::Result<PathBuf>,
     FNow: FnOnce() -> Result<UtcTimestamp, SystemClockError>,
+    FIndexDir: FnOnce(&BundleRoot) -> Result<IndexDirectory, IndexError>,
 {
     let command = parse_args(args).map_err(CliError::Usage)?;
 
@@ -336,6 +426,55 @@ where
             let rendered =
                 render_bundle_toc(&loaded.snapshot, &query).map_err(CliError::TocQuery)?;
             Ok(CommandOutcome::Toc(rendered))
+        }
+        Command::Index { bundle, force } => {
+            let loaded = load_command_bundle(bundle, get_cwd)?;
+            let documents = extract_search_documents(&loaded.snapshot);
+            let index_dir = resolve_index_dir(&loaded.root).map_err(CliError::Index)?;
+            let needs_build = if force {
+                true
+            } else {
+                match index_dir.read_metadata() {
+                    Ok(Some(metadata)) => compare_freshness(&metadata, &documents).is_stale(),
+                    Ok(None) => true,
+                    Err(error) if error.is_rebuildable() => true,
+                    Err(error) => return Err(CliError::Index(error)),
+                }
+            };
+            let indexed_count = if needs_build {
+                let metadata = index_dir.build(&documents).map_err(CliError::Index)?;
+                metadata.documents.len()
+            } else {
+                documents.len()
+            };
+            Ok(CommandOutcome::Index(IndexOutcome {
+                indexed_count,
+                index_path: index_dir.path().to_path_buf(),
+                rebuilt: needs_build,
+            }))
+        }
+        Command::Search {
+            bundle,
+            query,
+            limit,
+        } => {
+            let loaded = load_command_bundle(bundle, get_cwd)?;
+            let current_documents = extract_search_documents(&loaded.snapshot);
+            let index_dir = resolve_index_dir(&loaded.root).map_err(CliError::Index)?;
+            let Some(index) = index_dir.open().map_err(CliError::Index)? else {
+                return Err(CliError::IndexAbsent {
+                    bundle_path: loaded.root.input_path().to_path_buf(),
+                    index_path: index_dir.path().to_path_buf(),
+                });
+            };
+            let stale = compare_freshness(index.metadata(), &current_documents).is_stale();
+            let hits = index
+                .search(&query, limit.get())
+                .map_err(CliError::Index)?
+                .into_iter()
+                .map(SearchHitLine)
+                .collect();
+            Ok(CommandOutcome::Search { hits, stale })
         }
         Command::Help { topic } => Ok(CommandOutcome::Help(render_help(topic))),
         Command::Version => Ok(CommandOutcome::Version(VERSION_OUTPUT)),
@@ -482,6 +621,35 @@ fn write_text(stdout: &mut impl Write, text: &str) -> io::Result<()> {
     stdout.flush()
 }
 
+fn emit_search_results<WOut, WErr>(
+    hits: &[SearchHitLine],
+    stale: bool,
+    stdout: &mut WOut,
+    stderr: &mut WErr,
+) -> Result<ExitCode, io::Error>
+where
+    WOut: Write,
+    WErr: Write,
+{
+    if !hits.is_empty()
+        && let Err(io_err) = write_lines(stdout, hits)
+    {
+        writeln!(
+            stderr,
+            "error: failed to write search results to standard output: {io_err}"
+        )?;
+        stderr.flush()?;
+        return Ok(ExitCode::from(EXIT_OPERATIONAL_ERROR));
+    }
+
+    if stale {
+        stderr.write_all(STALE_INDEX_NOTICE.as_bytes())?;
+        stderr.flush()?;
+    }
+
+    Ok(ExitCode::from(EXIT_OK))
+}
+
 #[cfg(test)]
 mod tests {
     use std::error::Error;
@@ -492,17 +660,42 @@ mod tests {
     use std::time::{Duration, UNIX_EPOCH};
 
     use okfq::{
-        DepthErrorKind, FindQueryError, FrontmatterError, LinksQueryError, TocDepthErrorKind,
-        TocQueryError, TocSubdirErrorKind, UnknownConceptReason, UtcTimestamp,
+        DepthErrorKind, FindQueryError, FrontmatterError, INDEX_METADATA_FILENAME, IndexDirectory,
+        IndexError, LinksQueryError, TocDepthErrorKind, TocQueryError, TocSubdirErrorKind,
+        UnknownConceptReason, UtcTimestamp,
     };
 
     use super::{
-        CliError, EXIT_FINDINGS, EXIT_OK, EXIT_OPERATIONAL_ERROR, SystemClockError,
-        current_utc_timestamp, run_with_env, system_time_to_utc,
+        CliError, EXIT_FINDINGS, EXIT_OK, EXIT_OPERATIONAL_ERROR, STALE_INDEX_NOTICE,
+        SystemClockError, current_utc_timestamp, run_with_deps, system_time_to_utc,
     };
 
     fn os_args(values: &[&str]) -> Vec<OsString> {
         values.iter().map(OsString::from).collect()
+    }
+
+    fn run_with_env<I, FCwd, FNow, WOut, WErr>(
+        args: I,
+        get_cwd: FCwd,
+        get_now: FNow,
+        stdout: &mut WOut,
+        stderr: &mut WErr,
+    ) -> Result<ExitCode, io::Error>
+    where
+        I: IntoIterator<Item = OsString>,
+        FCwd: FnOnce() -> io::Result<PathBuf>,
+        FNow: FnOnce() -> Result<UtcTimestamp, SystemClockError>,
+        WOut: io::Write,
+        WErr: io::Write,
+    {
+        run_with_deps(
+            args,
+            get_cwd,
+            get_now,
+            IndexDirectory::for_bundle,
+            stdout,
+            stderr,
+        )
     }
 
     fn run_with_cwd<I, FCwd, WOut, WErr>(
@@ -545,6 +738,10 @@ mod tests {
             vec!["okfq", "links", "use-cases/check-deadlinks", "--depth", "2"],
             vec!["okfq", "toc"],
             vec!["okfq", "toc", "constraints", "--depth", "0"],
+            vec!["okfq", "index"],
+            vec!["okfq", "index", "--force"],
+            vec!["okfq", "search", "validation"],
+            vec!["okfq", "search", "validation", "--limit", "5"],
         ] {
             let mut stdout = Vec::new();
             let mut stderr = Vec::new();
@@ -581,6 +778,8 @@ mod tests {
             "find",
             "links",
             "toc",
+            "index",
+            "search",
             "help",
             "version",
         ] {
@@ -604,6 +803,8 @@ mod tests {
             assert!(err_text.contains("okfq find [--bundle <path>]"));
             assert!(err_text.contains("okfq links [--bundle <path>] <concept>"));
             assert!(err_text.contains("okfq toc [--bundle <path>] [<subdir>] [--depth <n>]"));
+            assert!(err_text.contains("okfq index [--bundle <path>] [--force]"));
+            assert!(err_text.contains("okfq search [--bundle <path>] <query> [--limit <n>]"));
             assert!(err_text.contains("okfq help [<subcommand>]"));
             assert!(err_text.contains("okfq version"));
             assert!(err_text.contains("okfq <--help|-h|--version|-V>"));
@@ -664,6 +865,29 @@ mod tests {
         let clock_err = CliError::SystemClock(SystemClockError::OutOfRange);
         assert!(clock_err.source().is_some());
         assert!(clock_err.to_string().contains("current UTC time"));
+
+        let index_err = CliError::Index(IndexError::Io {
+            path: PathBuf::from("/tmp/cache/index/0123456789abcdef"),
+            operation: "create index directory",
+            source: io::Error::new(io::ErrorKind::PermissionDenied, "denied"),
+        });
+        assert!(index_err.source().is_some());
+        assert!(index_err.source().and_then(Error::source).is_some());
+        assert!(
+            index_err
+                .to_string()
+                .contains("/tmp/cache/index/0123456789abcdef")
+        );
+
+        let absent_err = CliError::IndexAbsent {
+            bundle_path: PathBuf::from("./docs"),
+            index_path: PathBuf::from("/tmp/cache/index/0123456789abcdef"),
+        };
+        assert!(absent_err.source().is_none());
+        let absent_rendered = absent_err.to_string();
+        assert!(absent_rendered.contains("./docs"));
+        assert!(absent_rendered.contains("/tmp/cache/index/0123456789abcdef"));
+        assert!(absent_rendered.contains("okfq index"));
     }
 
     struct TempTestDir(PathBuf);
@@ -1393,9 +1617,9 @@ mod tests {
             );
         }
 
-        // 2. All 8 subcommand help forms (`help <cmd>`, `<cmd> --help`, `<cmd> -h`) produce
+        // 2. All 10 subcommand help forms (`help <cmd>`, `<cmd> --help`, `<cmd> -h`) produce
         //    byte-for-byte identical stdout per topic, exit 0, empty stderr, and never call
-        //    `get_cwd` or `get_now`.
+        //    `get_cwd`, `get_now`, or `resolve_index_dir`.
         for (name, topic) in [
             ("deadlinks", HelpTopic::Deadlinks),
             ("validate", HelpTopic::Validate),
@@ -1403,6 +1627,8 @@ mod tests {
             ("find", HelpTopic::Find),
             ("links", HelpTopic::Links),
             ("toc", HelpTopic::Toc),
+            ("index", HelpTopic::Index),
+            ("search", HelpTopic::Search),
             ("help", HelpTopic::Help),
             ("version", HelpTopic::Version),
         ] {
@@ -1414,9 +1640,10 @@ mod tests {
             ] {
                 let cwd_called = AtomicBool::new(false);
                 let now_called = AtomicBool::new(false);
+                let idx_called = AtomicBool::new(false);
                 let mut stdout = Vec::new();
                 let mut stderr = Vec::new();
-                let code = run_with_env(
+                let code = run_with_deps(
                     os_args(&argv),
                     || {
                         cwd_called.store(true, Ordering::SeqCst);
@@ -1425,6 +1652,10 @@ mod tests {
                     || {
                         now_called.store(true, Ordering::SeqCst);
                         Err(SystemClockError::OutOfRange)
+                    },
+                    |root| {
+                        idx_called.store(true, Ordering::SeqCst);
+                        IndexDirectory::for_bundle(root)
                     },
                     &mut stdout,
                     &mut stderr,
@@ -1439,6 +1670,10 @@ mod tests {
                 assert!(
                     !now_called.load(Ordering::SeqCst),
                     "now called for {argv:?}"
+                );
+                assert!(
+                    !idx_called.load(Ordering::SeqCst),
+                    "index dir resolver called for {argv:?}"
                 );
                 assert!(stderr.is_empty());
                 assert_eq!(String::from_utf8(stdout).expect("UTF-8 stdout"), expected);
@@ -1746,5 +1981,263 @@ mod tests {
         );
         assert!(err_write_fail.is_err());
         assert!(ok_stdout.is_empty());
+    }
+
+    #[test]
+    fn index_and_search_lifecycle_freshness_stale_corrupt_inaccessible_and_broken_stdout() {
+        let temp = TempTestDir(
+            std::env::temp_dir().join(format!("okfq-cli-index-search-{}", std::process::id())),
+        );
+        let bundle_dir = temp.0.join("bundle");
+        let cache_dir = temp.0.join("cache");
+        std::fs::create_dir_all(&bundle_dir).expect("bundle dir creatable");
+        std::fs::write(
+            bundle_dir.join("search.md"),
+            "---\ntype: Concept\ntitle: Fulltext Search\ndescription: BM25 search guide\n---\n\n# Overview\n\nRanked Japanese and English BM25 search.\n",
+        )
+        .expect("concept fixture writable");
+
+        // 1. Search before indexing reports absent index (exit 2) guiding to `okfq index` and
+        //    never invokes `get_now`.
+        let mut absent_out = Vec::new();
+        let mut absent_err = Vec::new();
+        let absent_code = run_with_deps(
+            os_args(&["okfq", "search", "BM25"]),
+            || Ok(bundle_dir.clone()),
+            || Err(SystemClockError::OutOfRange),
+            |root| IndexDirectory::new_in(&cache_dir, root),
+            &mut absent_out,
+            &mut absent_err,
+        )
+        .expect("stderr writable");
+        assert_eq!(absent_code, ExitCode::from(EXIT_OPERATIONAL_ERROR));
+        assert!(absent_out.is_empty());
+        let absent_err_text = String::from_utf8(absent_err).expect("UTF-8 stderr");
+        assert!(absent_err_text.contains("okfq index"));
+        assert!(!cache_dir.exists());
+
+        // 2. First `okfq index` builds the index and reports singular `1 concept` + path.
+        let mut build_out = Vec::new();
+        let mut build_err = Vec::new();
+        let build_code = run_with_deps(
+            os_args(&["okfq", "index"]),
+            || Ok(bundle_dir.clone()),
+            || Err(SystemClockError::OutOfRange),
+            |root| IndexDirectory::new_in(&cache_dir, root),
+            &mut build_out,
+            &mut build_err,
+        )
+        .expect("stdout writable");
+        assert_eq!(build_code, ExitCode::from(EXIT_OK));
+        assert!(build_err.is_empty());
+        let build_text = String::from_utf8(build_out).expect("UTF-8 stdout");
+        assert!(build_text.starts_with("indexed 1 concept in "));
+        assert!(build_text.ends_with('\n'));
+
+        // 3. Second `okfq index` reports already up to date; `--force` rebuilds.
+        let mut noop_out = Vec::new();
+        let mut noop_err = Vec::new();
+        let noop_code = run_with_deps(
+            os_args(&["okfq", "index"]),
+            || Ok(bundle_dir.clone()),
+            || Err(SystemClockError::OutOfRange),
+            |root| IndexDirectory::new_in(&cache_dir, root),
+            &mut noop_out,
+            &mut noop_err,
+        )
+        .expect("stdout writable");
+        assert_eq!(noop_code, ExitCode::from(EXIT_OK));
+        assert!(noop_err.is_empty());
+        let noop_text = String::from_utf8(noop_out).expect("UTF-8 stdout");
+        assert!(noop_text.starts_with("index already up to date (1 concept) in "));
+
+        let mut force_out = Vec::new();
+        let mut force_err = Vec::new();
+        let force_code = run_with_deps(
+            os_args(&["okfq", "index", "--force"]),
+            || Ok(bundle_dir.clone()),
+            || Err(SystemClockError::OutOfRange),
+            |root| IndexDirectory::new_in(&cache_dir, root),
+            &mut force_out,
+            &mut force_err,
+        )
+        .expect("stdout writable");
+        assert_eq!(force_code, ExitCode::from(EXIT_OK));
+        assert!(force_err.is_empty());
+        let force_text = String::from_utf8(force_out).expect("UTF-8 stdout");
+        assert!(force_text.starts_with("indexed 1 concept in "));
+
+        // 4. Up-to-date `okfq search` returns `<path>: <snippet>` with empty stderr; zero matches
+        //    returns empty stdout and succeeds even with `FailingWriter`.
+        let mut search_out = Vec::new();
+        let mut search_err = Vec::new();
+        let search_code = run_with_deps(
+            os_args(&["okfq", "search", "BM25"]),
+            || Ok(bundle_dir.clone()),
+            || Err(SystemClockError::OutOfRange),
+            |root| IndexDirectory::new_in(&cache_dir, root),
+            &mut search_out,
+            &mut search_err,
+        )
+        .expect("stdout writable");
+        assert_eq!(search_code, ExitCode::from(EXIT_OK));
+        assert!(search_err.is_empty());
+        let search_text = String::from_utf8(search_out).expect("UTF-8 stdout");
+        assert!(search_text.starts_with("search.md: "));
+        assert!(search_text.contains("BM25"));
+
+        let mut zero_err = Vec::new();
+        let zero_code = run_with_deps(
+            os_args(&["okfq", "search", "nomatchtoken"]),
+            || Ok(bundle_dir.clone()),
+            || Err(SystemClockError::OutOfRange),
+            |root| IndexDirectory::new_in(&cache_dir, root),
+            &mut FailingWriter,
+            &mut zero_err,
+        )
+        .expect("stderr writable");
+        assert_eq!(zero_code, ExitCode::from(EXIT_OK));
+        assert!(zero_err.is_empty());
+
+        // 5. Modifying the concept makes search stale (exit 0 + single-line stderr notice).
+        std::fs::write(
+            bundle_dir.join("search.md"),
+            "---\ntype: Concept\ntitle: Updated Search\n---\n\nFresh content.\n",
+        )
+        .expect("updated concept writable");
+
+        let mut stale_out = Vec::new();
+        let mut stale_err = Vec::new();
+        let stale_code = run_with_deps(
+            os_args(&["okfq", "search", "BM25"]),
+            || Ok(bundle_dir.clone()),
+            || Err(SystemClockError::OutOfRange),
+            |root| IndexDirectory::new_in(&cache_dir, root),
+            &mut stale_out,
+            &mut stale_err,
+        )
+        .expect("stdout writable");
+        assert_eq!(stale_code, ExitCode::from(EXIT_OK));
+        assert!(
+            String::from_utf8(stale_out)
+                .expect("UTF-8 stdout")
+                .starts_with("search.md: ")
+        );
+        assert_eq!(
+            String::from_utf8(stale_err).expect("UTF-8 stderr"),
+            STALE_INDEX_NOTICE
+        );
+
+        // Stale + zero matches emits empty stdout + stale notice and does not write stdout.
+        let mut stale_zero_err = Vec::new();
+        let stale_zero_code = run_with_deps(
+            os_args(&["okfq", "search", "Fresh"]),
+            || Ok(bundle_dir.clone()),
+            || Err(SystemClockError::OutOfRange),
+            |root| IndexDirectory::new_in(&cache_dir, root),
+            &mut FailingWriter,
+            &mut stale_zero_err,
+        )
+        .expect("stderr writable");
+        assert_eq!(stale_zero_code, ExitCode::from(EXIT_OK));
+        assert_eq!(
+            String::from_utf8(stale_zero_err).expect("UTF-8 stderr"),
+            STALE_INDEX_NOTICE
+        );
+
+        // 6. Broken stdout on `index` summary and non-empty `search` results reports exit 2.
+        let mut idx_broken_err = Vec::new();
+        let idx_broken_code = run_with_deps(
+            os_args(&["okfq", "index"]),
+            || Ok(bundle_dir.clone()),
+            || Err(SystemClockError::OutOfRange),
+            |root| IndexDirectory::new_in(&cache_dir, root),
+            &mut FailingWriter,
+            &mut idx_broken_err,
+        )
+        .expect("stderr writable");
+        assert_eq!(idx_broken_code, ExitCode::from(EXIT_OPERATIONAL_ERROR));
+        assert!(String::from_utf8_lossy(&idx_broken_err).contains("index summary"));
+
+        let mut srch_broken_err = Vec::new();
+        let srch_broken_code = run_with_deps(
+            os_args(&["okfq", "search", "Fresh"]),
+            || Ok(bundle_dir.clone()),
+            || Err(SystemClockError::OutOfRange),
+            |root| IndexDirectory::new_in(&cache_dir, root),
+            &mut FailingWriter,
+            &mut srch_broken_err,
+        )
+        .expect("stderr writable");
+        assert_eq!(srch_broken_code, ExitCode::from(EXIT_OPERATIONAL_ERROR));
+        assert!(String::from_utf8_lossy(&srch_broken_err).contains("search results"));
+
+        // 7. Corrupt metadata is rejected by `search` (exit 2) and cleanly rebuilt by `index`.
+        let root = okfq::BundleRoot::new(&bundle_dir).expect("bundle validates");
+        let idx_dir = IndexDirectory::new_in(&cache_dir, &root).expect("index dir resolves");
+        std::fs::write(idx_dir.path().join(INDEX_METADATA_FILENAME), b"{corrupt")
+            .expect("corrupt metadata writable");
+
+        let mut corrupt_out = Vec::new();
+        let mut corrupt_err = Vec::new();
+        let corrupt_code = run_with_deps(
+            os_args(&["okfq", "search", "Fresh"]),
+            || Ok(bundle_dir.clone()),
+            || Err(SystemClockError::OutOfRange),
+            |r| IndexDirectory::new_in(&cache_dir, r),
+            &mut corrupt_out,
+            &mut corrupt_err,
+        )
+        .expect("stderr writable");
+        assert_eq!(corrupt_code, ExitCode::from(EXIT_OPERATIONAL_ERROR));
+        assert!(corrupt_out.is_empty());
+        assert!(
+            String::from_utf8_lossy(&corrupt_err).contains(&idx_dir.path().display().to_string())
+        );
+
+        let mut rebuild_out = Vec::new();
+        let mut rebuild_err = Vec::new();
+        let rebuild_code = run_with_deps(
+            os_args(&["okfq", "index"]),
+            || Ok(bundle_dir.clone()),
+            || Err(SystemClockError::OutOfRange),
+            |r| IndexDirectory::new_in(&cache_dir, r),
+            &mut rebuild_out,
+            &mut rebuild_err,
+        )
+        .expect("stdout writable");
+        assert_eq!(rebuild_code, ExitCode::from(EXIT_OK));
+        assert!(rebuild_err.is_empty());
+        assert!(
+            String::from_utf8(rebuild_out)
+                .expect("UTF-8 stdout")
+                .starts_with("indexed 1 concept in ")
+        );
+
+        // 8. CacheDirUnavailable reports operational error (exit 2) for both `index` and `search`.
+        for argv in [
+            vec!["okfq", "index"],
+            vec!["okfq", "index", "--force"],
+            vec!["okfq", "search", "Fresh"],
+        ] {
+            let mut out = Vec::new();
+            let mut err = Vec::new();
+            let code = run_with_deps(
+                os_args(&argv),
+                || Ok(bundle_dir.clone()),
+                || Err(SystemClockError::OutOfRange),
+                |_| {
+                    Err(IndexError::CacheDirUnavailable {
+                        source: etcetera::HomeDirError,
+                    })
+                },
+                &mut out,
+                &mut err,
+            )
+            .expect("stderr writable");
+            assert_eq!(code, ExitCode::from(EXIT_OPERATIONAL_ERROR));
+            assert!(out.is_empty());
+            assert!(String::from_utf8_lossy(&err).contains("cache directory"));
+        }
     }
 }
