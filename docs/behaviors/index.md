@@ -31,9 +31,9 @@ The tables below are the single source of truth for the shared state factors and
 
 ### State factor: `bundle content`
 
-| Level            | Meaning                                                                                                                                                              |
-| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `not applicable` | No bundle content is inspected because `--bundle path` is neither `existing directory` nor `omitted`, or because CLI arguments fail validation before bundle access. |
+| Level            | Meaning                                                                                                                                                                                                             |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `not applicable` | No bundle content is inspected because `--bundle path` is not `existing directory`, `positional existing directory` (where supported), or `omitted`, or because CLI arguments fail validation before bundle access. |
 
 - The full level set of `bundle content` is the union of `not applicable` and the in-bundle content situations narrowed in each behavior document, covering OKF v0.3 bundle files, frontmatter, schemas, links, graph edges, directory hierarchy, and any associated per-bundle search index stored under the platform cache directory.
 - Filesystem-independent behaviors (`help` and `version`) accept any level of `--bundle path` and `bundle content` without reading or modifying the filesystem.

@@ -1636,6 +1636,11 @@ fn host_path_resolution_inside_and_outside_bundle_preserves_containment_and_case
             bundle_dir.join("constraints"),
             &bundle_dir.join("constraints-link"),
         );
+        symlink(
+            bundle_dir.join("constraints"),
+            &bundle_dir.join(".hidden-dir-link"),
+        );
+        symlink(".", &bundle_dir.join(".dot-root-loop"));
     }
 
     let canonical_bundle = std::fs::canonicalize(&bundle_dir)
@@ -1767,14 +1772,67 @@ fn host_path_resolution_inside_and_outside_bundle_preserves_containment_and_case
         );
     }
 
-    // 5. Symlink containment: in-bundle symlink resolves, external symlink is rejected naming root.
+    // 5. Symlink containment: in-bundle symlink (with and without trailing `/`) resolves;
+    //    dot-prefixed, case-mismatched, and external symlinks are rejected.
     #[cfg(unix)]
     {
-        let in_sym = run_okfq(
-            ["toc", "--bundle", "docs", "docs/constraints-link"],
+        for out in [
+            run_okfq(
+                ["toc", "--bundle", "docs", "docs/constraints-link"],
+                Some(temp.path()),
+            ),
+            run_okfq(
+                ["toc", "--bundle", "docs", "docs/constraints-link/"],
+                Some(temp.path()),
+            ),
+        ] {
+            assert_nested_toc(&out, &expected_constraints.stdout);
+        }
+        let expected_constraints_link = run_toc_bundle(&bundle_dir, &["constraints-link"]);
+        assert_nested_toc(
+            &run_okfq(
+                ["toc", "--bundle", ".", "constraints-link/"],
+                Some(&bundle_dir),
+            ),
+            &expected_constraints_link.stdout,
+        );
+
+        // Single-component dot-prefixed symlinks under explicit `--bundle .` are rejected.
+        for dot_operand in [
+            ".hidden-dir-link",
+            ".hidden-dir-link/",
+            ".dot-root-loop",
+            ".dot-root-loop/",
+            ".dot-root-loop/constraints",
+        ] {
+            let out = run_okfq(["toc", "--bundle", ".", dot_operand], Some(&bundle_dir));
+            assert_operational_error(&out, &[dot_operand, "dot-path"]);
+        }
+
+        // In-bundle dot-prefixed symlink targeting `.` is also rejected under `--bundle docs`.
+        for dot_host in [
+            "docs/.dot-root-loop",
+            "docs/.dot-root-loop/",
+            "docs/.dot-root-loop/constraints",
+        ] {
+            let out = run_okfq(["toc", "--bundle", "docs", dot_host], Some(temp.path()));
+            assert_operational_error(&out, &[dot_host, "dot-path"]);
+        }
+
+        // Case-mismatched single-component and trailing-slash directory symlinks fail
+        // case-sensitively on both case-sensitive (Linux) and case-insensitive (macOS) FS.
+        for mismatched in ["CONSTRAINTS-LINK", "CONSTRAINTS-LINK/"] {
+            let out = run_okfq(["toc", "--bundle", ".", mismatched], Some(&bundle_dir));
+            assert_operational_error(&out, &[mismatched, "no in-bundle directory"]);
+        }
+        let mismatched_host = run_okfq(
+            ["toc", "--bundle", "docs", "docs/CONSTRAINTS-LINK/"],
             Some(temp.path()),
         );
-        assert_nested_toc(&in_sym, &expected_constraints.stdout);
+        assert_operational_error(
+            &mismatched_host,
+            &["docs/CONSTRAINTS-LINK/", "no in-bundle directory"],
+        );
 
         for ext_host in ["docs/ext-dir", "docs/ext-dir/nested"] {
             let ext_out = run_okfq(["toc", "--bundle", "docs", ext_host], Some(temp.path()));

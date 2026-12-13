@@ -217,10 +217,11 @@ impl BundleRoot {
     /// Verifies exact on-disk casing of every in-bundle path segment of `candidate` up to
     /// `self.canonical_path`.
     ///
-    /// Returns `None` when any in-bundle segment fails case-sensitive matching, `Some(Some(path))`
-    /// when an in-bundle dot-path segment was traversed (returning that dot-prefixed relative path
-    /// so pure core rejects it as `DotPath`), and `Some(None)` when all in-bundle segments match
-    /// case-sensitively without traversing a dot-path.
+    /// Returns `None` when any in-bundle segment fails case-sensitive matching or fails metadata
+    /// inspection (failing closed), `Some(Some(path))` when an in-bundle dot-path segment was
+    /// traversed (returning that dot-prefixed relative path so pure core rejects it as `DotPath`),
+    /// and `Some(None)` when all in-bundle segments match case-sensitively without traversing a
+    /// dot-path.
     fn verify_in_bundle_ancestors(&self, candidate: &Path) -> Option<Option<String>> {
         let mut peeled_segments: Vec<String> = Vec::new();
         let mut saw_dot_path = false;
@@ -230,35 +231,47 @@ impl BundleRoot {
                 break;
             }
             let Ok(anc_canon) = fs::canonicalize(ancestor) else {
-                break;
+                return None;
             };
-            if anc_canon == self.canonical_path || !self.contains(&anc_canon) {
+            if !self.contains(&anc_canon) {
                 break;
             }
 
+            let is_bundle_root = anc_canon == self.canonical_path;
             let Some(Component::Normal(name)) = ancestor.components().next_back() else {
                 continue;
             };
-            let Ok(meta) = fs::symlink_metadata(ancestor) else {
+            let Some(raw_parent) = ancestor.parent() else {
+                if is_bundle_root {
+                    break;
+                }
                 return None;
             };
+            let inspect_path = path_without_trailing_separator(raw_parent, name);
+            let Ok(meta) = fs::symlink_metadata(&inspect_path) else {
+                return None;
+            };
+
             if meta.file_type().is_symlink() {
-                let Some(parent) = ancestor.parent() else {
-                    break;
-                };
-                let Ok(parent_canon) = fs::canonicalize(parent) else {
-                    break;
+                let parent_dir = normalize_parent_dir(raw_parent);
+                let Ok(parent_canon) = fs::canonicalize(parent_dir) else {
+                    return None;
                 };
                 if !self.contains(&parent_canon) {
-                    // Symlink lives outside the bundle root and points inside; never call
-                    // `read_dir` outside the canonical bundle root.
+                    // Symlink lives outside the bundle root and points inside (or to the bundle
+                    // root itself); never call `read_dir` outside the canonical bundle root.
                     break;
                 }
                 if !has_exact_dir_entry(&parent_canon, name) {
                     return None;
                 }
-            } else if anc_canon.file_name() != Some(name) {
-                return None;
+            } else {
+                if is_bundle_root {
+                    break;
+                }
+                if anc_canon.file_name() != Some(name) {
+                    return None;
+                }
             }
 
             let name_str = name.to_str()?;
@@ -292,10 +305,24 @@ impl BundleRoot {
         let Some(parent) = candidate.parent() else {
             return false;
         };
-        if parent.as_os_str().is_empty() {
-            return false;
-        }
-        fs::canonicalize(parent).is_ok_and(|parent_canon| self.contains(&parent_canon))
+        let parent_dir = normalize_parent_dir(parent);
+        fs::canonicalize(parent_dir).is_ok_and(|parent_canon| self.contains(&parent_canon))
+    }
+}
+
+fn normalize_parent_dir(parent: &Path) -> &Path {
+    if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
+    }
+}
+
+fn path_without_trailing_separator(parent: &Path, name: &OsStr) -> PathBuf {
+    if parent.as_os_str().is_empty() {
+        PathBuf::from(name)
+    } else {
+        parent.join(name)
     }
 }
 
@@ -485,6 +512,81 @@ mod tests {
                 root.resolve_host_path(&dot_link),
                 HostPathResolution::InsideBundle(".hidden/sneaky.md".into())
             );
+
+            // In-bundle dot-prefixed symlink targeting the bundle root (`.`) preserves its dot-path.
+            let dot_root_loop = bundle_dir.join(".dot-root-loop");
+            symlink(".", &dot_root_loop).expect("dot root loop symlink");
+            assert_eq!(
+                root.resolve_host_path(&dot_root_loop.join("use-cases/validate-bundle.md")),
+                HostPathResolution::InsideBundle(
+                    ".dot-root-loop/use-cases/validate-bundle.md".into()
+                )
+            );
+            assert_eq!(
+                root.resolve_host_path(&dot_root_loop),
+                HostPathResolution::InsideBundle(".dot-root-loop".into())
+            );
+            assert_eq!(
+                root.resolve_host_path(&PathBuf::from(format!("{}/", dot_root_loop.display()))),
+                HostPathResolution::InsideBundle(".dot-root-loop".into())
+            );
+            assert_eq!(
+                root.resolve_host_path(&dot_root_loop.join("use-cases/..")),
+                HostPathResolution::InsideBundle(".dot-root-loop/use-cases".into())
+            );
+
+            // Non-dot in-bundle directory symlink resolves both without and with a trailing `/`,
+            // while a case-mismatched spelling fails even with a trailing `/`.
+            let dir_link = bundle_dir.join("sublink");
+            symlink(bundle_dir.join("use-cases"), &dir_link).expect("in-bundle dir symlink");
+            assert_eq!(
+                root.resolve_host_path(&dir_link),
+                HostPathResolution::InsideBundle("use-cases".into())
+            );
+            let dir_link_trailing = PathBuf::from(format!("{}/", dir_link.display()));
+            assert_eq!(
+                root.resolve_host_path(&dir_link_trailing),
+                HostPathResolution::InsideBundle("use-cases".into())
+            );
+            assert_eq!(
+                root.resolve_host_concept_path(&dir_link_trailing, "docs/sublink/"),
+                HostPathResolution::InsideBundle("use-cases/".into())
+            );
+            assert_eq!(
+                root.resolve_host_path(&PathBuf::from(format!(
+                    "{}/SUBLINK/",
+                    bundle_dir.display()
+                ))),
+                HostPathResolution::NotMatched
+            );
+
+            // External symlink pointing to the bundle root itself still resolves in-bundle files.
+            let external_root_alias = temp.0.join("docs-link");
+            symlink(&bundle_dir, &external_root_alias).expect("external root alias");
+            let aliased_root = BundleRoot::new(&external_root_alias).expect("aliased root valid");
+            assert_eq!(
+                aliased_root
+                    .resolve_host_path(&external_root_alias.join("use-cases/validate-bundle.md")),
+                HostPathResolution::InsideBundle("use-cases/validate-bundle.md".into())
+            );
         }
+
+        // Helper normalization checks for single-component relative paths and trailing separators.
+        assert_eq!(super::normalize_parent_dir(Path::new("")), Path::new("."));
+        assert_eq!(
+            super::normalize_parent_dir(Path::new("docs")),
+            Path::new("docs")
+        );
+        assert_eq!(
+            super::path_without_trailing_separator(Path::new(""), std::ffi::OsStr::new("sublink")),
+            PathBuf::from("sublink")
+        );
+        assert_eq!(
+            super::path_without_trailing_separator(
+                Path::new("docs"),
+                std::ffi::OsStr::new("sublink")
+            ),
+            PathBuf::from("docs/sublink")
+        );
     }
 }

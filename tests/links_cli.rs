@@ -1788,6 +1788,19 @@ fn host_path_resolution_inside_and_outside_bundle_and_concept_hint_text() {
             bundle_dir.join("use-cases/validate-bundle.md"),
             &bundle_dir.join("alias.md"),
         );
+        symlink(
+            bundle_dir.join("use-cases"),
+            &bundle_dir.join("use-cases-link"),
+        );
+        symlink(
+            bundle_dir.join("use-cases/validate-bundle.md"),
+            &bundle_dir.join(".secret-alias.md"),
+        );
+        symlink(
+            bundle_dir.join("use-cases"),
+            &bundle_dir.join(".hidden-dir-link"),
+        );
+        symlink(".", &bundle_dir.join(".dot-root-loop"));
     }
 
     let canonical_bundle = std::fs::canonicalize(&bundle_dir)
@@ -1937,7 +1950,7 @@ fn host_path_resolution_inside_and_outside_bundle_and_concept_hint_text() {
         );
     }
 
-    // 6. Symlink containment: in-bundle symlink resolves, external symlink is rejected naming root.
+    // 6. Symlink containment: in-bundle symlink resolves, external/dot/case-mismatched symlinks fail.
     #[cfg(unix)]
     {
         let in_sym = run_okfq(
@@ -1945,6 +1958,72 @@ fn host_path_resolution_inside_and_outside_bundle_and_concept_hint_text() {
             Some(temp.path()),
         );
         assert_sorted_concept_paths(&in_sym, &["actors/developer.md"]);
+
+        // Concept accessed through an in-bundle directory symlink resolves; trailing `/` on the
+        // directory symlink itself is classified as a directory (not missing).
+        let via_dir_sym = run_okfq(
+            [
+                "links",
+                "--bundle",
+                "docs",
+                "docs/use-cases-link/validate-bundle.md",
+            ],
+            Some(temp.path()),
+        );
+        assert_sorted_concept_paths(&via_dir_sym, &["actors/developer.md"]);
+
+        let dir_sym_trailing = run_okfq(
+            ["links", "--bundle", "docs", "docs/use-cases-link/"],
+            Some(temp.path()),
+        );
+        assert_operational_error(
+            &dir_sym_trailing,
+            &["docs/use-cases-link/", "directory", CONCEPT_HINT],
+        );
+
+        // Single-component relative symlinks under explicit `--bundle .` preserve dot-path
+        // exclusion, case-sensitivity, and external symlink containment.
+        for dot_operand in [
+            ".secret-alias.md",
+            ".hidden-dir-link/validate-bundle.md",
+            ".dot-root-loop/use-cases/validate-bundle.md",
+        ] {
+            let out = run_okfq(["links", "--bundle", ".", dot_operand], Some(&bundle_dir));
+            assert_operational_error(&out, &[dot_operand, "dot-path"]);
+        }
+
+        // In-bundle dot-prefixed symlink targeting `.` is also rejected under `--bundle docs`.
+        let root_loop_out = run_okfq(
+            [
+                "links",
+                "--bundle",
+                "docs",
+                "docs/.dot-root-loop/use-cases/validate-bundle.md",
+            ],
+            Some(temp.path()),
+        );
+        assert_operational_error(
+            &root_loop_out,
+            &[
+                "docs/.dot-root-loop/use-cases/validate-bundle.md",
+                "dot-path",
+            ],
+        );
+
+        // Case-mismatched single-component symlink under `--bundle .` fails case-sensitively on
+        // both case-sensitive (Linux) and case-insensitive (macOS) filesystems.
+        let case_mismatch_dot = run_okfq(["links", "--bundle", ".", "ALIAS.MD"], Some(&bundle_dir));
+        assert_operational_error(
+            &case_mismatch_dot,
+            &["ALIAS.MD", "no in-bundle concept", CONCEPT_HINT],
+        );
+
+        // Single-component external symlink Concept ID under `--bundle .` is rejected naming root.
+        let ext_dot = run_okfq(["links", "--bundle", ".", "ext-file"], Some(&bundle_dir));
+        assert_operational_error(
+            &ext_dot,
+            &["ext-file", "outside the bundle root", &canonical_bundle],
+        );
 
         for ext_host in [
             "docs/ext-file.md",
