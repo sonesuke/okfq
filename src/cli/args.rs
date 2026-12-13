@@ -1,10 +1,10 @@
-//! Command-line argument parsing for `okfq <deadlinks|validate> [--bundle <path>]`,
-//! `okfq format [--bundle <path>] [--check]`,
-//! `okfq find [--bundle <path>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale]`,
+//! Command-line argument parsing for `okfq <deadlinks|validate> [--bundle <path> | <bundle>]`,
+//! `okfq format [--bundle <path> | <bundle>] [--check]`,
+//! `okfq find [--bundle <path> | <bundle>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale]`,
 //! `okfq links [--bundle <path>] <concept> [--depth <n>] [--direction <dir>] [--edge <kind>]`,
 //! `okfq toc [--bundle <path>] [<subdir>] [--depth <n>]`,
-//! `okfq index [--bundle <path>] [--force]`,
-//! `okfq search [--bundle <path>] <query> [--limit <n>]`,
+//! `okfq index [--bundle <path> | <bundle>] [--force]`,
+//! `okfq search [--bundle <path> | <bundle>] <query> [--limit <n>]`,
 //! `okfq help [<subcommand>]` / `--help` / `-h`,
 //! and `okfq version` / `--version` / `-V`.
 
@@ -124,6 +124,8 @@ pub enum UsageError {
     MissingBundlePath,
     /// `--bundle` was provided more than once.
     DuplicateBundleFlag,
+    /// Both `--bundle <path>` and a positional `<bundle>` were provided.
+    ConflictingBundle { positional: String },
     /// `--check` was provided more than once.
     DuplicateCheckFlag,
     /// A value-taking flag was provided without a following argument.
@@ -170,6 +172,10 @@ impl fmt::Display for UsageError {
             }
             Self::MissingBundlePath => f.write_str("missing value for --bundle path"),
             Self::DuplicateBundleFlag => f.write_str("duplicate --bundle path option"),
+            Self::ConflictingBundle { positional } => write!(
+                f,
+                "cannot specify both --bundle and positional <bundle> '{positional}'"
+            ),
             Self::DuplicateCheckFlag => f.write_str("duplicate --check option"),
             Self::MissingFlagValue { flag } => write!(f, "missing value for {flag}"),
             Self::DuplicateFlag { flag } => write!(f, "duplicate {flag} option"),
@@ -202,21 +208,24 @@ impl fmt::Display for UsageError {
 impl Error for UsageError {}
 
 /// Parses process arguments (`argv`, including `argv[0]`) for
-/// `okfq <deadlinks|validate> [--bundle <path>]`, `okfq format [--bundle <path>] [--check]`,
-/// `okfq find [--bundle <path>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale]`,
+/// `okfq <deadlinks|validate> [--bundle <path> | <bundle>]`,
+/// `okfq format [--bundle <path> | <bundle>] [--check]`,
+/// `okfq find [--bundle <path> | <bundle>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale]`,
 /// `okfq links [--bundle <path>] <concept> [--depth <n>] [--direction <dir>] [--edge <kind>]`,
 /// `okfq toc [--bundle <path>] [<subdir>] [--depth <n>]`,
-/// `okfq index [--bundle <path>] [--force]`,
-/// `okfq search [--bundle <path>] <query> [--limit <n>]`,
+/// `okfq index [--bundle <path> | <bundle>] [--force]`,
+/// `okfq search [--bundle <path> | <bundle>] <query> [--limit <n>]`,
 /// `okfq help [<subcommand>]` / `--help` / `-h`,
 /// and `okfq version` / `--version` / `-V`.
 ///
 /// Supports both `--flag <value>` and `--flag=<value>` forms for value-taking options, accepts
-/// options and positional arguments (`<concept>` for `links`, `<subdir>` for `toc`, `<query>`
-/// terms and `--` option termination for `search`) in any order after the subcommand, preserves
-/// raw OS path bytes for `--bundle`, handles `help`, `--help`, `-h`, `version`, `--version`, and
-/// `-V` without accessing the filesystem, and reports non-UTF-8 text values and invalid usage as
-/// typed [`UsageError`] values without panicking.
+/// options and positional arguments (optional `<bundle>` for `deadlinks`, `validate`, `format`,
+/// `find`, `index`, and `<bundle> <query>` in that order for `search`; `<concept>` for `links`;
+/// `<subdir>` for `toc`; and `--` option termination for `search`) in any order with flags after
+/// the subcommand, rejects combining `--bundle` with positional `<bundle>`, preserves raw OS path
+/// bytes for `--bundle` and positional `<bundle>`, handles `help`, `--help`, `-h`, `version`,
+/// `--version`, and `-V` without accessing the filesystem, and reports non-UTF-8 text values and
+/// invalid usage as typed [`UsageError`] values without panicking.
 pub fn parse_args<I>(args: I) -> Result<Command, UsageError>
 where
     I: IntoIterator<Item = OsString>,
@@ -369,30 +378,103 @@ where
     Ok(Some(Command::Help { topic: Some(topic) }))
 }
 
-fn parse_bundle_only_args<I>(iter: &mut I) -> Result<Option<PathBuf>, UsageError>
-where
-    I: Iterator<Item = OsString>,
-{
-    let mut bundle: Option<PathBuf> = None;
-    while let Some(arg) = iter.next() {
-        if !try_parse_bundle_arg(&mut bundle, &arg, iter)? {
+#[derive(Default)]
+enum BundleSlot {
+    #[default]
+    None,
+    Flag(PathBuf),
+    Positional(PathBuf),
+}
+
+impl BundleSlot {
+    fn into_option(self) -> Option<PathBuf> {
+        match self {
+            Self::None => None,
+            Self::Flag(path) | Self::Positional(path) => Some(path),
+        }
+    }
+
+    fn try_parse_flag<I>(&mut self, arg: &OsStr, iter: &mut I) -> Result<bool, UsageError>
+    where
+        I: Iterator<Item = OsString>,
+    {
+        if arg == OsStr::new("--bundle") {
+            match self {
+                Self::Flag(_) => return Err(UsageError::DuplicateBundleFlag),
+                Self::Positional(pos) => {
+                    return Err(UsageError::ConflictingBundle {
+                        positional: pos.to_string_lossy().into_owned(),
+                    });
+                }
+                Self::None => {}
+            }
+            let Some(path) = iter.next() else {
+                return Err(UsageError::MissingBundlePath);
+            };
+            *self = Self::Flag(PathBuf::from(path));
+            return Ok(true);
+        }
+        if let Some(path) = strip_flag_equals_prefix(arg, "--bundle=").map(PathBuf::from) {
+            match self {
+                Self::Flag(_) => return Err(UsageError::DuplicateBundleFlag),
+                Self::Positional(pos) => {
+                    return Err(UsageError::ConflictingBundle {
+                        positional: pos.to_string_lossy().into_owned(),
+                    });
+                }
+                Self::None => {}
+            }
+            *self = Self::Flag(path);
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    fn assign_positional(&mut self, arg: OsString) -> Result<(), UsageError> {
+        if arg.as_encoded_bytes().starts_with(b"-") {
             return Err(UsageError::UnexpectedArgument {
                 argument: arg.to_string_lossy().into_owned(),
             });
         }
+        match self {
+            Self::None => {
+                *self = Self::Positional(PathBuf::from(arg));
+                Ok(())
+            }
+            Self::Flag(_) => Err(UsageError::ConflictingBundle {
+                positional: arg.to_string_lossy().into_owned(),
+            }),
+            Self::Positional(_) => Err(UsageError::ExtraPositionalArgument {
+                argument: arg.to_string_lossy().into_owned(),
+                expected: "at most one <bundle>",
+            }),
+        }
     }
-    Ok(bundle)
+}
+
+fn parse_bundle_only_args<I>(iter: &mut I) -> Result<Option<PathBuf>, UsageError>
+where
+    I: Iterator<Item = OsString>,
+{
+    let mut bundle = BundleSlot::None;
+    while let Some(arg) = iter.next() {
+        if bundle.try_parse_flag(&arg, iter)? {
+            continue;
+        }
+        bundle.assign_positional(arg)?;
+    }
+    Ok(bundle.into_option())
 }
 
 fn parse_format_args<I>(iter: &mut I) -> Result<Command, UsageError>
 where
     I: Iterator<Item = OsString>,
 {
-    let mut bundle: Option<PathBuf> = None;
+    let mut bundle = BundleSlot::None;
     let mut check = false;
 
     while let Some(arg) = iter.next() {
-        if try_parse_bundle_arg(&mut bundle, &arg, iter)? {
+        if bundle.try_parse_flag(&arg, iter)? {
             continue;
         }
         if arg == OsStr::new("--check") {
@@ -401,24 +483,25 @@ where
             }
             check = true;
         } else {
-            return Err(UsageError::UnexpectedArgument {
-                argument: arg.to_string_lossy().into_owned(),
-            });
+            bundle.assign_positional(arg)?;
         }
     }
 
-    Ok(Command::Format { bundle, check })
+    Ok(Command::Format {
+        bundle: bundle.into_option(),
+        check,
+    })
 }
 
 fn parse_find_args<I>(iter: &mut I) -> Result<Command, UsageError>
 where
     I: Iterator<Item = OsString>,
 {
-    let mut bundle: Option<PathBuf> = None;
+    let mut bundle = BundleSlot::None;
     let mut query = RawFindQuery::default();
 
     while let Some(arg) = iter.next() {
-        if try_parse_bundle_arg(&mut bundle, &arg, iter)? {
+        if bundle.try_parse_flag(&arg, iter)? {
             continue;
         }
         if let Some(tag) = take_utf8_flag_value(&arg, iter, "--tag", "--tag=")? {
@@ -453,13 +536,14 @@ where
             }
             query.stale = true;
         } else {
-            return Err(UsageError::UnexpectedArgument {
-                argument: arg.to_string_lossy().into_owned(),
-            });
+            bundle.assign_positional(arg)?;
         }
     }
 
-    Ok(Command::Find { bundle, query })
+    Ok(Command::Find {
+        bundle: bundle.into_option(),
+        query,
+    })
 }
 
 fn parse_links_args<I>(iter: &mut I) -> Result<Command, UsageError>
@@ -565,11 +649,11 @@ fn parse_index_args<I>(iter: &mut I) -> Result<Command, UsageError>
 where
     I: Iterator<Item = OsString>,
 {
-    let mut bundle: Option<PathBuf> = None;
+    let mut bundle = BundleSlot::None;
     let mut force = false;
 
     while let Some(arg) = iter.next() {
-        if try_parse_bundle_arg(&mut bundle, &arg, iter)? {
+        if bundle.try_parse_flag(&arg, iter)? {
             continue;
         }
         if arg == OsStr::new("--force") {
@@ -578,22 +662,23 @@ where
             }
             force = true;
         } else {
-            return Err(UsageError::UnexpectedArgument {
-                argument: arg.to_string_lossy().into_owned(),
-            });
+            bundle.assign_positional(arg)?;
         }
     }
 
-    Ok(Command::Index { bundle, force })
+    Ok(Command::Index {
+        bundle: bundle.into_option(),
+        force,
+    })
 }
 
 fn parse_search_args<I>(iter: &mut I) -> Result<Command, UsageError>
 where
     I: Iterator<Item = OsString>,
 {
-    let mut bundle: Option<PathBuf> = None;
+    let mut flag_bundle: Option<PathBuf> = None;
     let mut raw_limit: Option<String> = None;
-    let mut query_terms: Vec<String> = Vec::new();
+    let mut positionals: Vec<OsString> = Vec::new();
     let mut end_of_options = false;
 
     while let Some(arg) = iter.next() {
@@ -602,7 +687,7 @@ where
                 end_of_options = true;
                 continue;
             }
-            if try_parse_bundle_arg(&mut bundle, &arg, iter)? {
+            if try_parse_bundle_arg(&mut flag_bundle, &arg, iter)? {
                 continue;
             }
             if assign_single_utf8_flag(&mut raw_limit, &arg, iter, "--limit", "--limit=")? {
@@ -615,13 +700,7 @@ where
             }
         }
 
-        let term = arg
-            .into_string()
-            .map_err(|raw| UsageError::NonUtf8PositionalArgument {
-                name: "<query>",
-                value: raw.to_string_lossy().into_owned(),
-            })?;
-        query_terms.push(term);
+        positionals.push(arg);
     }
 
     // Validate `--limit` before `<query>` presence/emptiness so `invalid --limit` takes precedence
@@ -631,11 +710,35 @@ where
         None => DEFAULT_SEARCH_LIMIT,
     };
 
-    if query_terms.is_empty() {
+    let mut pos_iter = positionals.into_iter();
+    let Some(first) = pos_iter.next() else {
         return Err(UsageError::MissingQuery);
-    }
+    };
 
-    let query = query_terms.join(" ");
+    let (bundle, raw_query) = match pos_iter.next() {
+        None => (flag_bundle, first),
+        Some(second) => {
+            if let Some(extra) = pos_iter.next() {
+                return Err(UsageError::ExtraPositionalArgument {
+                    argument: extra.to_string_lossy().into_owned(),
+                    expected: "[<bundle>] <query>",
+                });
+            }
+            if flag_bundle.is_some() {
+                return Err(UsageError::ConflictingBundle {
+                    positional: first.to_string_lossy().into_owned(),
+                });
+            }
+            (Some(PathBuf::from(first)), second)
+        }
+    };
+
+    let query = raw_query
+        .into_string()
+        .map_err(|raw| UsageError::NonUtf8PositionalArgument {
+            name: "<query>",
+            value: raw.to_string_lossy().into_owned(),
+        })?;
     if query.chars().all(char::is_whitespace) {
         return Err(UsageError::WhitespaceOnlyQuery);
     }
@@ -826,6 +929,18 @@ mod tests {
                 bundle: Some(PathBuf::from("")),
             })
         );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "deadlinks", "docs"])),
+            Ok(Command::Deadlinks {
+                bundle: Some(PathBuf::from("docs")),
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "deadlinks", ""])),
+            Ok(Command::Deadlinks {
+                bundle: Some(PathBuf::from("")),
+            })
+        );
     }
 
     #[test]
@@ -856,6 +971,12 @@ mod tests {
             parse_args(os_args(&["okfq", "validate", "--bundle="])),
             Ok(Command::Validate {
                 bundle: Some(PathBuf::from("")),
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "validate", "docs"])),
+            Ok(Command::Validate {
+                bundle: Some(PathBuf::from("docs")),
             })
         );
     }
@@ -932,6 +1053,27 @@ mod tests {
                 check: false,
             })
         );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "format", "docs"])),
+            Ok(Command::Format {
+                bundle: Some(PathBuf::from("docs")),
+                check: false,
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "format", "--check", "docs"])),
+            Ok(Command::Format {
+                bundle: Some(PathBuf::from("docs")),
+                check: true,
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "format", "docs", "--check"])),
+            Ok(Command::Format {
+                bundle: Some(PathBuf::from("docs")),
+                check: true,
+            })
+        );
     }
 
     #[cfg(unix)]
@@ -967,6 +1109,16 @@ mod tests {
         assert_eq!(
             parse_args(vec![
                 OsString::from("okfq"),
+                OsString::from("deadlinks"),
+                raw_path.to_os_string(),
+            ]),
+            Ok(Command::Deadlinks {
+                bundle: Some(PathBuf::from(raw_path)),
+            })
+        );
+        assert_eq!(
+            parse_args(vec![
+                OsString::from("okfq"),
                 OsString::from("validate"),
                 OsString::from("--bundle"),
                 raw_path.to_os_string(),
@@ -980,6 +1132,16 @@ mod tests {
                 OsString::from("okfq"),
                 OsString::from("validate"),
                 raw_eq.to_os_string(),
+            ]),
+            Ok(Command::Validate {
+                bundle: Some(PathBuf::from(raw_path)),
+            })
+        );
+        assert_eq!(
+            parse_args(vec![
+                OsString::from("okfq"),
+                OsString::from("validate"),
+                raw_path.to_os_string(),
             ]),
             Ok(Command::Validate {
                 bundle: Some(PathBuf::from(raw_path)),
@@ -1003,6 +1165,18 @@ mod tests {
                 OsString::from("format"),
                 OsString::from("--check"),
                 raw_eq.to_os_string(),
+            ]),
+            Ok(Command::Format {
+                bundle: Some(PathBuf::from(raw_path)),
+                check: true,
+            })
+        );
+        assert_eq!(
+            parse_args(vec![
+                OsString::from("okfq"),
+                OsString::from("format"),
+                OsString::from("--check"),
+                raw_path.to_os_string(),
             ]),
             Ok(Command::Format {
                 bundle: Some(PathBuf::from(raw_path)),
@@ -1053,6 +1227,9 @@ mod tests {
             },
             UsageError::MissingBundlePath,
             UsageError::DuplicateBundleFlag,
+            UsageError::ConflictingBundle {
+                positional: "docs".into(),
+            },
             UsageError::DuplicateCheckFlag,
             UsageError::MissingFlagValue { flag: "--limit" },
             UsageError::DuplicateFlag { flag: "--force" },
@@ -1222,27 +1399,62 @@ mod tests {
             })
         );
         assert_eq!(
-            parse_args(os_args(&["okfq", "deadlinks", "extra"])),
-            Err(UsageError::UnexpectedArgument {
+            parse_args(os_args(&["okfq", "deadlinks", "docs", "extra"])),
+            Err(UsageError::ExtraPositionalArgument {
                 argument: "extra".into(),
+                expected: "at most one <bundle>",
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "validate", "docs", "extra"])),
+            Err(UsageError::ExtraPositionalArgument {
+                argument: "extra".into(),
+                expected: "at most one <bundle>",
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "format", "docs", "extra"])),
+            Err(UsageError::ExtraPositionalArgument {
+                argument: "extra".into(),
+                expected: "at most one <bundle>",
             })
         );
         assert_eq!(
             parse_args(os_args(&["okfq", "deadlinks", "--bundle", "docs", "extra"])),
-            Err(UsageError::UnexpectedArgument {
-                argument: "extra".into(),
+            Err(UsageError::ConflictingBundle {
+                positional: "extra".into(),
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "deadlinks", "docs", "--bundle", "other"])),
+            Err(UsageError::ConflictingBundle {
+                positional: "docs".into(),
             })
         );
         assert_eq!(
             parse_args(os_args(&["okfq", "validate", "--bundle", "docs", "extra"])),
-            Err(UsageError::UnexpectedArgument {
-                argument: "extra".into(),
+            Err(UsageError::ConflictingBundle {
+                positional: "extra".into(),
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "validate", "docs", "--bundle=other"])),
+            Err(UsageError::ConflictingBundle {
+                positional: "docs".into(),
             })
         );
         assert_eq!(
             parse_args(os_args(&["okfq", "format", "--bundle", "docs", "extra"])),
-            Err(UsageError::UnexpectedArgument {
-                argument: "extra".into(),
+            Err(UsageError::ConflictingBundle {
+                positional: "extra".into(),
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&[
+                "okfq", "format", "docs", "--check", "--bundle", "other"
+            ])),
+            Err(UsageError::ConflictingBundle {
+                positional: "docs".into(),
             })
         );
     }
@@ -1315,6 +1527,31 @@ mod tests {
                 },
             })
         );
+
+        // Positional `<bundle>` before, between, and after filter flags.
+        assert_eq!(
+            parse_args(os_args(&["okfq", "find", "./docs", "--type", "Behavior"])),
+            Ok(Command::Find {
+                bundle: Some(PathBuf::from("./docs")),
+                query: RawFindQuery {
+                    types: vec!["Behavior".into()],
+                    ..RawFindQuery::default()
+                },
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&[
+                "okfq", "find", "--tag", "okfq", "./docs", "--stale"
+            ])),
+            Ok(Command::Find {
+                bundle: Some(PathBuf::from("./docs")),
+                query: RawFindQuery {
+                    tags: vec!["okfq".into()],
+                    stale: true,
+                    ..RawFindQuery::default()
+                },
+            })
+        );
     }
 
     #[cfg(unix)]
@@ -1343,6 +1580,17 @@ mod tests {
                 OsString::from("okfq"),
                 OsString::from("find"),
                 raw_bundle_eq.to_os_string(),
+            ]),
+            Ok(Command::Find {
+                bundle: Some(PathBuf::from(raw_path)),
+                query: RawFindQuery::default(),
+            })
+        );
+        assert_eq!(
+            parse_args(vec![
+                OsString::from("okfq"),
+                OsString::from("find"),
+                raw_path.to_os_string(),
             ]),
             Ok(Command::Find {
                 bundle: Some(PathBuf::from(raw_path)),
@@ -1431,7 +1679,7 @@ mod tests {
             assert!(err.to_string().contains(flag));
         }
 
-        // Disallowed flags and positional arguments on find.
+        // Disallowed flags and conflicting/extra positional arguments on find.
         for (argv, bad_arg) in [
             (
                 vec!["okfq", "find", "--now", "2026-06-30T00:00:00Z"],
@@ -1441,7 +1689,15 @@ mod tests {
             (vec!["okfq", "find", "--regex=true"], "--regex=true"),
             (vec!["okfq", "find", "--stale=true"], "--stale=true"),
             (vec!["okfq", "find", "--json"], "--json"),
-            (vec!["okfq", "find", "extra-positional"], "extra-positional"),
+            (
+                vec!["okfq", "find", "--bundle", "docs", "extra-positional"],
+                "extra-positional",
+            ),
+            (
+                vec!["okfq", "find", "docs", "extra-positional"],
+                "extra-positional",
+            ),
+            (vec!["okfq", "find", "docs", "--bundle", "other"], "docs"),
             (vec!["okfq", "--stale", "find"], "--stale"),
         ] {
             let err = parse_args(os_args(&argv)).expect_err("disallowed find arg must fail");
@@ -2563,6 +2819,27 @@ mod tests {
                 force: false,
             })
         );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "index", "docs"])),
+            Ok(Command::Index {
+                bundle: Some(PathBuf::from("docs")),
+                force: false,
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "index", "docs", "--force"])),
+            Ok(Command::Index {
+                bundle: Some(PathBuf::from("docs")),
+                force: true,
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "index", "--force", "docs"])),
+            Ok(Command::Index {
+                bundle: Some(PathBuf::from("docs")),
+                force: true,
+            })
+        );
     }
 
     #[test]
@@ -2586,6 +2863,25 @@ mod tests {
             Err(UsageError::DuplicateBundleFlag)
         );
         assert_eq!(
+            parse_args(os_args(&["okfq", "index", "--bundle", "docs", "other"])),
+            Err(UsageError::ConflictingBundle {
+                positional: "other".into(),
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "index", "docs", "--bundle", "other"])),
+            Err(UsageError::ConflictingBundle {
+                positional: "docs".into(),
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "index", "docs", "extra"])),
+            Err(UsageError::ExtraPositionalArgument {
+                argument: "extra".into(),
+                expected: "at most one <bundle>",
+            })
+        );
+        assert_eq!(
             parse_args(os_args(&["okfq", "index", "--force", "--force"])),
             Err(UsageError::DuplicateFlag { flag: "--force" })
         );
@@ -2598,7 +2894,7 @@ mod tests {
             (vec!["okfq", "index", "--force=true"], "--force=true"),
             (vec!["okfq", "index", "-f"], "-f"),
             (vec!["okfq", "index", "--"], "--"),
-            (vec!["okfq", "index", "extra"], "extra"),
+            (vec!["okfq", "index", "docs", "extra"], "extra"),
             (vec!["okfq", "index", "--bundle", "docs", "extra"], "extra"),
             (vec!["okfq", "index", "--help", "--force"], "--force"),
             (vec!["okfq", "index", "--force", "--help"], "--help"),
@@ -2666,6 +2962,17 @@ mod tests {
                 force: true,
             })
         );
+        assert_eq!(
+            parse_args(vec![
+                OsString::from("okfq"),
+                OsString::from("index"),
+                raw_path.to_os_string(),
+            ]),
+            Ok(Command::Index {
+                bundle: Some(PathBuf::from(raw_path)),
+                force: false,
+            })
+        );
 
         let flag_err = parse_args(vec![
             OsString::from("okfq"),
@@ -2675,17 +2982,21 @@ mod tests {
         .expect_err("non-UTF-8 unknown flag must fail");
         assert!(matches!(flag_err, UsageError::UnexpectedArgument { .. }));
 
-        let pos_err = parse_args(vec![
+        let extra_err = parse_args(vec![
             OsString::from("okfq"),
             OsString::from("index"),
+            OsString::from("docs"),
             raw_path.to_os_string(),
         ])
-        .expect_err("non-UTF-8 positional must fail");
-        assert!(matches!(pos_err, UsageError::UnexpectedArgument { .. }));
+        .expect_err("non-UTF-8 extra positional must fail");
+        assert!(matches!(
+            extra_err,
+            UsageError::ExtraPositionalArgument { .. }
+        ));
     }
 
     #[test]
-    fn parses_search_with_flags_in_any_order_multi_term_query_and_double_dash() {
+    fn parses_search_with_flags_in_any_order_positional_bundle_and_double_dash() {
         assert_eq!(DEFAULT_SEARCH_LIMIT.get(), 20);
 
         assert_eq!(
@@ -2698,7 +3009,13 @@ mod tests {
         );
         assert_eq!(
             parse_args(os_args(&[
-                "okfq", "search", "--bundle", "./docs", "検索", "engine", "--limit", "5",
+                "okfq",
+                "search",
+                "--bundle",
+                "./docs",
+                "検索 engine",
+                "--limit",
+                "5",
             ])),
             Ok(Command::Search {
                 bundle: Some(PathBuf::from("./docs")),
@@ -2710,11 +3027,9 @@ mod tests {
             parse_args(os_args(&[
                 "okfq",
                 "search",
-                "検索",
+                "検索 engine bm25",
                 "--limit=1",
-                "engine",
                 "--bundle=./docs",
-                "bm25",
             ])),
             Ok(Command::Search {
                 bundle: Some(PathBuf::from("./docs")),
@@ -2722,10 +3037,54 @@ mod tests {
                 limit: NonZeroUsize::MIN,
             })
         );
+        // Positional `<bundle> <query>` in exact order with flags in any position.
+        assert_eq!(
+            parse_args(os_args(&["okfq", "search", "./docs", "validation"])),
+            Ok(Command::Search {
+                bundle: Some(PathBuf::from("./docs")),
+                query: "validation".into(),
+                limit: DEFAULT_SEARCH_LIMIT,
+            })
+        );
         assert_eq!(
             parse_args(os_args(&[
-                "okfq", "search", "--bundle", "./docs", "--limit", "20", "--", "--help", "-flag",
-                "--limit", "0",
+                "okfq",
+                "search",
+                "--limit",
+                "5",
+                "./docs",
+                "検索 engine",
+            ])),
+            Ok(Command::Search {
+                bundle: Some(PathBuf::from("./docs")),
+                query: "検索 engine".into(),
+                limit: NonZeroUsize::new(5).expect("5 is non-zero"),
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&[
+                "okfq",
+                "search",
+                "./docs",
+                "--limit=3",
+                "validation",
+            ])),
+            Ok(Command::Search {
+                bundle: Some(PathBuf::from("./docs")),
+                query: "validation".into(),
+                limit: NonZeroUsize::new(3).expect("3 is non-zero"),
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&[
+                "okfq",
+                "search",
+                "--bundle",
+                "./docs",
+                "--limit",
+                "20",
+                "--",
+                "--help -flag --limit 0",
             ])),
             Ok(Command::Search {
                 bundle: Some(PathBuf::from("./docs")),
@@ -2742,16 +3101,16 @@ mod tests {
             })
         );
         assert_eq!(
-            parse_args(os_args(&["okfq", "search", "foo", "--", "-bar"])),
+            parse_args(os_args(&["okfq", "search", "docs", "--", "-bar"])),
             Ok(Command::Search {
-                bundle: None,
-                query: "foo -bar".into(),
+                bundle: Some(PathBuf::from("docs")),
+                query: "-bar".into(),
                 limit: DEFAULT_SEARCH_LIMIT,
             })
         );
         // Punctuation and special characters are preserved verbatim as plain-text query.
         assert_eq!(
-            parse_args(os_args(&["okfq", "search", "title:foo", "(a OR b)", "!!!"])),
+            parse_args(os_args(&["okfq", "search", "title:foo (a OR b) !!!"])),
             Ok(Command::Search {
                 bundle: None,
                 query: "title:foo (a OR b) !!!".into(),
@@ -2818,19 +3177,64 @@ mod tests {
             assert!(err.to_string().contains("<query>"));
         }
 
-        // Whitespace-only query (ASCII and Unicode whitespace).
+        // Whitespace-only query (ASCII and Unicode whitespace, with 1 or 2 positionals).
         for argv in [
             vec!["okfq", "search", ""],
             vec!["okfq", "search", "   "],
             vec!["okfq", "search", "\t\n\r"],
             vec!["okfq", "search", "\u{3000}"],
-            vec!["okfq", "search", "", "  ", "\u{3000}"],
+            vec!["okfq", "search", "docs", "   "],
             vec!["okfq", "search", "--", "   "],
         ] {
             let err = parse_args(os_args(&argv)).expect_err("whitespace-only query must fail");
             assert_eq!(err, UsageError::WhitespaceOnlyQuery);
             assert!(err.to_string().contains("<query>"));
         }
+
+        // Conflict between `--bundle` and positional `<bundle>` (2 positionals + `--bundle`).
+        assert_eq!(
+            parse_args(os_args(&[
+                "okfq",
+                "search",
+                "--bundle",
+                "docs",
+                "docs",
+                "validation",
+            ])),
+            Err(UsageError::ConflictingBundle {
+                positional: "docs".into(),
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&[
+                "okfq",
+                "search",
+                "docs",
+                "validation",
+                "--bundle=other",
+            ])),
+            Err(UsageError::ConflictingBundle {
+                positional: "docs".into(),
+            })
+        );
+
+        // Three or more positional arguments.
+        assert_eq!(
+            parse_args(os_args(&["okfq", "search", "docs", "foo", "bar"])),
+            Err(UsageError::ExtraPositionalArgument {
+                argument: "bar".into(),
+                expected: "[<bundle>] <query>",
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&[
+                "okfq", "search", "--bundle", "docs", "foo", "bar", "baz"
+            ])),
+            Err(UsageError::ExtraPositionalArgument {
+                argument: "baz".into(),
+                expected: "[<bundle>] <query>",
+            })
+        );
 
         // Missing values and duplicate single-occurrence flags.
         assert_eq!(
@@ -2932,6 +3336,35 @@ mod tests {
                 limit: DEFAULT_SEARCH_LIMIT,
             })
         );
+        // Positional `<bundle> <query>` preserves non-UTF-8 `<bundle>` bytes.
+        assert_eq!(
+            parse_args(vec![
+                OsString::from("okfq"),
+                OsString::from("search"),
+                raw_path.to_os_string(),
+                OsString::from("term"),
+            ]),
+            Ok(Command::Search {
+                bundle: Some(PathBuf::from(raw_path)),
+                query: "term".into(),
+                limit: DEFAULT_SEARCH_LIMIT,
+            })
+        );
+        // Non-UTF-8 `<query>` in 2-positional form still fails.
+        let pos_query_err = parse_args(vec![
+            OsString::from("okfq"),
+            OsString::from("search"),
+            OsString::from("docs"),
+            raw_path.to_os_string(),
+        ])
+        .expect_err("non-UTF-8 <query> in 2-positional form must fail");
+        assert!(matches!(
+            pos_query_err,
+            UsageError::NonUtf8PositionalArgument {
+                name: "<query>",
+                ..
+            }
+        ));
 
         let limit_err = parse_args(vec![
             OsString::from("okfq"),

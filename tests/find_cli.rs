@@ -350,7 +350,6 @@ fn invalid_filter_arguments_exit_2_from_cli_alone_for_explicit_and_omitted_bundl
             &["--trust"],
         ),
         (&["--stale", "--stale"], &["--stale"]),
-        (&["extra-positional"], &["extra-positional"]),
     ];
 
     let before = fingerprint_tree(&bundle_dir);
@@ -360,6 +359,44 @@ fn invalid_filter_arguments_exit_2_from_cli_alone_for_explicit_and_omitted_bundl
 
         let omitted = run_find_omitted(&bundle_dir, filter_args);
         assert_operational_error(&omitted, expected_needles);
+    }
+
+    // Extra positional argument (`docs extra-positional`) produces a two-line usage diagnostic.
+    let extra_pos = run_find_omitted(&bundle_dir, &["docs", "extra-positional"]);
+    assert_operational_error(
+        &extra_pos,
+        &[
+            "extra-positional",
+            "at most one <bundle>",
+            "Run 'okfq help' for the full synopsis, or 'okfq help <subcommand>' for details.",
+        ],
+    );
+    assert_eq!(extra_pos.stderr.lines().count(), 2);
+
+    // Passing both `--bundle` and a positional `<bundle>` produces a two-line usage diagnostic.
+    for args in [
+        vec![
+            OsStr::new("find"),
+            OsStr::new("--bundle"),
+            bundle_dir.as_os_str(),
+            OsStr::new("extra-positional"),
+        ],
+        vec![
+            OsStr::new("find"),
+            bundle_dir.as_os_str(),
+            OsStr::new("--bundle"),
+            bundle_dir.as_os_str(),
+        ],
+    ] {
+        let conflict = run_okfq(args, None);
+        assert_operational_error(
+            &conflict,
+            &[
+                "cannot specify both --bundle",
+                "Run 'okfq help' for the full synopsis, or 'okfq help <subcommand>' for details.",
+            ],
+        );
+        assert_eq!(conflict.stderr.lines().count(), 2);
     }
 
     // Duplicate `--bundle` and missing `--bundle` value on `find`.
@@ -1442,4 +1479,32 @@ fn repository_docs_bundle_succeeds_for_unfiltered_and_filtered_explicit_and_omit
 
     let after = fingerprint_tree(&docs_dir);
     assert_eq!(after, before, "querying docs/ must never mutate docs/");
+}
+
+#[test]
+fn positional_bundle_works_before_between_and_after_find_flags() {
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let expected = &["behaviors/find.md"];
+
+    assert_sorted_concept_paths(
+        &run_okfq(
+            ["find", "docs", "--type", "Behavior", "--tag", "find"],
+            Some(&repo_root),
+        ),
+        expected,
+    );
+    assert_sorted_concept_paths(
+        &run_okfq(
+            ["find", "--type", "Behavior", "docs", "--tag", "find"],
+            Some(&repo_root),
+        ),
+        expected,
+    );
+    assert_sorted_concept_paths(
+        &run_okfq(
+            ["find", "--type", "Behavior", "--tag", "find", "docs"],
+            Some(&repo_root),
+        ),
+        expected,
+    );
 }

@@ -1611,3 +1611,234 @@ fn repository_docs_bundle_produces_expected_toc_across_depths_and_subdirs() {
         "running okfq toc against docs/ must never mutate docs/"
     );
 }
+
+#[test]
+fn host_path_resolution_inside_and_outside_bundle_preserves_containment_and_case_sensitivity() {
+    let temp = TempDir::new("toc-host-paths");
+    let bundle_dir = temp.child("docs");
+    let outside_dir = temp.child("outside");
+
+    populate_nested_hierarchy(&bundle_dir);
+    write_file(
+        &bundle_dir.join(".hidden/secret.md"),
+        concept_doc(Some("\"Hidden\""), None),
+    );
+    write_file(
+        &outside_dir.join("external.md"),
+        concept_doc(Some("\"External\""), None),
+    );
+    write_file(&outside_dir.join("bad.md"), [0xff_u8, 0xfe]);
+
+    #[cfg(unix)]
+    {
+        symlink(&outside_dir, &bundle_dir.join("ext-dir"));
+        symlink(
+            bundle_dir.join("constraints"),
+            &bundle_dir.join("constraints-link"),
+        );
+    }
+
+    let canonical_bundle = std::fs::canonicalize(&bundle_dir)
+        .expect("bundle canonicalizes")
+        .display()
+        .to_string();
+    let expected_constraints = run_toc_bundle(&bundle_dir, &["constraints"]);
+    let expected_root = run_toc_bundle(&bundle_dir, &[]);
+    let abs_constraints = bundle_dir.join("constraints");
+    let canon_constraints =
+        std::fs::canonicalize(&abs_constraints).expect("constraints canonicalizes");
+
+    // 1. Host-relative and host-absolute paths to a subdirectory inside the bundle resolve.
+    for out in [
+        run_okfq(
+            ["toc", "--bundle", "docs", "docs/constraints"],
+            Some(temp.path()),
+        ),
+        run_okfq(
+            ["toc", "--bundle", "docs", "./docs/constraints/"],
+            Some(temp.path()),
+        ),
+        run_okfq(
+            [
+                OsStr::new("toc"),
+                OsStr::new("--bundle"),
+                bundle_dir.as_os_str(),
+                abs_constraints.as_os_str(),
+            ],
+            None,
+        ),
+        run_okfq(
+            [
+                OsStr::new("toc"),
+                OsStr::new("--bundle"),
+                bundle_dir.as_os_str(),
+                canon_constraints.as_os_str(),
+            ],
+            None,
+        ),
+    ] {
+        assert_nested_toc(&out, &expected_constraints.stdout);
+    }
+
+    // 2. Host path resolving to the bundle root itself renders the full bundle TOC.
+    for out in [
+        run_okfq(["toc", "--bundle", "docs", "docs"], Some(temp.path())),
+        run_okfq(["toc", "--bundle", "docs", "docs/"], Some(temp.path())),
+        run_okfq(
+            [
+                OsStr::new("toc"),
+                OsStr::new("--bundle"),
+                bundle_dir.as_os_str(),
+                bundle_dir.as_os_str(),
+            ],
+            None,
+        ),
+    ] {
+        assert_nested_toc(&out, &expected_root.stdout);
+    }
+
+    // 3. Case-mismatched host path, host path to a file, and host path to a dot-path fail cleanly.
+    assert_operational_error(
+        &run_okfq(
+            ["toc", "--bundle", "docs", "docs/Constraints"],
+            Some(temp.path()),
+        ),
+        &["docs/Constraints", "no in-bundle directory"],
+    );
+    assert_operational_error(
+        &run_okfq(
+            [
+                "toc",
+                "--bundle",
+                "docs",
+                "docs/constraints/local/rust-toolset.md",
+            ],
+            Some(temp.path()),
+        ),
+        &["docs/constraints/local/rust-toolset.md", "file"],
+    );
+    assert_operational_error(
+        &run_okfq(
+            ["toc", "--bundle", "docs", "docs/.hidden"],
+            Some(temp.path()),
+        ),
+        &["docs/.hidden", "dot-path"],
+    );
+
+    // 4. Host paths outside the canonical bundle root are rejected naming the bundle root.
+    let abs_outside_missing = outside_dir.join("missing");
+    for (args, expected_operand) in [
+        (
+            vec![
+                OsString::from("toc"),
+                OsString::from("--bundle"),
+                OsString::from("docs"),
+                OsString::from("outside"),
+            ],
+            "outside".to_owned(),
+        ),
+        (
+            vec![
+                OsString::from("toc"),
+                OsString::from("--bundle"),
+                bundle_dir.as_os_str().to_os_string(),
+                outside_dir.as_os_str().to_os_string(),
+            ],
+            outside_dir.display().to_string(),
+        ),
+        (
+            vec![
+                OsString::from("toc"),
+                OsString::from("--bundle"),
+                bundle_dir.as_os_str().to_os_string(),
+                abs_outside_missing.as_os_str().to_os_string(),
+            ],
+            abs_outside_missing.display().to_string(),
+        ),
+    ] {
+        let out = run_okfq(args, Some(temp.path()));
+        assert_operational_error(
+            &out,
+            &[
+                &expected_operand,
+                "outside the bundle root",
+                &canonical_bundle,
+            ],
+        );
+    }
+
+    // 5. Symlink containment: in-bundle symlink resolves, external symlink is rejected naming root.
+    #[cfg(unix)]
+    {
+        let in_sym = run_okfq(
+            ["toc", "--bundle", "docs", "docs/constraints-link"],
+            Some(temp.path()),
+        );
+        assert_nested_toc(&in_sym, &expected_constraints.stdout);
+
+        for ext_host in ["docs/ext-dir", "docs/ext-dir/nested"] {
+            let ext_out = run_okfq(["toc", "--bundle", "docs", ext_host], Some(temp.path()));
+            assert_operational_error(
+                &ext_out,
+                &[ext_host, "outside the bundle root", &canonical_bundle],
+            );
+        }
+    }
+
+    // 6. Bundle located beneath a dot-prefixed parent directory resolves host paths cleanly.
+    let dot_parent_bundle = temp.child(".dot-parent/docs");
+    populate_nested_hierarchy(&dot_parent_bundle);
+    let dot_parent_abs = dot_parent_bundle.join("constraints");
+    assert_nested_toc(
+        &run_okfq(
+            [
+                OsStr::new("toc"),
+                OsStr::new("--bundle"),
+                dot_parent_bundle.as_os_str(),
+                dot_parent_abs.as_os_str(),
+            ],
+            None,
+        ),
+        &expected_constraints.stdout,
+    );
+    assert_nested_toc(
+        &run_okfq(
+            [
+                "toc",
+                "--bundle",
+                ".dot-parent/docs",
+                ".dot-parent/docs/constraints",
+            ],
+            Some(temp.path()),
+        ),
+        &expected_constraints.stdout,
+    );
+
+    // 7. Dogfood host-relative and absolute paths against repository `docs/`.
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let dogfood_rel = run_okfq(
+        [
+            "toc",
+            "--bundle",
+            "docs",
+            "docs/constraints",
+            "--depth",
+            "0",
+        ],
+        Some(&repo_root),
+    );
+    assert_nested_toc(&dogfood_rel, "- specifications/\n");
+
+    let dogfood_abs = run_okfq(
+        [
+            OsStr::new("toc"),
+            OsStr::new("--bundle"),
+            OsStr::new("docs"),
+            repo_root.join("docs/constraints").as_os_str(),
+            OsStr::new("--depth"),
+            OsStr::new("0"),
+        ],
+        Some(&repo_root),
+    );
+    assert_nested_toc(&dogfood_abs, "- specifications/\n");
+}

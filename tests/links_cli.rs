@@ -1748,3 +1748,294 @@ fn repository_docs_bundle_traverses_check_deadlinks_with_all_directions_and_dept
     let after = fingerprint_tree(&docs_dir);
     assert_eq!(after, before, "querying docs/ must never mutate docs/");
 }
+
+#[test]
+fn host_path_resolution_inside_and_outside_bundle_and_concept_hint_text() {
+    const CONCEPT_HINT: &str =
+        "Run 'okfq toc' to list concepts, or 'okfq find' to search by type or field.";
+
+    let temp = TempDir::new("links-host-paths");
+    let bundle_dir = temp.child("docs");
+    let outside_dir = temp.child("outside");
+
+    write_file(
+        &bundle_dir.join("use-cases/validate-bundle.md"),
+        concept_doc("See [actor](../actors/developer.md)."),
+    );
+    write_file(
+        &bundle_dir.join("actors/developer.md"),
+        concept_doc("# Developer"),
+    );
+    write_file(&bundle_dir.join("index.md"), "# Root Index\n");
+    write_file(&bundle_dir.join("log.md"), "# Log\n");
+    write_file(&bundle_dir.join("README.md"), "# Plain Readme\n");
+    write_file(
+        &bundle_dir.join(".hidden/secret.md"),
+        concept_doc("# Hidden"),
+    );
+    write_file(&outside_dir.join("external.md"), concept_doc("# External"));
+    // Unreadable / non-UTF-8 file outside the bundle proves external files are never read.
+    write_file(&outside_dir.join("bad.md"), [0xff_u8, 0xfe]);
+
+    #[cfg(unix)]
+    {
+        symlink(
+            outside_dir.join("external.md"),
+            &bundle_dir.join("ext-file.md"),
+        );
+        symlink(&outside_dir, &bundle_dir.join("ext-dir"));
+        symlink(
+            bundle_dir.join("use-cases/validate-bundle.md"),
+            &bundle_dir.join("alias.md"),
+        );
+    }
+
+    let canonical_bundle = std::fs::canonicalize(&bundle_dir)
+        .expect("bundle canonicalizes")
+        .display()
+        .to_string();
+    let before_bundle = fingerprint_tree(&bundle_dir);
+    let before_outside = fingerprint_tree(&outside_dir);
+
+    // 1. Host-relative path (`docs/use-cases/validate-bundle.md`), `./docs/...`, host-relative
+    //    without `.md`, and shell-completed absolute path all resolve identically to Concept ID.
+    let abs_concept = bundle_dir.join("use-cases/validate-bundle.md");
+    let canon_concept = std::fs::canonicalize(&abs_concept).expect("concept path canonicalizes");
+    for output in [
+        run_okfq(
+            [
+                "links",
+                "--bundle",
+                "docs",
+                "docs/use-cases/validate-bundle.md",
+            ],
+            Some(temp.path()),
+        ),
+        run_okfq(
+            [
+                "links",
+                "--bundle",
+                "docs",
+                "./docs/use-cases/validate-bundle.md",
+            ],
+            Some(temp.path()),
+        ),
+        run_okfq(
+            [
+                "links",
+                "--bundle",
+                "docs",
+                "docs/use-cases/validate-bundle",
+            ],
+            Some(temp.path()),
+        ),
+        run_okfq(
+            [
+                OsStr::new("links"),
+                OsStr::new("--bundle"),
+                bundle_dir.as_os_str(),
+                abs_concept.as_os_str(),
+            ],
+            None,
+        ),
+        run_okfq(
+            [
+                OsStr::new("links"),
+                OsStr::new("--bundle"),
+                bundle_dir.as_os_str(),
+                canon_concept.as_os_str(),
+            ],
+            None,
+        ),
+    ] {
+        assert_sorted_concept_paths(&output, &["actors/developer.md"]);
+    }
+
+    // 2. Host path inside bundle pointing to reserved (`index.md`, `log.md`), non-concept
+    //    (`README.md`), directory (`docs/use-cases`), or missing target emits the discovery hint.
+    for (operand, expected_reason) in [
+        ("docs/index.md", "reserved file"),
+        ("docs/log.md", "reserved file"),
+        ("docs/README.md", "not a concept"),
+        ("docs/use-cases", "directory"),
+        ("docs/use-cases/missing.md", "no in-bundle concept"),
+        ("docs/use-cases/Validate-Bundle.md", "no in-bundle concept"),
+    ] {
+        let out = run_okfq(["links", "--bundle", "docs", operand], Some(temp.path()));
+        assert_operational_error(&out, &[operand, expected_reason, CONCEPT_HINT]);
+    }
+
+    // 3. Bundle-relative reserved, non-concept, and missing targets also carry the discovery hint.
+    for operand in ["index.md", "log.md", "README.md", "no-such-concept"] {
+        let out = run_links_bundle(&bundle_dir, operand, &[]);
+        assert_operational_error(&out, &[operand, CONCEPT_HINT]);
+    }
+
+    // 4. Host path to dot-path inside bundle is rejected as dot-path.
+    let dot_out = run_okfq(
+        ["links", "--bundle", "docs", "docs/.hidden/secret.md"],
+        Some(temp.path()),
+    );
+    assert_operational_error(&dot_out, &["docs/.hidden/secret.md", "dot-path"]);
+
+    // 5. Host paths outside the canonical bundle root (relative, absolute, nonexistent under
+    //    existing outside dir) are rejected naming the canonical bundle root without reading them.
+    let abs_outside = outside_dir.join("external.md");
+    let abs_outside_bad = outside_dir.join("bad.md");
+    let abs_outside_missing = outside_dir.join("missing.md");
+    for (args, expected_operand) in [
+        (
+            vec![
+                OsString::from("links"),
+                OsString::from("--bundle"),
+                OsString::from("docs"),
+                OsString::from("outside/external.md"),
+            ],
+            "outside/external.md".to_owned(),
+        ),
+        (
+            vec![
+                OsString::from("links"),
+                OsString::from("--bundle"),
+                bundle_dir.as_os_str().to_os_string(),
+                abs_outside.as_os_str().to_os_string(),
+            ],
+            abs_outside.display().to_string(),
+        ),
+        (
+            vec![
+                OsString::from("links"),
+                OsString::from("--bundle"),
+                bundle_dir.as_os_str().to_os_string(),
+                abs_outside_bad.as_os_str().to_os_string(),
+            ],
+            abs_outside_bad.display().to_string(),
+        ),
+        (
+            vec![
+                OsString::from("links"),
+                OsString::from("--bundle"),
+                bundle_dir.as_os_str().to_os_string(),
+                abs_outside_missing.as_os_str().to_os_string(),
+            ],
+            abs_outside_missing.display().to_string(),
+        ),
+    ] {
+        let out = run_okfq(args, Some(temp.path()));
+        assert_operational_error(
+            &out,
+            &[
+                &expected_operand,
+                "outside the bundle root",
+                &canonical_bundle,
+            ],
+        );
+        assert!(
+            !out.stderr.contains(CONCEPT_HINT),
+            "outside-bundle diagnostic should not include concept hint: {:?}",
+            out.stderr
+        );
+    }
+
+    // 6. Symlink containment: in-bundle symlink resolves, external symlink is rejected naming root.
+    #[cfg(unix)]
+    {
+        let in_sym = run_okfq(
+            ["links", "--bundle", "docs", "docs/alias.md"],
+            Some(temp.path()),
+        );
+        assert_sorted_concept_paths(&in_sym, &["actors/developer.md"]);
+
+        for ext_host in [
+            "docs/ext-file.md",
+            "docs/ext-file",
+            "docs/ext-dir/external.md",
+            "docs/ext-dir/bad.md",
+            "docs/ext-dir/missing.md",
+        ] {
+            let ext_out = run_okfq(["links", "--bundle", "docs", ext_host], Some(temp.path()));
+            assert_operational_error(
+                &ext_out,
+                &[ext_host, "outside the bundle root", &canonical_bundle],
+            );
+        }
+    }
+
+    // 7. Bundle located beneath a dot-prefixed parent directory resolves host paths cleanly.
+    let dot_parent_bundle = temp.child(".dot-parent/docs");
+    write_file(
+        &dot_parent_bundle.join("use-cases/validate-bundle.md"),
+        concept_doc("See [actor](../actors/developer.md)."),
+    );
+    write_file(
+        &dot_parent_bundle.join("actors/developer.md"),
+        concept_doc("# Developer"),
+    );
+    let dot_parent_abs = dot_parent_bundle.join("use-cases/validate-bundle.md");
+    assert_sorted_concept_paths(
+        &run_okfq(
+            [
+                OsStr::new("links"),
+                OsStr::new("--bundle"),
+                dot_parent_bundle.as_os_str(),
+                dot_parent_abs.as_os_str(),
+            ],
+            None,
+        ),
+        &["actors/developer.md"],
+    );
+    assert_sorted_concept_paths(
+        &run_okfq(
+            [
+                "links",
+                "--bundle",
+                ".dot-parent/docs",
+                ".dot-parent/docs/use-cases/validate-bundle.md",
+            ],
+            Some(temp.path()),
+        ),
+        &["actors/developer.md"],
+    );
+
+    // 8. Dogfood host-relative and absolute paths against repository `docs/`.
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let dogfood = run_okfq(
+        [
+            "links",
+            "--bundle",
+            "docs",
+            "docs/use-cases/validate-bundle.md",
+        ],
+        Some(&repo_root),
+    );
+    assert_eq!(dogfood.code, Some(0));
+    assert!(dogfood.stdout.contains("behaviors/validate.md\n"));
+    assert!(dogfood.stderr.is_empty());
+
+    let dogfood_abs = run_okfq(
+        [
+            OsStr::new("links"),
+            OsStr::new("--bundle"),
+            OsStr::new("docs"),
+            repo_root
+                .join("docs/use-cases/validate-bundle.md")
+                .as_os_str(),
+        ],
+        Some(&repo_root),
+    );
+    assert_eq!(dogfood_abs.code, Some(0));
+    assert_eq!(dogfood_abs.stdout, dogfood.stdout);
+    assert!(dogfood_abs.stderr.is_empty());
+
+    let dogfood_index = run_okfq(
+        ["links", "--bundle", "docs", "docs/index.md"],
+        Some(&repo_root),
+    );
+    assert_operational_error(
+        &dogfood_index,
+        &["docs/index.md", "reserved file", CONCEPT_HINT],
+    );
+
+    assert_eq!(fingerprint_tree(&bundle_dir), before_bundle);
+    assert_eq!(fingerprint_tree(&outside_dir), before_outside);
+}

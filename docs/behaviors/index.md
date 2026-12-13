@@ -24,8 +24,10 @@ The tables below are the single source of truth for the shared state factors and
 | `existing directory`                               | `--bundle <path>` resolves to an existing directory used as the bundle root.                                                                          |
 | `omitted`                                          | `--bundle` is omitted and the current working directory (`.`) resolves to an existing directory used as the bundle root (equivalent to `--bundle .`). |
 | `omitted (unresolvable current working directory)` | `--bundle` is omitted and the current working directory cannot be resolved (for example, a removed or inaccessible current working directory).        |
-| `missing path`                                     | `--bundle <path>` does not exist.                                                                                                                     |
-| `non-directory path`                               | `--bundle <path>` exists and is not a directory (such as a regular file).                                                                             |
+| `missing path`                                     | `--bundle <path>` (or positional `<bundle>` where supported) does not exist.                                                                          |
+| `non-directory path`                               | `--bundle <path>` (or positional `<bundle>` where supported) exists and is not a directory (such as a regular file).                                  |
+
+- `deadlinks`, `validate`, `format`, `find`, `build-index`, and `search` narrow `--bundle path` with `positional existing directory` (optional positional `<bundle>` equivalent to `--bundle <path>`) and `conflicting --bundle and positional <bundle>` (passing both forms); `links` and `toc` accept `--bundle <path>` only because their positional slots are `<concept>` and `<subdir>`.
 
 ### State factor: `bundle content`
 

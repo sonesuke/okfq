@@ -267,8 +267,16 @@ fn invalid_cli_usage_exits_2_without_panicking() {
             &["unexpected argument", "--unknown"],
         ),
         (
-            &["deadlinks", "extra-positional"],
-            &["unexpected argument", "extra-positional"],
+            &["deadlinks", "--bundle", "docs", "extra-positional"],
+            &["cannot specify both --bundle", "extra-positional"],
+        ),
+        (
+            &["deadlinks", "docs", "--bundle", "other"],
+            &["cannot specify both --bundle", "docs"],
+        ),
+        (
+            &["deadlinks", "docs", "extra-positional"],
+            &["extra-positional", "at most one <bundle>"],
         ),
         (&["deadlinks", "--bundle", ""], &["--bundle path"]),
     ];
@@ -898,4 +906,47 @@ fn reports_path_line_format_without_column_for_crlf_frontmatter_and_fullwidth_li
             "concepts/search.md:8: markdown link: nope-b.md",
         ],
     );
+}
+
+#[test]
+fn positional_bundle_matches_explicit_bundle_and_rejects_conflict_with_two_line_diagnostic() {
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    assert_no_findings(&run_okfq(["deadlinks", "docs"], Some(&repo_root)));
+
+    let temp = TempDir::new("cli-positional-bundle");
+    let bundle_dir = temp.child("bundle");
+    write_file(&bundle_dir.join("index.md"), "See [broken](missing.md).\n");
+
+    let explicit = run_deadlinks_bundle(&bundle_dir);
+    let positional = run_okfq([OsStr::new("deadlinks"), bundle_dir.as_os_str()], None);
+    assert_eq!(positional.code, explicit.code);
+    assert_eq!(positional.stdout, explicit.stdout);
+    assert_eq!(positional.stderr, explicit.stderr);
+
+    // Missing positional bundle exits 2 naming the path.
+    let missing = temp.child("no-such");
+    let missing_out = run_okfq([OsStr::new("deadlinks"), missing.as_os_str()], None);
+    assert_operational_error(
+        &missing_out,
+        &["--bundle path", &missing.display().to_string()],
+    );
+
+    // Passing both `--bundle` and positional `<bundle>` produces a two-line usage diagnostic.
+    let conflict = run_okfq(
+        [
+            OsStr::new("deadlinks"),
+            OsStr::new("--bundle"),
+            bundle_dir.as_os_str(),
+            bundle_dir.as_os_str(),
+        ],
+        None,
+    );
+    assert_operational_error(
+        &conflict,
+        &[
+            "cannot specify both --bundle",
+            "Run 'okfq help' for the full synopsis, or 'okfq help <subcommand>' for details.",
+        ],
+    );
+    assert_eq!(conflict.stderr.lines().count(), 2);
 }

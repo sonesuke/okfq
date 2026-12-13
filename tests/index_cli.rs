@@ -392,7 +392,19 @@ fn invalid_usage_exits_2_for_explicit_and_omitted_bundle_without_panicking() {
             ],
             "extra",
         ),
-        (vec!["index".into(), "extra".into()], "extra"),
+        (
+            vec![
+                "index".into(),
+                bundle_str.clone(),
+                "--bundle".into(),
+                bundle_str.clone(),
+            ],
+            "cannot specify both --bundle",
+        ),
+        (
+            vec!["index".into(), bundle_str.clone(), "extra".into()],
+            "extra",
+        ),
         (vec!["index".into(), "--bundle".into()], "--bundle"),
         (
             vec!["index".into(), "--force".into(), "--bundle".into()],
@@ -441,8 +453,16 @@ fn invalid_usage_exits_2_for_explicit_and_omitted_bundle_without_panicking() {
             &["--bad-", "okfq help"],
         );
         assert_operational_error(
-            &run_okfq([OsStr::new("index"), raw_pos], Some(&bundle_dir), &cache),
+            &run_okfq(
+                [OsStr::new("index"), bundle_dir.as_os_str(), raw_pos],
+                Some(&bundle_dir),
+                &cache,
+            ),
             &["pos-", "okfq help"],
+        );
+        assert_operational_error(
+            &run_okfq([OsStr::new("index"), raw_bundle], Some(&bundle_dir), &cache),
+            &["--bundle path"],
         );
         assert_operational_error(
             &run_okfq(
@@ -1707,4 +1727,64 @@ fn broken_stdout_reports_operational_error_without_panicking_and_other_commands_
         assert!(out.stdout.is_empty());
         assert!(out.stderr.is_empty());
     }
+}
+
+#[test]
+fn positional_bundle_builds_skips_and_force_rebuilds_and_rejects_conflict() {
+    let temp = TempDir::new("index-cli-positional-bundle");
+    let cache = IsolatedCache::new(&temp);
+    let bundle_dir = temp.child("bundle");
+    populate_mixed_bundle(&bundle_dir);
+    let expected_idx = cache.expected_index_dir(&bundle_dir);
+
+    // First build using positional `<bundle>`.
+    let built = run_okfq([OsStr::new("index"), bundle_dir.as_os_str()], None, &cache);
+    assert_index_built(&built, 3, &expected_idx);
+
+    // Second run using positional `<bundle>` skips rebuilding.
+    let noop = run_okfq([OsStr::new("index"), bundle_dir.as_os_str()], None, &cache);
+    assert_already_up_to_date(&noop, 3, &expected_idx);
+
+    // `--force` works both before and after positional `<bundle>`.
+    let force_before = run_okfq(
+        [
+            OsStr::new("index"),
+            OsStr::new("--force"),
+            bundle_dir.as_os_str(),
+        ],
+        None,
+        &cache,
+    );
+    assert_index_built(&force_before, 3, &expected_idx);
+
+    let force_after = run_okfq(
+        [
+            OsStr::new("index"),
+            bundle_dir.as_os_str(),
+            OsStr::new("--force"),
+        ],
+        None,
+        &cache,
+    );
+    assert_index_built(&force_after, 3, &expected_idx);
+
+    // Passing both `--bundle` and positional `<bundle>` exits 2 with a two-line diagnostic.
+    let conflict = run_okfq(
+        [
+            OsStr::new("index"),
+            OsStr::new("--bundle"),
+            bundle_dir.as_os_str(),
+            bundle_dir.as_os_str(),
+        ],
+        None,
+        &cache,
+    );
+    assert_operational_error(
+        &conflict,
+        &[
+            "cannot specify both --bundle",
+            "Run 'okfq help' for the full synopsis, or 'okfq help <subcommand>' for details.",
+        ],
+    );
+    assert_eq!(conflict.stderr.lines().count(), 2);
 }

@@ -1,10 +1,11 @@
-//! Thin CLI adapter wiring `okfq deadlinks [--bundle <path>]`, `okfq validate [--bundle <path>]`,
-//! `okfq format [--bundle <path>] [--check]`,
-//! `okfq find [--bundle <path>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale]`,
+//! Thin CLI adapter wiring `okfq deadlinks [--bundle <path> | <bundle>]`,
+//! `okfq validate [--bundle <path> | <bundle>]`,
+//! `okfq format [--bundle <path> | <bundle>] [--check]`,
+//! `okfq find [--bundle <path> | <bundle>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale]`,
 //! `okfq links [--bundle <path>] <concept> [--depth <n>] [--direction <dir>] [--edge <kind>]`,
 //! `okfq toc [--bundle <path>] [<subdir>] [--depth <n>]`,
-//! `okfq index [--bundle <path>] [--force]`,
-//! `okfq search [--bundle <path>] <query> [--limit <n>]`,
+//! `okfq index [--bundle <path> | <bundle>] [--force]`,
+//! `okfq search [--bundle <path> | <bundle>] <query> [--limit <n>]`,
 //! `okfq help [<subcommand>]` / `--help` / `-h`,
 //! and `okfq version` / `--version` / `-V`
 //! to `okfq::bundle`, `okfq::core`, and `okfq::index`.
@@ -12,12 +13,14 @@
 //! This adapter handles command-line argument parsing, static global and subcommand help rendering
 //! and compile-time semantic version rendering (without accessing the filesystem or resolving the
 //! current working directory), resolving omitted `--bundle` to the current working directory (`.`),
-//! reading the current UTC timestamp once per `find` invocation via `std::time::SystemTime::now()`,
-//! delegating read-only bundle loading, pure core checking / formatting / filtering / graph
-//! traversal / TOC rendering / search-document extraction, scoped bundle-confined writing (solely
-//! in `format` write mode), and per-bundle index building/reading (solely via `okfq::index`) to
-//! the library, formatting output to standard output and notices/errors to standard error, and
-//! mapping outcomes to exit statuses `0`, `1`, and `2` without panicking.
+//! resolving host-path `<concept>` and `<subdir>` operands inside the canonical bundle root via
+//! [`BundleRoot`], reading the current UTC timestamp once per `find` invocation via
+//! `std::time::SystemTime::now()`, delegating read-only bundle loading, pure core checking /
+//! formatting / filtering / graph traversal / TOC rendering / search-document extraction, scoped
+//! bundle-confined writing (solely in `format` write mode), and per-bundle index building/reading
+//! (solely via `okfq::index`) to the library, formatting output to standard output and
+//! notices/errors to standard error, and mapping outcomes to exit statuses `0`, `1`, and `2`
+//! without panicking.
 
 mod args;
 mod help;
@@ -27,17 +30,18 @@ use std::error::Error;
 use std::ffi::OsString;
 use std::fmt;
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use okfq::bundle::write_formatted_bundle;
+use okfq::bundle::{HostPathResolution, write_formatted_bundle};
 use okfq::{
     BundleRoot, BundleSnapshot, DeadLinkFinding, FindQuery, FindQueryError, FormatCheckFinding,
     FormatError, IndexDirectory, IndexError, LinksQuery, LinksQueryError, OperationalError,
-    SearchHit, TocQuery, TocQueryError, UtcTimestamp, ValidationFinding, check_deadlinks,
-    compare_freshness, extract_search_documents, find_concepts, format_bundle, load_bundle,
-    render_bundle_toc, traverse_links, validate_bundle,
+    SearchHit, TocQuery, TocQueryError, TocSubdirErrorKind, UnknownConceptReason, UtcTimestamp,
+    ValidationFinding, check_deadlinks, compare_freshness, extract_search_documents, find_concepts,
+    format_bundle, load_bundle, render_bundle_toc, resolve_starting_concept, resolve_toc_subdir,
+    traverse_links, validate_bundle,
 };
 
 use crate::cli::args::{Command, USAGE_HINT, UsageError, parse_args};
@@ -52,6 +56,12 @@ const VERSION_OUTPUT: &str = concat!(env!("CARGO_PKG_NAME"), " ", env!("CARGO_PK
 /// Single-line stderr notice emitted by `okfq search` when the existing per-bundle index is stale
 /// relative to the current bundle (`docs/behaviors/search.md`, `REQ-SRCH-05`).
 const STALE_INDEX_NOTICE: &str = "notice: search index is stale relative to the current bundle; run 'okfq index' to rebuild it\n";
+
+/// Single-line guidance appended to `okfq links` diagnostics when `<concept>` resolves to a
+/// reserved file (`index.md`, `log.md`), non-concept target, or missing target
+/// (`docs/behaviors/links.md`).
+const CONCEPT_HINT: &str =
+    "Run 'okfq toc' to list concepts, or 'okfq find' to search by type or field.";
 
 /// Exit status when the command succeeds with no blocking findings (or warnings only for
 /// `validate`).
@@ -186,9 +196,19 @@ enum CliError {
     /// Invalid `links` traversal options or starting `<concept>` (`docs/behaviors/links.md`,
     /// `REQ-LNK-02`, `REQ-LNK-05`, `REQ-LNK-07`).
     LinksQuery(LinksQueryError),
+    /// A `links <concept>` operand escaped or resolved outside the canonical bundle root.
+    LinksOutsideBundle {
+        concept: String,
+        bundle_root: PathBuf,
+    },
     /// Invalid `toc` depth option or `<subdir>` target (`docs/behaviors/toc.md`,
     /// `REQ-TOC-02`, `REQ-TOC-03`, `REQ-TOC-07`).
     TocQuery(TocQueryError),
+    /// A `toc <subdir>` operand escaped or resolved outside the canonical bundle root.
+    TocOutsideBundle {
+        subdir: String,
+        bundle_root: PathBuf,
+    },
     /// The host system clock could not be converted into a UTC timestamp.
     SystemClock(SystemClockError),
     /// The current working directory could not be resolved or read when `--bundle` was omitted.
@@ -213,8 +233,30 @@ impl fmt::Display for CliError {
         match self {
             Self::Usage(error) => write!(f, "error: {error}\n{USAGE_HINT}"),
             Self::FindQuery(error) => write!(f, "error: {error}"),
-            Self::LinksQuery(error) => write!(f, "error: {error}"),
+            Self::LinksQuery(error) => {
+                if should_append_concept_hint(error) {
+                    write!(f, "error: {error}\n{CONCEPT_HINT}")
+                } else {
+                    write!(f, "error: {error}")
+                }
+            }
+            Self::LinksOutsideBundle {
+                concept,
+                bundle_root,
+            } => write!(
+                f,
+                "error: invalid <concept> '{concept}': path resolves outside the bundle root '{}'",
+                bundle_root.display()
+            ),
             Self::TocQuery(error) => write!(f, "error: {error}"),
+            Self::TocOutsideBundle {
+                subdir,
+                bundle_root,
+            } => write!(
+                f,
+                "error: invalid <subdir> '{subdir}': path resolves outside the bundle root '{}'",
+                bundle_root.display()
+            ),
             Self::SystemClock(error) => write!(f, "error: cannot read current UTC time: {error}"),
             Self::CurrentDirUnresolvable { path: None, source } => write!(
                 f,
@@ -249,7 +291,9 @@ impl Error for CliError {
             Self::Usage(error) => Some(error),
             Self::FindQuery(error) => Some(error),
             Self::LinksQuery(error) => Some(error),
+            Self::LinksOutsideBundle { .. } => None,
             Self::TocQuery(error) => Some(error),
+            Self::TocOutsideBundle { .. } => None,
             Self::SystemClock(error) => Some(error),
             Self::CurrentDirUnresolvable { source, .. } => Some(source),
             Self::Bundle(error) => Some(error),
@@ -414,6 +458,7 @@ where
             // (`docs/behaviors/links.md`).
             let query = LinksQuery::from_raw(query).map_err(CliError::LinksQuery)?;
             let loaded = load_command_bundle(bundle, get_cwd)?;
+            let query = resolve_links_query(&loaded, query)?;
             let paths = traverse_links(&loaded.snapshot, &query).map_err(CliError::LinksQuery)?;
             Ok(CommandOutcome::Links(paths))
         }
@@ -422,6 +467,7 @@ where
             // (`docs/behaviors/toc.md`).
             let query = TocQuery::from_raw(query).map_err(CliError::TocQuery)?;
             let loaded = load_command_bundle(bundle, get_cwd)?;
+            let query = resolve_toc_query(&loaded, query)?;
             let rendered =
                 render_bundle_toc(&loaded.snapshot, &query).map_err(CliError::TocQuery)?;
             Ok(CommandOutcome::Toc(rendered))
@@ -477,6 +523,247 @@ where
         }
         Command::Help { topic } => Ok(CommandOutcome::Help(render_help(topic))),
         Command::Version => Ok(CommandOutcome::Version(VERSION_OUTPUT)),
+    }
+}
+
+fn should_append_concept_hint(error: &LinksQueryError) -> bool {
+    matches!(
+        error,
+        LinksQueryError::UnknownConcept {
+            reason: UnknownConceptReason::Missing
+                | UnknownConceptReason::ReservedFile
+                | UnknownConceptReason::NonConceptMarkdown
+                | UnknownConceptReason::NonMarkdownAsset
+                | UnknownConceptReason::Directory,
+            ..
+        }
+    )
+}
+
+fn host_path_candidate(loaded: &LoadedBundle, raw: &str) -> Option<PathBuf> {
+    if raw.is_empty() || raw.contains("//") {
+        return None;
+    }
+    let raw_path = Path::new(raw);
+    if raw_path.is_absolute() || !loaded.used_default_cwd {
+        Some(raw_path.to_path_buf())
+    } else {
+        Some(loaded.root.input_path().join(raw_path))
+    }
+}
+
+fn is_leading_root_segment_in_snapshot(snapshot: &BundleSnapshot, raw: &str) -> bool {
+    let Some(rest) = raw.strip_prefix('/') else {
+        return false;
+    };
+    let Some(first_seg) = rest.split('/').next().filter(|seg| !seg.is_empty()) else {
+        return false;
+    };
+    snapshot.contains_directory(first_seg) || snapshot.contains_file(first_seg)
+}
+
+fn resolve_links_query(
+    loaded: &LoadedBundle,
+    mut query: LinksQuery,
+) -> Result<LinksQuery, CliError> {
+    match resolve_starting_concept(&loaded.snapshot, &query.concept) {
+        Ok(_) => Ok(query),
+        Err(LinksQueryError::UnknownConcept { concept, reason })
+            if matches!(
+                reason,
+                UnknownConceptReason::Missing
+                    | UnknownConceptReason::OutsideBundleRoot
+                    | UnknownConceptReason::DotPath
+            ) =>
+        {
+            let Some(candidate) = host_path_candidate(loaded, &concept) else {
+                return if reason == UnknownConceptReason::OutsideBundleRoot {
+                    Err(CliError::LinksOutsideBundle {
+                        concept,
+                        bundle_root: loaded.root.canonical_path().to_path_buf(),
+                    })
+                } else {
+                    Err(CliError::LinksQuery(LinksQueryError::UnknownConcept {
+                        concept,
+                        reason,
+                    }))
+                };
+            };
+            match loaded.root.resolve_host_concept_path(&candidate, &concept) {
+                HostPathResolution::InsideBundle(stripped) => {
+                    match resolve_starting_concept(&loaded.snapshot, &stripped) {
+                        Ok(_) => {
+                            query.concept = stripped;
+                            Ok(query)
+                        }
+                        Err(LinksQueryError::UnknownConcept {
+                            reason: UnknownConceptReason::OutsideBundleRoot,
+                            ..
+                        }) => Err(CliError::LinksOutsideBundle {
+                            concept,
+                            bundle_root: loaded.root.canonical_path().to_path_buf(),
+                        }),
+                        Err(LinksQueryError::UnknownConcept {
+                            reason: stripped_reason,
+                            ..
+                        }) => Err(CliError::LinksQuery(LinksQueryError::UnknownConcept {
+                            concept,
+                            reason: stripped_reason,
+                        })),
+                        Err(other) => Err(CliError::LinksQuery(other)),
+                    }
+                }
+                HostPathResolution::OutsideBundleRoot => {
+                    if reason == UnknownConceptReason::DotPath && !Path::new(&concept).is_absolute()
+                    {
+                        Err(CliError::LinksQuery(LinksQueryError::UnknownConcept {
+                            concept,
+                            reason,
+                        }))
+                    } else {
+                        Err(CliError::LinksOutsideBundle {
+                            concept,
+                            bundle_root: loaded.root.canonical_path().to_path_buf(),
+                        })
+                    }
+                }
+                HostPathResolution::OutsideBundleRootAncestor => {
+                    if (reason == UnknownConceptReason::DotPath
+                        && !Path::new(&concept).is_absolute())
+                        || (reason == UnknownConceptReason::Missing
+                            && is_leading_root_segment_in_snapshot(&loaded.snapshot, &concept))
+                    {
+                        Err(CliError::LinksQuery(LinksQueryError::UnknownConcept {
+                            concept,
+                            reason,
+                        }))
+                    } else {
+                        Err(CliError::LinksOutsideBundle {
+                            concept,
+                            bundle_root: loaded.root.canonical_path().to_path_buf(),
+                        })
+                    }
+                }
+                HostPathResolution::NotMatched => {
+                    if reason == UnknownConceptReason::OutsideBundleRoot {
+                        Err(CliError::LinksOutsideBundle {
+                            concept,
+                            bundle_root: loaded.root.canonical_path().to_path_buf(),
+                        })
+                    } else {
+                        Err(CliError::LinksQuery(LinksQueryError::UnknownConcept {
+                            concept,
+                            reason,
+                        }))
+                    }
+                }
+            }
+        }
+        Err(other) => Err(CliError::LinksQuery(other)),
+    }
+}
+
+fn resolve_toc_query(loaded: &LoadedBundle, mut query: TocQuery) -> Result<TocQuery, CliError> {
+    let Some(raw_subdir) = query.subdir.as_deref() else {
+        return Ok(query);
+    };
+
+    match resolve_toc_subdir(&loaded.snapshot, raw_subdir) {
+        Ok(_) => Ok(query),
+        Err(TocQueryError::InvalidSubdir { subdir, kind })
+            if matches!(
+                kind,
+                TocSubdirErrorKind::Missing
+                    | TocSubdirErrorKind::OutsideBundleRoot
+                    | TocSubdirErrorKind::DotPath
+            ) =>
+        {
+            let Some(candidate) = host_path_candidate(loaded, &subdir) else {
+                return if kind == TocSubdirErrorKind::OutsideBundleRoot {
+                    Err(CliError::TocOutsideBundle {
+                        subdir,
+                        bundle_root: loaded.root.canonical_path().to_path_buf(),
+                    })
+                } else {
+                    Err(CliError::TocQuery(TocQueryError::InvalidSubdir {
+                        subdir,
+                        kind,
+                    }))
+                };
+            };
+            match loaded.root.resolve_host_path(&candidate) {
+                HostPathResolution::InsideBundle(stripped) => {
+                    if stripped.is_empty() {
+                        query.subdir = None;
+                        return Ok(query);
+                    }
+                    match resolve_toc_subdir(&loaded.snapshot, &stripped) {
+                        Ok(_) => {
+                            query.subdir = Some(stripped);
+                            Ok(query)
+                        }
+                        Err(TocQueryError::InvalidSubdir {
+                            kind: TocSubdirErrorKind::OutsideBundleRoot,
+                            ..
+                        }) => Err(CliError::TocOutsideBundle {
+                            subdir,
+                            bundle_root: loaded.root.canonical_path().to_path_buf(),
+                        }),
+                        Err(TocQueryError::InvalidSubdir {
+                            kind: stripped_kind,
+                            ..
+                        }) => Err(CliError::TocQuery(TocQueryError::InvalidSubdir {
+                            subdir,
+                            kind: stripped_kind,
+                        })),
+                        Err(other) => Err(CliError::TocQuery(other)),
+                    }
+                }
+                HostPathResolution::OutsideBundleRoot => {
+                    if kind == TocSubdirErrorKind::DotPath && !Path::new(&subdir).is_absolute() {
+                        Err(CliError::TocQuery(TocQueryError::InvalidSubdir {
+                            subdir,
+                            kind,
+                        }))
+                    } else {
+                        Err(CliError::TocOutsideBundle {
+                            subdir,
+                            bundle_root: loaded.root.canonical_path().to_path_buf(),
+                        })
+                    }
+                }
+                HostPathResolution::OutsideBundleRootAncestor => {
+                    if (kind == TocSubdirErrorKind::DotPath && !Path::new(&subdir).is_absolute())
+                        || (kind == TocSubdirErrorKind::Missing
+                            && is_leading_root_segment_in_snapshot(&loaded.snapshot, &subdir))
+                    {
+                        Err(CliError::TocQuery(TocQueryError::InvalidSubdir {
+                            subdir,
+                            kind,
+                        }))
+                    } else {
+                        Err(CliError::TocOutsideBundle {
+                            subdir,
+                            bundle_root: loaded.root.canonical_path().to_path_buf(),
+                        })
+                    }
+                }
+                HostPathResolution::NotMatched => {
+                    if kind == TocSubdirErrorKind::OutsideBundleRoot {
+                        Err(CliError::TocOutsideBundle {
+                            subdir,
+                            bundle_root: loaded.root.canonical_path().to_path_buf(),
+                        })
+                    } else {
+                        Err(CliError::TocQuery(TocQueryError::InvalidSubdir {
+                            subdir,
+                            kind,
+                        }))
+                    }
+                }
+            }
+        }
+        Err(other) => Err(CliError::TocQuery(other)),
     }
 }
 
@@ -845,6 +1132,41 @@ mod tests {
         assert!(links_fm_err.source().is_some());
         assert!(links_fm_err.source().and_then(Error::source).is_some());
         assert!(links_fm_err.to_string().contains("broken.md"));
+        assert!(!links_fm_err.to_string().contains("Run 'okfq toc'"));
+
+        let links_reserved_err = CliError::LinksQuery(LinksQueryError::UnknownConcept {
+            concept: "index.md".into(),
+            reason: UnknownConceptReason::ReservedFile,
+        });
+        assert!(links_reserved_err.to_string().contains(
+            "Run 'okfq toc' to list concepts, or 'okfq find' to search by type or field."
+        ));
+
+        let links_outside_err = CliError::LinksOutsideBundle {
+            concept: "/tmp/outside.md".into(),
+            bundle_root: PathBuf::from("/repo/docs"),
+        };
+        assert!(links_outside_err.source().is_none());
+        assert!(links_outside_err.to_string().contains("/tmp/outside.md"));
+        assert!(links_outside_err.to_string().contains("/repo/docs"));
+        assert!(
+            links_outside_err
+                .to_string()
+                .contains("outside the bundle root")
+        );
+
+        let toc_outside_err = CliError::TocOutsideBundle {
+            subdir: "/tmp/outside".into(),
+            bundle_root: PathBuf::from("/repo/docs"),
+        };
+        assert!(toc_outside_err.source().is_none());
+        assert!(toc_outside_err.to_string().contains("/tmp/outside"));
+        assert!(toc_outside_err.to_string().contains("/repo/docs"));
+        assert!(
+            toc_outside_err
+                .to_string()
+                .contains("outside the bundle root")
+        );
 
         let toc_depth_err = CliError::TocQuery(TocQueryError::InvalidDepth {
             value: "-1".into(),
@@ -1477,6 +1799,9 @@ mod tests {
         assert!(miss_out.is_empty());
         let miss_err_text = String::from_utf8(miss_err).expect("UTF-8 stderr");
         assert!(miss_err_text.contains("no-such-concept"));
+        assert!(miss_err_text.contains(
+            "Run 'okfq toc' to list concepts, or 'okfq find' to search by type or field."
+        ));
     }
 
     #[test]
@@ -1695,7 +2020,11 @@ mod tests {
             (vec!["okfq", "help", "VERSION"], "'VERSION'"),
             (vec!["okfq", "unknown", "--help"], "'unknown'"),
             (vec!["okfq", "unknown", "-h"], "'unknown'"),
-            (vec!["okfq", "validate", "docs"], "'docs'"),
+            (
+                vec!["okfq", "validate", "--bundle", "docs", "docs"],
+                "'docs'",
+            ),
+            (vec!["okfq", "validate", "docs", "extra"], "'extra'"),
             (vec!["okfq", "deadlinks", "--unknown"], "'--unknown'"),
             (vec!["okfq", "help", "deadlinks", "extra"], "'extra'"),
             (vec!["okfq", "help", "version", "extra"], "'extra'"),

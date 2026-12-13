@@ -207,7 +207,8 @@ fn subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands() {
         (
             "deadlinks",
             &[
-                "okfq deadlinks [--bundle <path>]",
+                "okfq deadlinks [--bundle <path> | <bundle>]",
+                "<bundle>",
                 "--bundle <path>",
                 "default: .",
                 "-h, --help",
@@ -218,13 +219,15 @@ fn subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands() {
                 "  2  ",
                 "Examples:",
                 "\n  okfq deadlinks\n",
+                "okfq deadlinks docs",
             ],
             true,
         ),
         (
             "validate",
             &[
-                "okfq validate [--bundle <path>]",
+                "okfq validate [--bundle <path> | <bundle>]",
+                "<bundle>",
                 "--bundle <path>",
                 "default: .",
                 "-h, --help",
@@ -236,13 +239,15 @@ fn subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands() {
                 "  2  ",
                 "Examples:",
                 "\n  okfq validate\n",
+                "okfq validate docs",
             ],
             true,
         ),
         (
             "format",
             &[
-                "okfq format [--bundle <path>] [--check]",
+                "okfq format [--bundle <path> | <bundle>] [--check]",
+                "<bundle>",
                 "--bundle <path>",
                 "default: .",
                 "--check",
@@ -257,14 +262,15 @@ fn subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands() {
                 "  1  ",
                 "  2  ",
                 "Examples:",
-                "okfq format --check",
+                "okfq format --check docs",
             ],
             true,
         ),
         (
             "find",
             &[
-                "okfq find [--bundle <path>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale]",
+                "okfq find [--bundle <path> | <bundle>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale]",
+                "<bundle>",
                 "--bundle <path>",
                 "default: .",
                 "--tag <tag>",
@@ -282,6 +288,7 @@ fn subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands() {
                 "Examples:",
                 "okfq find --where generated.by=human:alice",
                 "okfq find --match deadlinks --regex",
+                "okfq find docs --type Behavior --tag okfq",
             ],
             false,
         ),
@@ -289,7 +296,9 @@ fn subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands() {
             "links",
             &[
                 "okfq links [--bundle <path>] <concept> [--depth <n>] [--direction <dir>] [--edge <kind>]",
+                "Pass the bundle root with --bundle only because the positional\n  slot is reserved for <concept>.",
                 "<concept>",
+                "host path inside the bundle root",
                 "required",
                 "--bundle <path>",
                 "default: .",
@@ -305,6 +314,7 @@ fn subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands() {
                 "  2  ",
                 "Examples:",
                 "okfq links --edge path-field --direction in",
+                "okfq links --bundle docs docs/use-cases/validate-bundle.md",
             ],
             false,
         ),
@@ -312,7 +322,9 @@ fn subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands() {
             "toc",
             &[
                 "okfq toc [--bundle <path>] [<subdir>] [--depth <n>]",
+                "Pass the bundle root with --bundle\n  only because the positional slot is reserved for <subdir>.",
                 "<subdir>",
+                "host path inside the bundle root",
                 "default: bundle root",
                 "--bundle <path>",
                 "default: .",
@@ -325,13 +337,15 @@ fn subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands() {
                 "  2  ",
                 "Examples:",
                 "okfq toc constraints --depth 1",
+                "okfq toc --bundle docs docs/constraints",
             ],
             false,
         ),
         (
             "index",
             &[
-                "okfq index [--bundle <path>] [--force]",
+                "okfq index [--bundle <path> | <bundle>] [--force]",
+                "<bundle>",
                 "--bundle <path>",
                 "default: .",
                 "--force",
@@ -343,6 +357,7 @@ fn subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands() {
                 "  0  ",
                 "  2  ",
                 "Examples:",
+                "okfq index docs",
                 "okfq index --force",
             ],
             false,
@@ -350,7 +365,8 @@ fn subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands() {
         (
             "search",
             &[
-                "okfq search [--bundle <path>] <query> [--limit <n>]",
+                "okfq search [--bundle <path> | <bundle>] <query> [--limit <n>]",
+                "<bundle>",
                 "<query>",
                 "required",
                 "--bundle <path>",
@@ -364,7 +380,7 @@ fn subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands() {
                 "  0  ",
                 "  2  ",
                 "Examples:",
-                "okfq search --limit 5",
+                "okfq search --limit 5 docs validation",
             ],
             false,
         ),
@@ -642,12 +658,30 @@ fn bare_okfq_exits_2_with_exact_two_line_usage_diagnostic() {
 fn two_line_usage_diagnostics_and_search_limit_default_match_issue_143_contract() {
     let temp = TempDir::new("help-issue-143");
 
-    // `okfq validate docs`: unexpected positional argument -> exact two lines, no synopsis.
-    let validate_docs = run_okfq(["validate", "docs"], Some(temp.path()));
-    assert_invalid_help_invocation(&validate_docs, &["unexpected argument 'docs'"]);
+    // `okfq validate --bundle docs docs` and `okfq validate docs extra`: conflicting / extra
+    // positional argument -> exact two lines, no synopsis.
+    let validate_conflict = run_okfq(["validate", "--bundle", "docs", "docs"], Some(temp.path()));
+    assert_invalid_help_invocation(
+        &validate_conflict,
+        &["cannot specify both --bundle and positional <bundle> 'docs'"],
+    );
     assert_eq!(
-        validate_docs.stderr,
-        format!("error: unexpected argument 'docs'\n{USAGE_HINT_LINE}\n")
+        validate_conflict.stderr,
+        format!(
+            "error: cannot specify both --bundle and positional <bundle> 'docs'\n{USAGE_HINT_LINE}\n"
+        )
+    );
+
+    let validate_extra = run_okfq(["validate", "docs", "extra"], Some(temp.path()));
+    assert_invalid_help_invocation(
+        &validate_extra,
+        &["unexpected extra positional argument 'extra' (expected at most one <bundle>)"],
+    );
+    assert_eq!(
+        validate_extra.stderr,
+        format!(
+            "error: unexpected extra positional argument 'extra' (expected at most one <bundle>)\n{USAGE_HINT_LINE}\n"
+        )
     );
 
     // `okfq help frobnicate`: unknown help topic naming valid topics -> exact two lines, no synopsis.

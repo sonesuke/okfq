@@ -17,7 +17,7 @@ mod writer;
 
 pub use crate::bundle::error::{NotDirectoryKind, OperationalError, WritePathRejection};
 pub use crate::bundle::loader::load_bundle;
-pub use crate::bundle::root::BundleRoot;
+pub use crate::bundle::root::{BundleRoot, HostPathResolution};
 pub use crate::bundle::writer::{
     BundleMarkdownPath, WriteOutcome, write_formatted_bundle, write_markdown_file,
 };

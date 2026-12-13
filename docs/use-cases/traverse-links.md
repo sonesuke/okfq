@@ -159,6 +159,24 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`links`](../beh
   - `standard output` = `sorted concept paths`
   - `standard error` = `empty`
 
+### Traverse 1-hop links from a starting concept given as a host path inside the bundle
+
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `adjacent concepts`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`links`](../behaviors/links.md) with `traversal options` = `default`, `<concept>` = `host path inside bundle`.
+- **Expected ending state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `adjacent concepts`
+  - `exit status` = `0`
+  - `standard output` = `sorted concept paths`
+  - `standard error` = `empty`
+
 ### Traverse links in the current working directory when `--bundle` is omitted
 
 - **Subject:** `alice` ([`Developer`](../actors/developer.md))
