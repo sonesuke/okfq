@@ -1,7 +1,7 @@
 ---
 type: Use Case
 title: Show CLI Help for okfq
-description: Developer displays global CLI usage or subcommand-specific help for any supported okfq subcommand on standard output without accessing the filesystem by running help, --help, or -h.
+description: Scenarios in which Developer displays global CLI usage or subcommand-specific help for okfq on standard output without accessing the filesystem by running help.
 tags:
   - okfq
   - use-case
@@ -11,91 +11,199 @@ tags:
 
 # Show CLI Help for okfq
 
-## Use Case
+Scenarios in which a [`Developer`](../actors/developer.md) runs [`help`](../behaviors/help.md).
 
-A [`Developer`](../actors/developer.md) displays global CLI usage or subcommand-specific help for any supported `okfq` subcommand (`deadlinks`, `validate`, `format`, `find`, `links`, `toc`, `help`, and `version`) from a command-line shell without opening repository documentation or accessing the filesystem, by running [`help`](../behaviors/help.md) via `okfq help [<subcommand>]`, `--help`, or `-h`.
+## Scenario
 
-- **Actor:** [`Developer`](../actors/developer.md) (for example, `alice`), invoking `okfq help [<subcommand>]`, `okfq --help`, `okfq -h`, `okfq <subcommand> --help`, `okfq <subcommand> -h`, or bare `okfq` from a command-line shell.
-- **Goal:** Obtain deterministic global CLI usage or subcommand-specific help (synopsis, options and arguments with defaults, summary, and exit statuses) on standard output with empty standard error and `Exit status` `0` without reading or modifying files or requiring a resolvable current working directory, and receive an actionable diagnostic on standard error with empty standard output and `Exit status` `2` on invalid help invocations or bare `okfq`.
+### Display global CLI help with `okfq help`
 
-## Factors and Levels
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `omitted`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`help`](../behaviors/help.md) with `invocation form` = `okfq help`, `topic` = `not applicable`.
+- **Expected ending state:**
+  - `--bundle path` = `omitted`
+  - `exit status` = `0`
+  - `standard output` = `global help`
+  - `standard error` = `empty`
 
-State factors and levels are defined in [`help`](../behaviors/help.md); level definitions, guards, preconditions, and expected values live there and are not repeated here.
+### Display global CLI help with `okfq --help`
 
-| Factor              | Levels                                                                                                                                                |
-| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Invocation form`   | `okfq help`, `okfq --help`, `okfq -h`, `okfq help <subcommand>`, `okfq <subcommand> --help`, `okfq <subcommand> -h`, `bare okfq`, `invalid arguments` |
-| `Topic`             | `not applicable`, `deadlinks`, `validate`, `format`, `find`, `links`, `toc`, `help`, `version`, `unknown topic`                                       |
-| `Working directory` | `existing directory`, `unresolvable current working directory`                                                                                        |
-| `Exit status`       | `not run`, `0`, `2`                                                                                                                                   |
-| `Standard output`   | `not run`, `global help`, `subcommand help`, `empty`                                                                                                  |
-| `Standard error`    | `not run`, `empty`, `invalid invocation diagnostic`, `bare usage diagnostic`                                                                          |
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `omitted`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`help`](../behaviors/help.md) with `invocation form` = `okfq --help`, `topic` = `not applicable`.
+- **Expected ending state:**
+  - `--bundle path` = `omitted`
+  - `exit status` = `0`
+  - `standard output` = `global help`
+  - `standard error` = `empty`
 
-- [`Developer`](../actors/developer.md) (`alice`) is the flow subject and not a state factor of [`help`](../behaviors/help.md), because `okfq` does not vary behavior by developer identity.
+### Display global CLI help with `okfq -h` from an unresolvable current working directory
 
-## Flow
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `omitted (unresolvable current working directory)`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`help`](../behaviors/help.md) with `invocation form` = `okfq -h`, `topic` = `not applicable`.
+- **Expected ending state:**
+  - `--bundle path` = `omitted (unresolvable current working directory)`
+  - `exit status` = `0`
+  - `standard output` = `global help`
+  - `standard error` = `empty`
 
-| Subject | Starting state (`Invocation form`; `Topic`; `Working directory`; `Exit status`; `Standard output`; `Standard error`)                           | Behavior sequence                                                                                                | Expected ending state (`Invocation form`; `Topic`; `Working directory`; `Exit status`; `Standard output`; `Standard error`)                                  |
-| ------- | ---------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `alice` | `okfq help`; `not applicable`; `existing directory`; `not run`; `not run`; `not run`                                                           | [`help`](../behaviors/help.md) (`okfq help`)                                                                     | `okfq help`; `not applicable`; `existing directory`; `0`; `global help`; `empty`                                                                             |
-| `alice` | `okfq --help`; `not applicable`; `existing directory`; `not run`; `not run`; `not run`                                                         | [`help`](../behaviors/help.md) (`okfq --help`)                                                                   | `okfq --help`; `not applicable`; `existing directory`; `0`; `global help`; `empty`                                                                           |
-| `alice` | `okfq -h`; `not applicable`; `existing directory`; `not run`; `not run`; `not run`                                                             | [`help`](../behaviors/help.md) (`okfq -h`)                                                                       | `okfq -h`; `not applicable`; `existing directory`; `0`; `global help`; `empty`                                                                               |
-| `alice` | `okfq help <subcommand>`; `deadlinks`; `existing directory`; `not run`; `not run`; `not run`                                                   | [`help`](../behaviors/help.md) (`okfq help deadlinks`)                                                           | `okfq help <subcommand>`; `deadlinks`; `existing directory`; `0`; `subcommand help`; `empty`                                                                 |
-| `alice` | `okfq <subcommand> --help`; `deadlinks`; `existing directory`; `not run`; `not run`; `not run`                                                 | [`help`](../behaviors/help.md) (`okfq deadlinks --help`)                                                         | `okfq <subcommand> --help`; `deadlinks`; `existing directory`; `0`; `subcommand help`; `empty`                                                               |
-| `alice` | `okfq <subcommand> -h`; `deadlinks`; `existing directory`; `not run`; `not run`; `not run`                                                     | [`help`](../behaviors/help.md) (`okfq deadlinks -h`)                                                             | `okfq <subcommand> -h`; `deadlinks`; `existing directory`; `0`; `subcommand help`; `empty`                                                                   |
-| `alice` | `okfq help <subcommand>`; `validate`; `existing directory`; `not run`; `not run`; `not run`                                                    | [`help`](../behaviors/help.md) (`okfq help validate`)                                                            | `okfq help <subcommand>`; `validate`; `existing directory`; `0`; `subcommand help`; `empty`                                                                  |
-| `alice` | `okfq <subcommand> --help`; `validate`; `existing directory`; `not run`; `not run`; `not run`                                                  | [`help`](../behaviors/help.md) (`okfq validate --help`)                                                          | `okfq <subcommand> --help`; `validate`; `existing directory`; `0`; `subcommand help`; `empty`                                                                |
-| `alice` | `okfq <subcommand> -h`; `validate`; `existing directory`; `not run`; `not run`; `not run`                                                      | [`help`](../behaviors/help.md) (`okfq validate -h`)                                                              | `okfq <subcommand> -h`; `validate`; `existing directory`; `0`; `subcommand help`; `empty`                                                                    |
-| `alice` | `okfq help <subcommand>`; `format`; `existing directory`; `not run`; `not run`; `not run`                                                      | [`help`](../behaviors/help.md) (`okfq help format`)                                                              | `okfq help <subcommand>`; `format`; `existing directory`; `0`; `subcommand help`; `empty`                                                                    |
-| `alice` | `okfq <subcommand> --help`; `format`; `existing directory`; `not run`; `not run`; `not run`                                                    | [`help`](../behaviors/help.md) (`okfq format --help`)                                                            | `okfq <subcommand> --help`; `format`; `existing directory`; `0`; `subcommand help`; `empty`                                                                  |
-| `alice` | `okfq <subcommand> -h`; `format`; `existing directory`; `not run`; `not run`; `not run`                                                        | [`help`](../behaviors/help.md) (`okfq format -h`)                                                                | `okfq <subcommand> -h`; `format`; `existing directory`; `0`; `subcommand help`; `empty`                                                                      |
-| `alice` | `okfq help <subcommand>`; `find`; `existing directory`; `not run`; `not run`; `not run`                                                        | [`help`](../behaviors/help.md) (`okfq help find`)                                                                | `okfq help <subcommand>`; `find`; `existing directory`; `0`; `subcommand help`; `empty`                                                                      |
-| `alice` | `okfq <subcommand> --help`; `find`; `existing directory`; `not run`; `not run`; `not run`                                                      | [`help`](../behaviors/help.md) (`okfq find --help`)                                                              | `okfq <subcommand> --help`; `find`; `existing directory`; `0`; `subcommand help`; `empty`                                                                    |
-| `alice` | `okfq <subcommand> -h`; `find`; `existing directory`; `not run`; `not run`; `not run`                                                          | [`help`](../behaviors/help.md) (`okfq find -h`)                                                                  | `okfq <subcommand> -h`; `find`; `existing directory`; `0`; `subcommand help`; `empty`                                                                        |
-| `alice` | `okfq help <subcommand>`; `links`; `existing directory`; `not run`; `not run`; `not run`                                                       | [`help`](../behaviors/help.md) (`okfq help links`)                                                               | `okfq help <subcommand>`; `links`; `existing directory`; `0`; `subcommand help`; `empty`                                                                     |
-| `alice` | `okfq <subcommand> --help`; `links`; `existing directory`; `not run`; `not run`; `not run`                                                     | [`help`](../behaviors/help.md) (`okfq links --help`)                                                             | `okfq <subcommand> --help`; `links`; `existing directory`; `0`; `subcommand help`; `empty`                                                                   |
-| `alice` | `okfq <subcommand> -h`; `links`; `existing directory`; `not run`; `not run`; `not run`                                                         | [`help`](../behaviors/help.md) (`okfq links -h`)                                                                 | `okfq <subcommand> -h`; `links`; `existing directory`; `0`; `subcommand help`; `empty`                                                                       |
-| `alice` | `okfq help <subcommand>`; `toc`; `existing directory`; `not run`; `not run`; `not run`                                                         | [`help`](../behaviors/help.md) (`okfq help toc`)                                                                 | `okfq help <subcommand>`; `toc`; `existing directory`; `0`; `subcommand help`; `empty`                                                                       |
-| `alice` | `okfq <subcommand> --help`; `toc`; `existing directory`; `not run`; `not run`; `not run`                                                       | [`help`](../behaviors/help.md) (`okfq toc --help`)                                                               | `okfq <subcommand> --help`; `toc`; `existing directory`; `0`; `subcommand help`; `empty`                                                                     |
-| `alice` | `okfq <subcommand> -h`; `toc`; `existing directory`; `not run`; `not run`; `not run`                                                           | [`help`](../behaviors/help.md) (`okfq toc -h`)                                                                   | `okfq <subcommand> -h`; `toc`; `existing directory`; `0`; `subcommand help`; `empty`                                                                         |
-| `alice` | `okfq help <subcommand>`; `help`; `existing directory`; `not run`; `not run`; `not run`                                                        | [`help`](../behaviors/help.md) (`okfq help help`)                                                                | `okfq help <subcommand>`; `help`; `existing directory`; `0`; `subcommand help`; `empty`                                                                      |
-| `alice` | `okfq <subcommand> --help`; `help`; `existing directory`; `not run`; `not run`; `not run`                                                      | [`help`](../behaviors/help.md) (`okfq help --help`)                                                              | `okfq <subcommand> --help`; `help`; `existing directory`; `0`; `subcommand help`; `empty`                                                                    |
-| `alice` | `okfq <subcommand> -h`; `help`; `existing directory`; `not run`; `not run`; `not run`                                                          | [`help`](../behaviors/help.md) (`okfq help -h`)                                                                  | `okfq <subcommand> -h`; `help`; `existing directory`; `0`; `subcommand help`; `empty`                                                                        |
-| `alice` | `okfq help <subcommand>`; `version`; `existing directory`; `not run`; `not run`; `not run`                                                     | [`help`](../behaviors/help.md) (`okfq help version`)                                                             | `okfq help <subcommand>`; `version`; `existing directory`; `0`; `subcommand help`; `empty`                                                                   |
-| `alice` | `okfq <subcommand> --help`; `version`; `existing directory`; `not run`; `not run`; `not run`                                                   | [`help`](../behaviors/help.md) (`okfq version --help`)                                                           | `okfq <subcommand> --help`; `version`; `existing directory`; `0`; `subcommand help`; `empty`                                                                 |
-| `alice` | `okfq <subcommand> -h`; `version`; `existing directory`; `not run`; `not run`; `not run`                                                       | [`help`](../behaviors/help.md) (`okfq version -h`)                                                               | `okfq <subcommand> -h`; `version`; `existing directory`; `0`; `subcommand help`; `empty`                                                                     |
-| `alice` | `okfq help`; `not applicable`; `unresolvable current working directory`; `not run`; `not run`; `not run`                                       | [`help`](../behaviors/help.md) (`okfq help`)                                                                     | `okfq help`; `not applicable`; `unresolvable current working directory`; `0`; `global help`; `empty`                                                         |
-| `alice` | `okfq --help`; `not applicable`; `unresolvable current working directory`; `not run`; `not run`; `not run`                                     | [`help`](../behaviors/help.md) (`okfq --help`)                                                                   | `okfq --help`; `not applicable`; `unresolvable current working directory`; `0`; `global help`; `empty`                                                       |
-| `alice` | `okfq -h`; `not applicable`; `unresolvable current working directory`; `not run`; `not run`; `not run`                                         | [`help`](../behaviors/help.md) (`okfq -h`)                                                                       | `okfq -h`; `not applicable`; `unresolvable current working directory`; `0`; `global help`; `empty`                                                           |
-| `alice` | `okfq help <subcommand>`; `deadlinks`; `unresolvable current working directory`; `not run`; `not run`; `not run`                               | [`help`](../behaviors/help.md) (`okfq help deadlinks`)                                                           | `okfq help <subcommand>`; `deadlinks`; `unresolvable current working directory`; `0`; `subcommand help`; `empty`                                             |
-| `alice` | `okfq <subcommand> --help`; `validate`; `unresolvable current working directory`; `not run`; `not run`; `not run`                              | [`help`](../behaviors/help.md) (`okfq validate --help`)                                                          | `okfq <subcommand> --help`; `validate`; `unresolvable current working directory`; `0`; `subcommand help`; `empty`                                            |
-| `alice` | `okfq <subcommand> -h`; `find`; `unresolvable current working directory`; `not run`; `not run`; `not run`                                      | [`help`](../behaviors/help.md) (`okfq find -h`)                                                                  | `okfq <subcommand> -h`; `find`; `unresolvable current working directory`; `0`; `subcommand help`; `empty`                                                    |
-| `alice` | `okfq help <subcommand>`; `unknown topic` (`unknown`); `existing directory`; `not run`; `not run`; `not run`                                   | [`help`](../behaviors/help.md) (`okfq help unknown`)                                                             | `okfq help <subcommand>`; `unknown topic` (`unknown`); `existing directory`; `2`; `empty`; `invalid invocation diagnostic`                                   |
-| `alice` | `okfq <subcommand> --help`; `unknown topic` (`unknown`); `existing directory`; `not run`; `not run`; `not run`                                 | [`help`](../behaviors/help.md) (`okfq unknown --help`)                                                           | `okfq <subcommand> --help`; `unknown topic` (`unknown`); `existing directory`; `2`; `empty`; `invalid invocation diagnostic`                                 |
-| `alice` | `okfq <subcommand> -h`; `unknown topic` (`unknown`); `existing directory`; `not run`; `not run`; `not run`                                     | [`help`](../behaviors/help.md) (`okfq unknown -h`)                                                               | `okfq <subcommand> -h`; `unknown topic` (`unknown`); `existing directory`; `2`; `empty`; `invalid invocation diagnostic`                                     |
-| `alice` | `invalid arguments` (`okfq help deadlinks extra`); `not applicable`; `existing directory`; `not run`; `not run`; `not run`                     | [`help`](../behaviors/help.md) (`okfq help deadlinks extra`)                                                     | `invalid arguments` (`okfq help deadlinks extra`); `not applicable`; `existing directory`; `2`; `empty`; `invalid invocation diagnostic`                     |
-| `alice` | `invalid arguments` (`okfq help --bundle ./docs`); `not applicable`; `existing directory`; `not run`; `not run`; `not run`                     | [`help`](../behaviors/help.md) (`okfq help --bundle ./docs`)                                                     | `invalid arguments` (`okfq help --bundle ./docs`); `not applicable`; `existing directory`; `2`; `empty`; `invalid invocation diagnostic`                     |
-| `alice` | `invalid arguments` (`okfq --help extra`); `not applicable`; `existing directory`; `not run`; `not run`; `not run`                             | [`help`](../behaviors/help.md) (`okfq --help extra`)                                                             | `invalid arguments` (`okfq --help extra`); `not applicable`; `existing directory`; `2`; `empty`; `invalid invocation diagnostic`                             |
-| `alice` | `invalid arguments` (`okfq deadlinks --help extra`); `not applicable`; `existing directory`; `not run`; `not run`; `not run`                   | [`help`](../behaviors/help.md) (`okfq deadlinks --help extra`)                                                   | `invalid arguments` (`okfq deadlinks --help extra`); `not applicable`; `existing directory`; `2`; `empty`; `invalid invocation diagnostic`                   |
-| `alice` | `bare okfq`; `not applicable`; `existing directory`; `not run`; `not run`; `not run`                                                           | [`help`](../behaviors/help.md) (`okfq`)                                                                          | `bare okfq`; `not applicable`; `existing directory`; `2`; `empty`; `bare usage diagnostic`                                                                   |
-| `alice` | `okfq help <subcommand>`; `unknown topic` (`unknown`); `unresolvable current working directory`; `not run`; `not run`; `not run`               | [`help`](../behaviors/help.md) (`okfq help unknown`)                                                             | `okfq help <subcommand>`; `unknown topic` (`unknown`); `unresolvable current working directory`; `2`; `empty`; `invalid invocation diagnostic`               |
-| `alice` | `invalid arguments` (`okfq help deadlinks extra`); `not applicable`; `unresolvable current working directory`; `not run`; `not run`; `not run` | [`help`](../behaviors/help.md) (`okfq help deadlinks extra`)                                                     | `invalid arguments` (`okfq help deadlinks extra`); `not applicable`; `unresolvable current working directory`; `2`; `empty`; `invalid invocation diagnostic` |
-| `alice` | `bare okfq`; `not applicable`; `unresolvable current working directory`; `not run`; `not run`; `not run`                                       | [`help`](../behaviors/help.md) (`okfq`)                                                                          | `bare okfq`; `not applicable`; `unresolvable current working directory`; `2`; `empty`; `bare usage diagnostic`                                               |
-| `alice` | `okfq help`; `not applicable`; `existing directory`; `not run`; `not run`; `not run`                                                           | [`help`](../behaviors/help.md) (`okfq help`) -> [`help`](../behaviors/help.md) (`okfq help`)                     | `okfq help`; `not applicable`; `existing directory`; `0`; `global help`; `empty`                                                                             |
-| `alice` | `okfq help <subcommand>`; `deadlinks`; `existing directory`; `not run`; `not run`; `not run`                                                   | [`help`](../behaviors/help.md) (`okfq help deadlinks`) -> [`help`](../behaviors/help.md) (`okfq help deadlinks`) | `okfq help <subcommand>`; `deadlinks`; `existing directory`; `0`; `subcommand help`; `empty`                                                                 |
+### Display subcommand help with `okfq help <subcommand>`
 
-- Each flow starts with `Exit status` = `not run`, `Standard output` = `not run`, and `Standard error` = `not run`, satisfies the guards and preconditions of [`help`](../behaviors/help.md) at every step, and leaves `Invocation form`, `Topic`, and `Working directory` unchanged.
-- The global help flows cover `okfq help`, `okfq --help`, and `okfq -h` under both `existing directory` and `unresolvable current working directory`, verifying byte-for-byte identical `global help` on standard output with empty standard error and `Exit status` `0`.
-- The subcommand help flows cover all eight supported subcommands (`deadlinks`, `validate`, `format`, `find`, `links`, `toc`, `help`, and `version`) across all three subcommand help forms (`okfq help <subcommand>`, `okfq <subcommand> --help`, and `okfq <subcommand> -h`, including `okfq help --help` and `okfq help -h` for `help`) and under `unresolvable current working directory`.
-- The invalid invocation and bare `okfq` flows cover `unknown topic` (`okfq help unknown`, `okfq unknown --help`, and `okfq unknown -h`), `invalid arguments` (extra unexpected positional arguments and flags), and `bare okfq` under both `existing directory` and `unresolvable current working directory`, verifying `Exit status` `2` with `empty` standard output and actionable diagnostics on standard error.
-- In the repeated invocation flows, the second step invokes [`help`](../behaviors/help.md) after the first step completes with the same `Invocation form` and `Topic` and overwrites `Exit status`, `Standard output`, and `Standard error` solely from the inputs, producing byte-for-byte identical output.
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `omitted`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`help`](../behaviors/help.md) with `invocation form` = `okfq help <subcommand>`, `topic` = `deadlinks`.
+- **Expected ending state:**
+  - `--bundle path` = `omitted`
+  - `exit status` = `0`
+  - `standard output` = `subcommand help`
+  - `standard error` = `empty`
 
-## Requirements
+### Display subcommand help for `index` with `--help`
 
-- **`REQ-HLP-01` (Global help invocation and content):** A [`Developer`](../actors/developer.md) can run `okfq help`, `okfq --help`, or `okfq -h` from a command-line shell to receive byte-for-byte identical `global help` (top-level usage synopsis, global flags `--help`, `-h`, `--version`, and `-V`, concise descriptions for all eight supported subcommands `deadlinks`, `validate`, `format`, `find`, `links`, `toc`, `help`, and `version`, and guidance for viewing subcommand help) on `Standard output` with `empty` `Standard error` and `Exit status` `0`, per [`help`](../behaviors/help.md).
-- **`REQ-HLP-02` (Subcommand help invocation and content):** A [`Developer`](../actors/developer.md) can run `okfq help <subcommand>`, `okfq <subcommand> --help`, or `okfq <subcommand> -h` for every supported subcommand (`deadlinks`, `validate`, `format`, `find`, `links`, `toc`, `help`, and `version`, including `okfq help --help` and `okfq help -h` for `help`) to receive byte-for-byte identical `subcommand help` (usage synopsis, concise summary, every supported option and positional argument with its default value, and every documented exit status with its meaning) on `Standard output` with `empty` `Standard error` and `Exit status` `0`, per [`help`](../behaviors/help.md).
-- **`REQ-HLP-03` (Rejection of unknown help topics and unexpected arguments):** When invoked with `unknown topic` (`okfq help <unknown>`, `okfq <unknown> --help`, or `okfq <unknown> -h`, matched case-sensitively) or with `invalid arguments` (extra unexpected arguments or flags on any help invocation, such as `okfq help deadlinks extra`, `okfq help --bundle ./docs`, `okfq --help extra`, `okfq -h extra`, or `okfq deadlinks --help extra`), `okfq` writes an `invalid invocation diagnostic` naming the unrecognized subcommand topic or offending unexpected argument or flag and guiding the developer to `okfq help` on `Standard error`, leaves `Standard output` `empty`, and exits with `Exit status` `2` without panicking, per [`help`](../behaviors/help.md).
-- **`REQ-HLP-04` (Bare `okfq` usage diagnostic):** When invoked as `bare okfq` with no arguments, `okfq` writes a `bare usage diagnostic` reporting the missing subcommand, showing top-level usage, and guiding the developer to `okfq help` on `Standard error`, leaves `Standard output` `empty`, and exits with `Exit status` `2`, per [`help`](../behaviors/help.md).
-- **`REQ-HLP-05` (Strict standard output and standard error routing):** Every valid help invocation writes exclusively to `Standard output` and leaves `Standard error` `empty` (`Exit status` `0`), and every invalid invocation or `bare okfq` writes exclusively to `Standard error` and leaves `Standard output` `empty` (`Exit status` `2`), per [`help`](../behaviors/help.md).
-- **`REQ-HLP-06` (Filesystem and working-directory independence):** Every help invocation never reads, creates, modifies, or deletes any file or directory, never requires `--bundle`, and yields the same `Exit status`, `Standard output`, and `Standard error` whether `Working directory` is `existing directory` or `unresolvable current working directory`, per [`help`](../behaviors/help.md).
-- **`REQ-HLP-07` (Deterministic and repeatable execution):** Repeated invocations of [`help`](../behaviors/help.md) with the same `Invocation form` and `Topic` produce byte-for-byte identical LF-terminated `Standard output`, `Standard error`, and `Exit status` regardless of `Working directory`.
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `omitted`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`help`](../behaviors/help.md) with `invocation form` = `okfq <subcommand> --help`, `topic` = `index`.
+- **Expected ending state:**
+  - `--bundle path` = `omitted`
+  - `exit status` = `0`
+  - `standard output` = `subcommand help`
+  - `standard error` = `empty`
+
+### Display subcommand help for `search` with `-h`
+
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `omitted`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`help`](../behaviors/help.md) with `invocation form` = `okfq <subcommand> -h`, `topic` = `search`.
+- **Expected ending state:**
+  - `--bundle path` = `omitted`
+  - `exit status` = `0`
+  - `standard output` = `subcommand help`
+  - `standard error` = `empty`
+
+### Display subcommand help for `find` with `-h` from an unresolvable current working directory
+
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `omitted (unresolvable current working directory)`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`help`](../behaviors/help.md) with `invocation form` = `okfq <subcommand> -h`, `topic` = `find`.
+- **Expected ending state:**
+  - `--bundle path` = `omitted (unresolvable current working directory)`
+  - `exit status` = `0`
+  - `standard output` = `subcommand help`
+  - `standard error` = `empty`
+
+### Display help for the `help` subcommand
+
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `omitted`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`help`](../behaviors/help.md) with `invocation form` = `okfq <subcommand> --help`, `topic` = `help`.
+- **Expected ending state:**
+  - `--bundle path` = `omitted`
+  - `exit status` = `0`
+  - `standard output` = `subcommand help`
+  - `standard error` = `empty`
+
+### Reject an unknown help topic
+
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `omitted`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`help`](../behaviors/help.md) with `invocation form` = `okfq help <subcommand>`, `topic` = `unknown topic`.
+- **Expected ending state:**
+  - `--bundle path` = `omitted`
+  - `exit status` = `2`
+  - `standard output` = `empty`
+  - `standard error` = `invalid invocation diagnostic`
+
+### Reject unexpected arguments on a help invocation
+
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `omitted`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`help`](../behaviors/help.md) with `invocation form` = `invalid arguments`, `topic` = `not applicable`.
+- **Expected ending state:**
+  - `--bundle path` = `omitted`
+  - `exit status` = `2`
+  - `standard output` = `empty`
+  - `standard error` = `invalid invocation diagnostic`
+
+### Report bare usage when `okfq` is invoked with no arguments
+
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `omitted (unresolvable current working directory)`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`help`](../behaviors/help.md) with `invocation form` = `bare okfq`, `topic` = `not applicable`.
+- **Expected ending state:**
+  - `--bundle path` = `omitted (unresolvable current working directory)`
+  - `exit status` = `2`
+  - `standard output` = `empty`
+  - `standard error` = `bare usage diagnostic`
+
+### Repeat a global help invocation
+
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `omitted`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`help`](../behaviors/help.md) with `invocation form` = `okfq help`, `topic` = `not applicable`.
+  2. `bob` ([`Developer`](../actors/developer.md)) runs [`help`](../behaviors/help.md) with `invocation form` = `okfq help`, `topic` = `not applicable`.
+- **Expected ending state:**
+  - `--bundle path` = `omitted`
+  - `exit status` = `0`
+  - `standard output` = `global help`
+  - `standard error` = `empty`
