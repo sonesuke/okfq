@@ -1,9 +1,20 @@
-//! Library for `okfq`: a pure OKF core and a read-only bundle filesystem adapter.
+//! Library for `okfq`: a pure OKF core, a read-only bundle filesystem adapter, and a Tantivy
+//! BM25 search index engine.
 
 pub mod bundle;
 pub mod core;
+pub mod index;
 
 pub use crate::bundle::{BundleRoot, NotDirectoryKind, OperationalError, load_bundle};
+
+pub use crate::index::{
+    CURRENT_TOKENIZER_SIGNATURE, INDEX_METADATA_FILENAME, INDEX_SCHEMA_VERSION, IndexError,
+    IndexFreshness, IndexMetadata, IndexSchema, IndexedDocumentMeta, PATH_FIELD_NAME,
+    STORED_BODY_FIELD_NAME, STORED_DESCRIPTION_FIELD_NAME, STORED_HEADINGS_FIELD_NAME,
+    STORED_PASSAGES_FIELD_NAME, STORED_TITLE_FIELD_NAME, SearchHit, SearchIndex, SearchTokenizers,
+    StaleReason, build_index, build_index_in_ram, build_index_with_tokenizers, compare_freshness,
+    open_index, open_index_with_tokenizers, read_index_metadata, search_index,
+};
 
 pub use crate::core::bundle::{SchemaEntry, is_json_path};
 
