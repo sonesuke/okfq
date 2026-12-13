@@ -1,0 +1,929 @@
+//! Dedicated index-directory I/O adapter with platform cache placement (`etcetera`),
+//! deterministic `<bundle-key>` derivation, canonical containment verification, and scoped
+//! per-bundle Tantivy index persistence (`docs/behaviors/build-index.md`,
+//! `docs/behaviors/search.md`, `docs/use-cases/index-bundle.md` `REQ-IDX-04`,
+//! `docs/designs/pure-core-and-io-separation.md`,
+//! `docs/designs/bundle-root-path-isolation.md`).
+//!
+//! This module is the sole place in `okfq` permitted to resolve platform cache directories (via
+//! `etcetera::app_strategy::choose_native_strategy`) and to create, replace, or remove Tantivy
+//! index and freshness metadata files inside `<cache_dir>/index/<bundle-key>/`. It never creates,
+//! modifies, or deletes any file or directory under `&BundleRoot` and never invokes
+//! `std::fs::hard_link`, `std::fs::set_permissions`, or `std::env` directly.
+
+use std::ffi::OsString;
+use std::fs::{self, DirEntry};
+use std::io;
+use std::path::{Component, Path, PathBuf};
+
+use etcetera::app_strategy::{AppStrategy, AppStrategyArgs, choose_native_strategy};
+
+use crate::bundle::BundleRoot;
+use crate::core::{SearchDocument, sha256_hex};
+use crate::index::engine::{
+    SearchHit, SearchIndex, build_index_with_tokenizers, open_index, open_index_with_tokenizers,
+    read_index_metadata,
+};
+use crate::index::error::{IndexError, IndexPathRejection};
+use crate::index::metadata::IndexMetadata;
+use crate::index::tokenizer::SearchTokenizers;
+
+/// Length in lowercase hexadecimal characters of a derived `<bundle-key>` (`16` hex characters,
+/// representing the leading 64 bits of the SHA-256 digest of the canonical bundle root path).
+pub const BUNDLE_KEY_HEX_LEN: usize = 16;
+
+/// Subdirectory name under the application cache root holding per-bundle index directories.
+pub const INDEX_CACHE_SUBDIR: &str = "index";
+
+const APP_TOP_LEVEL_DOMAIN: &str = "org";
+const APP_AUTHOR: &str = "sonesuke";
+const APP_NAME: &str = "okfq";
+
+/// Derives the deterministic `<bundle-key>` for `root` as the first 16 lowercase hexadecimal
+/// characters of the SHA-256 digest of `root.canonical_path()`'s OS bytes
+/// (`docs/behaviors/build-index.md`, `docs/use-cases/index-bundle.md` `REQ-IDX-04`,
+/// `docs/designs/bundle-root-path-isolation.md`).
+///
+/// This function is pure: it never reads any file or directory under `root`, never accesses
+/// environment variables, and always returns a single 16-character lowercase `[0-9a-f]` path
+/// segment free of path separators or traversal components.
+#[must_use]
+pub fn derive_bundle_key(root: &BundleRoot) -> String {
+    let digest = sha256_hex(root.canonical_path().as_os_str().as_encoded_bytes());
+    digest.chars().take(BUNDLE_KEY_HEX_LEN).collect()
+}
+
+/// Validated per-bundle search index directory under the platform cache directory
+/// (`docs/behaviors/build-index.md`, `docs/behaviors/search.md`,
+/// `docs/designs/bundle-root-path-isolation.md`).
+///
+/// Resolves `<cache_dir>/index/<bundle-key>/` where `<bundle-key>` is derived deterministically
+/// from `&BundleRoot` via [`derive_bundle_key`].
+///
+/// - [`Self::for_bundle`], [`Self::new_in`], [`Self::read_metadata`], [`Self::open`],
+///   [`Self::open_with_tokenizers`], and [`Self::search`] are strictly read-only and never
+///   create, modify, or delete any filesystem entry.
+/// - [`Self::build`] and [`Self::build_with_tokenizers`] create missing cache directories (when
+///   verified disjoint from `&BundleRoot`), replace any existing index files strictly inside
+///   `<cache_dir>/index/<bundle-key>/`, and write the fresh Tantivy index and
+///   `okfq-index-meta.json` there without ever modifying `&BundleRoot`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IndexDirectory {
+    cache_dir: PathBuf,
+    index_root: PathBuf,
+    path: PathBuf,
+    bundle_key: String,
+    bundle_canonical_path: PathBuf,
+}
+
+impl IndexDirectory {
+    /// Resolves the per-bundle index directory under the platform cache directory via `etcetera`
+    /// (`choose_native_strategy` with `top_level_domain = "org"`, `author = "sonesuke"`,
+    /// `app_name = "okfq"` -> `cache_dir()` joined with `index/<bundle-key>`).
+    ///
+    /// On Linux this honors `XDG_CACHE_HOME` (`$XDG_CACHE_HOME/okfq/index/<bundle-key>/`,
+    /// defaulting to `~/.cache/okfq/index/<bundle-key>/`); on macOS this resolves to
+    /// `~/Library/Caches/org.sonesuke.okfq/index/<bundle-key>/`.
+    ///
+    /// Strictly read-only: creates no directories on disk.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IndexError::CacheDirUnavailable`] when `etcetera` cannot determine the home
+    /// directory, [`IndexError::BoundaryViolation`] when the resolved cache index hierarchy
+    /// violates symlink containment or overlaps `root`, [`IndexError::NotADirectory`] when an
+    /// existing component is not a directory, or [`IndexError::Io`] on filesystem inspection
+    /// failure.
+    pub fn for_bundle(root: &BundleRoot) -> Result<Self, IndexError> {
+        let strategy = choose_native_strategy(AppStrategyArgs {
+            top_level_domain: APP_TOP_LEVEL_DOMAIN.to_owned(),
+            author: APP_AUTHOR.to_owned(),
+            app_name: APP_NAME.to_owned(),
+        })
+        .map_err(|source| IndexError::CacheDirUnavailable { source })?;
+
+        let cache_dir = strategy.cache_dir();
+        Self::new_in(&cache_dir, root)
+    }
+
+    /// Resolves the per-bundle index directory under an explicit application `cache_root`
+    /// (`<cache_root>/index/<bundle-key>/`), accepting `&BundleRoot` for `<bundle-key>`
+    /// derivation and overlap verification without consulting ambient environment variables.
+    ///
+    /// Strictly read-only: creates no directories on disk.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IndexError::BoundaryViolation`] when `cache_root` is empty, relative, contains
+    /// `..` traversal components, escapes containment via symbolic links, or overlaps `root`;
+    /// [`IndexError::NotADirectory`] when an existing component is not a directory; or
+    /// [`IndexError::Io`] when existing paths cannot be inspected.
+    pub fn new_in(cache_root: impl AsRef<Path>, root: &BundleRoot) -> Result<Self, IndexError> {
+        let cache_dir = cache_root.as_ref().to_path_buf();
+        validate_cache_root_lexically(&cache_dir)?;
+
+        let bundle_key = derive_bundle_key(root);
+        let index_root = cache_dir.join(INDEX_CACHE_SUBDIR);
+        let path = index_root.join(&bundle_key);
+        let directory = Self {
+            cache_dir,
+            index_root,
+            path,
+            bundle_key,
+            bundle_canonical_path: root.canonical_path().to_path_buf(),
+        };
+
+        directory.validate_boundary_readonly()?;
+        Ok(directory)
+    }
+
+    /// Returns the resolved per-bundle index directory path (`<cache_dir>/index/<bundle-key>`).
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        self.path.as_path()
+    }
+
+    /// Returns the application cache directory path (`<cache_dir>`).
+    #[must_use]
+    pub fn cache_dir(&self) -> &Path {
+        self.cache_dir.as_path()
+    }
+
+    /// Returns the cache index parent directory path (`<cache_dir>/index`).
+    #[must_use]
+    pub fn index_root(&self) -> &Path {
+        self.index_root.as_path()
+    }
+
+    /// Returns the deterministic 16-character lowercase hexadecimal `<bundle-key>`.
+    #[must_use]
+    pub fn bundle_key(&self) -> &str {
+        self.bundle_key.as_str()
+    }
+
+    /// Reads and validates persisted [`IndexMetadata`] from this index directory strictly
+    /// read-only, without creating directories, loading Tantivy segments, or initializing the
+    /// Vaporetto model.
+    ///
+    /// Returns `Ok(None)` when the per-bundle index directory does not exist or contains no
+    /// index yet.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IndexError::BoundaryViolation`] on symlink escape or bundle-root overlap,
+    /// [`IndexError::NotADirectory`] or [`IndexError::Io`] on inaccessible directories, or
+    /// [`IndexError::CorruptMetadata`] when on-disk metadata is partial or malformed.
+    pub fn read_metadata(&self) -> Result<Option<IndexMetadata>, IndexError> {
+        let Some(canonical_dir) = self.validate_existing_index_dir_readonly()? else {
+            return Ok(None);
+        };
+        verify_entries_contained(
+            &canonical_dir,
+            &canonical_dir,
+            &self.path,
+            &self.bundle_canonical_path,
+        )?;
+        read_index_metadata(&canonical_dir)
+    }
+
+    /// Opens an existing Tantivy search index in this directory strictly read-only (zero writes
+    /// and zero lockfile creation), verifying directory containment, metadata, schema version,
+    /// and tokenizer signature (`docs/behaviors/search.md`).
+    ///
+    /// Returns `Ok(None)` when the per-bundle index directory does not exist or contains no
+    /// index yet.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IndexError`] when the directory violates path containment, is unreadable or not
+    /// a directory, or contains corrupt or incompatible index data.
+    pub fn open(&self) -> Result<Option<SearchIndex>, IndexError> {
+        let Some(canonical_dir) = self.validate_existing_index_dir_readonly()? else {
+            return Ok(None);
+        };
+        verify_entries_contained(
+            &canonical_dir,
+            &canonical_dir,
+            &self.path,
+            &self.bundle_canonical_path,
+        )?;
+        open_index(&canonical_dir)
+    }
+
+    /// Opens an existing Tantivy search index in this directory strictly read-only reusing
+    /// caller-supplied `tokenizers` (avoiding repeated Vaporetto model loading without global
+    /// mutable state).
+    ///
+    /// Returns `Ok(None)` when the per-bundle index directory does not exist or contains no
+    /// index yet.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IndexError`] when the directory violates path containment, is unreadable or not
+    /// a directory, or contains corrupt or incompatible index data.
+    pub fn open_with_tokenizers(
+        &self,
+        tokenizers: &SearchTokenizers,
+    ) -> Result<Option<SearchIndex>, IndexError> {
+        let Some(canonical_dir) = self.validate_existing_index_dir_readonly()? else {
+            return Ok(None);
+        };
+        verify_entries_contained(
+            &canonical_dir,
+            &canonical_dir,
+            &self.path,
+            &self.bundle_canonical_path,
+        )?;
+        open_index_with_tokenizers(&canonical_dir, tokenizers)
+    }
+
+    /// Convenience helper that opens the existing index in this directory strictly read-only and
+    /// runs weighted BM25 search for `query` up to `limit` hits.
+    ///
+    /// Returns `Ok(None)` when no index exists yet for this bundle.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IndexError`] when containment verification, index opening, or search fails.
+    pub fn search(&self, query: &str, limit: usize) -> Result<Option<Vec<SearchHit>>, IndexError> {
+        let Some(index) = self.open()? else {
+            return Ok(None);
+        };
+        index.search(query, limit).map(Some)
+    }
+
+    /// Creates the per-bundle index directory if missing, replaces any existing index strictly
+    /// inside `<cache_dir>/index/<bundle-key>/`, and builds a fresh Tantivy index for `documents`
+    /// (`docs/behaviors/build-index.md`, `docs/designs/bundle-root-path-isolation.md`).
+    ///
+    /// Never creates, modifies, or deletes any file or directory under `&BundleRoot`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IndexError`] when containment verification fails, the cache or index directory
+    /// cannot be created or written, tokenizer initialization fails, or Tantivy indexing fails.
+    pub fn build(&self, documents: &[SearchDocument]) -> Result<IndexMetadata, IndexError> {
+        self.validate_boundary_readonly()?;
+        let tokenizers = SearchTokenizers::new()?;
+        self.build_with_tokenizers(documents, &tokenizers)
+    }
+
+    /// Creates or replaces the per-bundle Tantivy index for `documents` reusing caller-supplied
+    /// `tokenizers` (avoiding repeated Vaporetto model initialization without global mutable
+    /// state).
+    ///
+    /// Never creates, modifies, or deletes any file or directory under `&BundleRoot`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IndexError`] when containment verification fails, the cache or index directory
+    /// cannot be created or cleared, or Tantivy indexing fails.
+    pub fn build_with_tokenizers(
+        &self,
+        documents: &[SearchDocument],
+        tokenizers: &SearchTokenizers,
+    ) -> Result<IndexMetadata, IndexError> {
+        let canonical_dir = self.prepare_writable_index_dir()?;
+        build_index_with_tokenizers(&canonical_dir, documents, tokenizers)
+    }
+
+    /// Validates cache-root, `index` parent, and per-bundle index directory containment strictly
+    /// read-only without returning the optional canonical path.
+    fn validate_boundary_readonly(&self) -> Result<(), IndexError> {
+        self.validate_existing_index_dir_readonly().map(|_| ())
+    }
+
+    /// Inspects `<cache_dir>`, `<cache_dir>/index`, and `<cache_dir>/index/<bundle-key>` strictly
+    /// read-only via `std::fs::symlink_metadata` and canonical containment checks.
+    ///
+    /// Returns `Ok(Some(canonical_index_dir))` when the per-bundle index directory currently
+    /// exists and satisfies all boundary invariants, or `Ok(None)` when any part of the hierarchy
+    /// does not yet exist on disk and the projected canonical path does not overlap
+    /// `&BundleRoot`.
+    fn validate_existing_index_dir_readonly(&self) -> Result<Option<PathBuf>, IndexError> {
+        let canonical_cache_dir = match inspect_cache_root_state(&self.cache_dir)? {
+            CacheRootState::Existing { canonical } => canonical,
+            CacheRootState::Missing {
+                projected_canonical,
+                ..
+            } => {
+                let projected_index_root = projected_canonical.join(INDEX_CACHE_SUBDIR);
+                let projected_index_dir = projected_index_root.join(&self.bundle_key);
+                verify_projected_non_overlap(
+                    &projected_index_root,
+                    &projected_index_dir,
+                    &self.index_root,
+                    &self.path,
+                    &self.bundle_canonical_path,
+                )?;
+                return Ok(None);
+            }
+        };
+
+        let Some(canonical_index_root) = inspect_contained_child_dir(
+            &canonical_cache_dir,
+            INDEX_CACHE_SUBDIR,
+            &self.index_root,
+            &canonical_cache_dir,
+            &self.bundle_canonical_path,
+            false,
+        )?
+        else {
+            let projected_index_root = canonical_cache_dir.join(INDEX_CACHE_SUBDIR);
+            let projected_index_dir = projected_index_root.join(&self.bundle_key);
+            verify_projected_non_overlap(
+                &projected_index_root,
+                &projected_index_dir,
+                &self.index_root,
+                &self.path,
+                &self.bundle_canonical_path,
+            )?;
+            return Ok(None);
+        };
+
+        let Some(canonical_index_dir) = inspect_contained_child_dir(
+            &canonical_index_root,
+            &self.bundle_key,
+            &self.path,
+            &canonical_index_root,
+            &self.bundle_canonical_path,
+            true,
+        )?
+        else {
+            let projected_index_dir = canonical_index_root.join(&self.bundle_key);
+            if paths_overlap(&projected_index_dir, &self.bundle_canonical_path) {
+                return Err(IndexError::BoundaryViolation {
+                    path: self.path.clone(),
+                    reason: IndexPathRejection::OverlapsBundleRoot,
+                    source: None,
+                });
+            }
+            return Ok(None);
+        };
+
+        Ok(Some(canonical_index_dir))
+    }
+
+    /// Creates any missing cache directories (verified disjoint from `&BundleRoot`), verifies
+    /// strict `symlink_metadata` + canonical containment of `<cache_dir>/index` and
+    /// `<cache_dir>/index/<bundle-key>`, verifies that every existing entry inside the per-bundle
+    /// index directory is contained without symbolic links, and clears existing entries so a
+    /// fresh Tantivy index can be built cleanly from scratch.
+    fn prepare_writable_index_dir(&self) -> Result<PathBuf, IndexError> {
+        let canonical_cache_dir = ensure_cache_root_dir(
+            &self.cache_dir,
+            &self.index_root,
+            &self.path,
+            &self.bundle_key,
+            &self.bundle_canonical_path,
+        )?;
+
+        let canonical_index_root = ensure_contained_child_dir(
+            &canonical_cache_dir,
+            INDEX_CACHE_SUBDIR,
+            &self.index_root,
+            &canonical_cache_dir,
+            &self.bundle_canonical_path,
+            false,
+        )?;
+
+        let canonical_index_dir = ensure_contained_child_dir(
+            &canonical_index_root,
+            &self.bundle_key,
+            &self.path,
+            &canonical_index_root,
+            &self.bundle_canonical_path,
+            true,
+        )?;
+
+        // Pass 1: inspect every existing entry strictly read-only before removing anything so a
+        // malicious or unexpected symlink inside the directory is rejected without partial deletes.
+        verify_entries_contained(
+            &canonical_index_dir,
+            &canonical_index_dir,
+            &self.path,
+            &self.bundle_canonical_path,
+        )?;
+
+        // Pass 2: remove verified existing entries strictly inside `canonical_index_dir`.
+        clear_verified_directory_contents(&canonical_index_dir, &self.path)?;
+
+        Ok(canonical_index_dir)
+    }
+}
+
+enum CacheRootState {
+    Existing {
+        canonical: PathBuf,
+    },
+    Missing {
+        existing_ancestor_canonical: PathBuf,
+        missing_segments: Vec<OsString>,
+        projected_canonical: PathBuf,
+    },
+}
+
+fn validate_cache_root_lexically(cache_root: &Path) -> Result<(), IndexError> {
+    if cache_root.as_os_str().is_empty()
+        || !cache_root.is_absolute()
+        || cache_root
+            .components()
+            .any(|component| matches!(component, Component::ParentDir))
+    {
+        return Err(IndexError::BoundaryViolation {
+            path: cache_root.to_path_buf(),
+            reason: IndexPathRejection::InvalidCacheRoot,
+            source: None,
+        });
+    }
+    Ok(())
+}
+
+fn inspect_cache_root_state(cache_root: &Path) -> Result<CacheRootState, IndexError> {
+    match fs::symlink_metadata(cache_root) {
+        Ok(metadata) => {
+            let canonical = resolve_existing_root_dir(cache_root, metadata.file_type())?;
+            Ok(CacheRootState::Existing { canonical })
+        }
+        Err(source) if source.kind() == io::ErrorKind::NotADirectory => {
+            Err(IndexError::NotADirectory {
+                path: cache_root.to_path_buf(),
+            })
+        }
+        Err(source) if source.kind() == io::ErrorKind::NotFound => {
+            let mut missing_rev = Vec::new();
+            let mut cursor = cache_root;
+            loop {
+                let Some(file_name) = cursor.file_name() else {
+                    return Err(IndexError::Io {
+                        path: cache_root.to_path_buf(),
+                        operation: "inspect cache directory",
+                        source,
+                    });
+                };
+                missing_rev.push(file_name.to_os_string());
+
+                let Some(parent) = cursor.parent() else {
+                    return Err(IndexError::Io {
+                        path: cache_root.to_path_buf(),
+                        operation: "inspect cache directory",
+                        source,
+                    });
+                };
+
+                match fs::symlink_metadata(parent) {
+                    Ok(meta) => {
+                        let existing_ancestor_canonical =
+                            resolve_existing_root_dir(parent, meta.file_type())?;
+                        missing_rev.reverse();
+                        let mut projected_canonical = existing_ancestor_canonical.clone();
+                        for segment in &missing_rev {
+                            projected_canonical.push(segment);
+                        }
+                        return Ok(CacheRootState::Missing {
+                            existing_ancestor_canonical,
+                            missing_segments: missing_rev,
+                            projected_canonical,
+                        });
+                    }
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                        cursor = parent;
+                    }
+                    Err(err) if err.kind() == io::ErrorKind::NotADirectory => {
+                        return Err(IndexError::NotADirectory {
+                            path: parent.to_path_buf(),
+                        });
+                    }
+                    Err(err) => {
+                        return Err(IndexError::Io {
+                            path: parent.to_path_buf(),
+                            operation: "inspect cache directory",
+                            source: err,
+                        });
+                    }
+                }
+            }
+        }
+        Err(source) => Err(IndexError::Io {
+            path: cache_root.to_path_buf(),
+            operation: "inspect cache directory",
+            source,
+        }),
+    }
+}
+
+fn resolve_existing_root_dir(path: &Path, file_type: fs::FileType) -> Result<PathBuf, IndexError> {
+    if file_type.is_symlink() {
+        let canonical = fs::canonicalize(path).map_err(|source| IndexError::BoundaryViolation {
+            path: path.to_path_buf(),
+            reason: IndexPathRejection::UnresolvableSymlink,
+            source: Some(source),
+        })?;
+        let target_type = fs::symlink_metadata(&canonical)
+            .map_err(|source| IndexError::Io {
+                path: path.to_path_buf(),
+                operation: "inspect cache directory",
+                source,
+            })?
+            .file_type();
+        if !target_type.is_dir() {
+            return Err(IndexError::NotADirectory {
+                path: path.to_path_buf(),
+            });
+        }
+        Ok(canonical)
+    } else if file_type.is_dir() {
+        fs::canonicalize(path).map_err(|source| IndexError::Io {
+            path: path.to_path_buf(),
+            operation: "canonicalize cache directory",
+            source,
+        })
+    } else {
+        Err(IndexError::NotADirectory {
+            path: path.to_path_buf(),
+        })
+    }
+}
+
+fn ensure_cache_root_dir(
+    cache_root: &Path,
+    index_root_diagnostic: &Path,
+    index_dir_diagnostic: &Path,
+    bundle_key: &str,
+    bundle_canonical_path: &Path,
+) -> Result<PathBuf, IndexError> {
+    match inspect_cache_root_state(cache_root)? {
+        CacheRootState::Existing { canonical } => Ok(canonical),
+        CacheRootState::Missing {
+            existing_ancestor_canonical,
+            missing_segments,
+            projected_canonical,
+        } => {
+            let projected_index_root = projected_canonical.join(INDEX_CACHE_SUBDIR);
+            let projected_index_dir = projected_index_root.join(bundle_key);
+            verify_projected_non_overlap(
+                &projected_index_root,
+                &projected_index_dir,
+                index_root_diagnostic,
+                index_dir_diagnostic,
+                bundle_canonical_path,
+            )?;
+
+            let mut current = existing_ancestor_canonical.clone();
+            for segment in missing_segments {
+                current.push(&segment);
+                if current.starts_with(bundle_canonical_path) {
+                    return Err(IndexError::BoundaryViolation {
+                        path: cache_root.to_path_buf(),
+                        reason: IndexPathRejection::OverlapsBundleRoot,
+                        source: None,
+                    });
+                }
+                if let Err(source) = fs::create_dir(&current)
+                    && source.kind() != io::ErrorKind::AlreadyExists
+                {
+                    return Err(IndexError::Io {
+                        path: cache_root.to_path_buf(),
+                        operation: "create cache directory",
+                        source,
+                    });
+                }
+                let meta = fs::symlink_metadata(&current).map_err(|source| IndexError::Io {
+                    path: cache_root.to_path_buf(),
+                    operation: "inspect cache directory",
+                    source,
+                })?;
+                if meta.file_type().is_symlink() {
+                    return Err(classify_symlink_rejection(
+                        &current,
+                        cache_root,
+                        &existing_ancestor_canonical,
+                        bundle_canonical_path,
+                    ));
+                }
+                if !meta.file_type().is_dir() {
+                    return Err(IndexError::NotADirectory {
+                        path: cache_root.to_path_buf(),
+                    });
+                }
+            }
+
+            fs::canonicalize(&current).map_err(|source| IndexError::Io {
+                path: cache_root.to_path_buf(),
+                operation: "canonicalize cache directory",
+                source,
+            })
+        }
+    }
+}
+
+fn inspect_contained_child_dir(
+    canonical_parent: &Path,
+    segment: &str,
+    diagnostic_path: &Path,
+    containment_root: &Path,
+    bundle_canonical_path: &Path,
+    check_ancestry_overlap: bool,
+) -> Result<Option<PathBuf>, IndexError> {
+    let candidate = canonical_parent.join(segment);
+    let metadata = match fs::symlink_metadata(&candidate) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(err) if err.kind() == io::ErrorKind::NotADirectory => {
+            return Err(IndexError::NotADirectory {
+                path: diagnostic_path.to_path_buf(),
+            });
+        }
+        Err(source) => {
+            return Err(IndexError::Io {
+                path: diagnostic_path.to_path_buf(),
+                operation: "inspect index directory",
+                source,
+            });
+        }
+    };
+
+    let file_type = metadata.file_type();
+    if file_type.is_symlink() {
+        return Err(classify_symlink_rejection(
+            &candidate,
+            diagnostic_path,
+            containment_root,
+            bundle_canonical_path,
+        ));
+    }
+    if !file_type.is_dir() {
+        return Err(IndexError::NotADirectory {
+            path: diagnostic_path.to_path_buf(),
+        });
+    }
+
+    let canonical = fs::canonicalize(&candidate).map_err(|source| IndexError::Io {
+        path: diagnostic_path.to_path_buf(),
+        operation: "canonicalize index directory",
+        source,
+    })?;
+
+    if !canonical.starts_with(containment_root) || canonical.parent() != Some(canonical_parent) {
+        return Err(IndexError::BoundaryViolation {
+            path: diagnostic_path.to_path_buf(),
+            reason: IndexPathRejection::EscapesCacheRoot,
+            source: None,
+        });
+    }
+
+    if canonical.starts_with(bundle_canonical_path)
+        || (check_ancestry_overlap && bundle_canonical_path.starts_with(&canonical))
+    {
+        return Err(IndexError::BoundaryViolation {
+            path: diagnostic_path.to_path_buf(),
+            reason: IndexPathRejection::OverlapsBundleRoot,
+            source: None,
+        });
+    }
+
+    Ok(Some(canonical))
+}
+
+fn ensure_contained_child_dir(
+    canonical_parent: &Path,
+    segment: &str,
+    diagnostic_path: &Path,
+    containment_root: &Path,
+    bundle_canonical_path: &Path,
+    check_ancestry_overlap: bool,
+) -> Result<PathBuf, IndexError> {
+    if let Some(existing) = inspect_contained_child_dir(
+        canonical_parent,
+        segment,
+        diagnostic_path,
+        containment_root,
+        bundle_canonical_path,
+        check_ancestry_overlap,
+    )? {
+        return Ok(existing);
+    }
+
+    let candidate = canonical_parent.join(segment);
+    if candidate.starts_with(bundle_canonical_path)
+        || (check_ancestry_overlap && bundle_canonical_path.starts_with(&candidate))
+    {
+        return Err(IndexError::BoundaryViolation {
+            path: diagnostic_path.to_path_buf(),
+            reason: IndexPathRejection::OverlapsBundleRoot,
+            source: None,
+        });
+    }
+
+    if let Err(source) = fs::create_dir(&candidate)
+        && source.kind() != io::ErrorKind::AlreadyExists
+    {
+        return Err(IndexError::Io {
+            path: diagnostic_path.to_path_buf(),
+            operation: "create index directory",
+            source,
+        });
+    }
+
+    match inspect_contained_child_dir(
+        canonical_parent,
+        segment,
+        diagnostic_path,
+        containment_root,
+        bundle_canonical_path,
+        check_ancestry_overlap,
+    )? {
+        Some(canonical) => Ok(canonical),
+        None => Err(IndexError::DirectoryNotFound {
+            path: diagnostic_path.to_path_buf(),
+        }),
+    }
+}
+
+fn verify_entries_contained(
+    canonical_index_dir: &Path,
+    current_dir: &Path,
+    diagnostic_dir: &Path,
+    bundle_canonical_path: &Path,
+) -> Result<(), IndexError> {
+    let entries = read_sorted_dir_entries(current_dir, diagnostic_dir)?;
+
+    for entry in entries {
+        let entry_name = entry.file_name();
+        let entry_path = entry.path();
+        let entry_diagnostic = diagnostic_dir.join(&entry_name);
+
+        let file_type = fs::symlink_metadata(&entry_path)
+            .map_err(|source| IndexError::Io {
+                path: entry_diagnostic.clone(),
+                operation: "inspect index entry",
+                source,
+            })?
+            .file_type();
+
+        if file_type.is_symlink() {
+            return Err(classify_symlink_rejection(
+                &entry_path,
+                &entry_diagnostic,
+                canonical_index_dir,
+                bundle_canonical_path,
+            ));
+        }
+
+        let canonical_entry = fs::canonicalize(&entry_path).map_err(|source| IndexError::Io {
+            path: entry_diagnostic.clone(),
+            operation: "canonicalize index entry",
+            source,
+        })?;
+
+        if !canonical_entry.starts_with(canonical_index_dir) {
+            return Err(IndexError::BoundaryViolation {
+                path: entry_diagnostic,
+                reason: IndexPathRejection::EscapesCacheRoot,
+                source: None,
+            });
+        }
+
+        if paths_overlap(&canonical_entry, bundle_canonical_path) {
+            return Err(IndexError::BoundaryViolation {
+                path: entry_diagnostic,
+                reason: IndexPathRejection::OverlapsBundleRoot,
+                source: None,
+            });
+        }
+
+        if file_type.is_dir() {
+            verify_entries_contained(
+                canonical_index_dir,
+                &canonical_entry,
+                &entry_diagnostic,
+                bundle_canonical_path,
+            )?;
+        }
+    }
+
+    Ok(())
+}
+
+fn clear_verified_directory_contents(
+    current_dir: &Path,
+    diagnostic_dir: &Path,
+) -> Result<(), IndexError> {
+    let entries = read_sorted_dir_entries(current_dir, diagnostic_dir)?;
+
+    for entry in entries {
+        let entry_name = entry.file_name();
+        let entry_path = entry.path();
+        let entry_diagnostic = diagnostic_dir.join(&entry_name);
+
+        let file_type = fs::symlink_metadata(&entry_path)
+            .map_err(|source| IndexError::Io {
+                path: entry_diagnostic.clone(),
+                operation: "inspect index entry",
+                source,
+            })?
+            .file_type();
+
+        if file_type.is_symlink() {
+            return Err(IndexError::BoundaryViolation {
+                path: entry_diagnostic,
+                reason: IndexPathRejection::SymlinkNotAllowed,
+                source: None,
+            });
+        }
+
+        if file_type.is_dir() {
+            clear_verified_directory_contents(&entry_path, &entry_diagnostic)?;
+            fs::remove_dir(&entry_path).map_err(|source| IndexError::Io {
+                path: entry_diagnostic,
+                operation: "remove existing index subdirectory",
+                source,
+            })?;
+        } else {
+            fs::remove_file(&entry_path).map_err(|source| IndexError::Io {
+                path: entry_diagnostic,
+                operation: "remove existing index file",
+                source,
+            })?;
+        }
+    }
+
+    Ok(())
+}
+
+fn read_sorted_dir_entries(dir: &Path, diagnostic_dir: &Path) -> Result<Vec<DirEntry>, IndexError> {
+    let read_dir = fs::read_dir(dir).map_err(|source| IndexError::Io {
+        path: diagnostic_dir.to_path_buf(),
+        operation: "list index directory",
+        source,
+    })?;
+
+    let mut entries = Vec::new();
+    for entry in read_dir {
+        let entry = entry.map_err(|source| IndexError::Io {
+            path: diagnostic_dir.to_path_buf(),
+            operation: "read index directory entry",
+            source,
+        })?;
+        entries.push(entry);
+    }
+    entries.sort_by_key(DirEntry::file_name);
+    Ok(entries)
+}
+
+fn verify_projected_non_overlap(
+    projected_index_root: &Path,
+    projected_index_dir: &Path,
+    index_root_diagnostic: &Path,
+    index_dir_diagnostic: &Path,
+    bundle_canonical_path: &Path,
+) -> Result<(), IndexError> {
+    if projected_index_root.starts_with(bundle_canonical_path) {
+        return Err(IndexError::BoundaryViolation {
+            path: index_root_diagnostic.to_path_buf(),
+            reason: IndexPathRejection::OverlapsBundleRoot,
+            source: None,
+        });
+    }
+    if paths_overlap(projected_index_dir, bundle_canonical_path) {
+        return Err(IndexError::BoundaryViolation {
+            path: index_dir_diagnostic.to_path_buf(),
+            reason: IndexPathRejection::OverlapsBundleRoot,
+            source: None,
+        });
+    }
+    Ok(())
+}
+
+fn classify_symlink_rejection(
+    symlink_path: &Path,
+    diagnostic_path: &Path,
+    containment_root: &Path,
+    bundle_canonical_path: &Path,
+) -> IndexError {
+    match fs::canonicalize(symlink_path) {
+        Err(source) => IndexError::BoundaryViolation {
+            path: diagnostic_path.to_path_buf(),
+            reason: IndexPathRejection::UnresolvableSymlink,
+            source: Some(source),
+        },
+        Ok(resolved) => {
+            let reason = if paths_overlap(&resolved, bundle_canonical_path) {
+                IndexPathRejection::OverlapsBundleRoot
+            } else if !resolved.starts_with(containment_root) {
+                IndexPathRejection::EscapesCacheRoot
+            } else {
+                IndexPathRejection::SymlinkNotAllowed
+            };
+            IndexError::BoundaryViolation {
+                path: diagnostic_path.to_path_buf(),
+                reason,
+                source: None,
+            }
+        }
+    }
+}
+
+fn paths_overlap(left: &Path, right: &Path) -> bool {
+    left.starts_with(right) || right.starts_with(left)
+}
