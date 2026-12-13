@@ -1524,7 +1524,7 @@ fn repository_docs_bundle_traverses_check_deadlinks_with_all_directions_and_dept
     let docs_dir = repo_root.join("docs");
     let before = fingerprint_tree(&docs_dir);
 
-    let assert_valid_sorted_paths = |output: &CliOutput| -> Vec<String> {
+    let assert_valid_sorted_paths = |output: &CliOutput, start: &str| -> Vec<String> {
         assert_eq!(
             output.code,
             Some(0),
@@ -1551,10 +1551,7 @@ fn repository_docs_bundle_traverses_check_deadlinks_with_all_directions_and_dept
         for path in &paths {
             assert!(path.ends_with(".md"), "must end with .md: {path}");
             assert!(!path.starts_with("./"), "must not have leading ./: {path}");
-            assert_ne!(
-                path, "use-cases/check-deadlinks.md",
-                "starting concept must be excluded"
-            );
+            assert_ne!(path, start, "starting concept must be excluded");
             assert!(
                 !path.ends_with("/index.md") && path != "index.md",
                 "reserved index.md must be excluded: {path}"
@@ -1587,9 +1584,13 @@ fn repository_docs_bundle_traverses_check_deadlinks_with_all_directions_and_dept
             "constraints/specifications/okf-v0-3-conformance.md",
         ],
     );
-    let out_paths: BTreeSet<String> = assert_valid_sorted_paths(&out).into_iter().collect();
+    let out_paths: BTreeSet<String> =
+        assert_valid_sorted_paths(&out, "use-cases/check-deadlinks.md")
+            .into_iter()
+            .collect();
 
-    // 2. `--direction in`
+    // 2. `--direction in`: use cases are referenced by nobody (rules cite behavior and
+    //    constraint requirements downward, `Artifact.SpecReferencesDown`), so `in` is empty.
     let incoming = run_okfq(
         [
             "links",
@@ -1601,18 +1602,39 @@ fn repository_docs_bundle_traverses_check_deadlinks_with_all_directions_and_dept
         ],
         Some(&repo_root),
     );
-    let in_paths_vec = assert_valid_sorted_paths(&incoming);
+    assert_no_concept_paths(&incoming);
+    let in_paths: BTreeSet<String> = BTreeSet::new();
+
+    // 2b. `--direction in` of the behavior `behaviors/deadlinks` lists the use case and every
+    //     rule document that cites its requirements.
+    let behavior_incoming = run_okfq(
+        [
+            "links",
+            "--bundle",
+            "docs",
+            "behaviors/deadlinks",
+            "--direction",
+            "in",
+        ],
+        Some(&repo_root),
+    );
+    let behavior_in_vec = assert_valid_sorted_paths(&behavior_incoming, "behaviors/deadlinks.md");
     for required in [
         "designs/bundle-root-path-isolation.md",
         "designs/explicit-error-handling.md",
         "designs/pure-core-and-io-separation.md",
+        "use-cases/check-deadlinks.md",
     ] {
         assert!(
-            in_paths_vec.iter().any(|path| path == required),
-            "expected incoming neighbor {required:?} in {in_paths_vec:#?}"
+            behavior_in_vec.iter().any(|path| path == required),
+            "expected incoming neighbor {required:?} in {behavior_in_vec:#?}"
         );
     }
-    let in_paths: BTreeSet<String> = in_paths_vec.into_iter().collect();
+    assert_eq!(
+        behavior_in_vec.len(),
+        4,
+        "behaviors/deadlinks must have exactly the use case and the three citing rules as incoming neighbors: {behavior_in_vec:#?}"
+    );
 
     // 3. `--direction both` (and omitted default + `.md` / `./` / `/` / omitted `--bundle` cwd).
     let both = run_okfq(
@@ -1645,7 +1667,10 @@ fn repository_docs_bundle_traverses_check_deadlinks_with_all_directions_and_dept
     );
     let omitted_run = run_links_omitted(&docs_dir, "use-cases/check-deadlinks", &[]);
 
-    let both_paths: BTreeSet<String> = assert_valid_sorted_paths(&both).into_iter().collect();
+    let both_paths: BTreeSet<String> =
+        assert_valid_sorted_paths(&both, "use-cases/check-deadlinks.md")
+            .into_iter()
+            .collect();
     let expected_union: BTreeSet<String> = out_paths.union(&in_paths).cloned().collect();
     assert_eq!(both_paths, expected_union);
     assert_eq!(both.stdout, default_run.stdout);
@@ -1653,8 +1678,23 @@ fn repository_docs_bundle_traverses_check_deadlinks_with_all_directions_and_dept
     assert_eq!(both.stdout, root_id_run.stdout);
     assert_eq!(both.stdout, omitted_run.stdout);
 
-    // 4. `--depth 2` (includes every 1-hop neighbor plus 2-hop neighbors like `rust-toolset.md`
-    //    and sibling use cases, excluding `use-cases/check-deadlinks.md` itself).
+    // 3b. `--direction both` of `behaviors/deadlinks` (no outgoing links) equals its `in` set.
+    let behavior_both = run_okfq(
+        [
+            "links",
+            "--bundle",
+            "docs",
+            "behaviors/deadlinks",
+            "--direction",
+            "both",
+        ],
+        Some(&repo_root),
+    );
+    assert_eq!(behavior_both.stdout, behavior_incoming.stdout);
+
+    // 4. `--depth 2` (includes every 1-hop neighbor plus 2-hop neighbors like the rule documents
+    //    that cite `behaviors/deadlinks` requirements and the sibling use cases, excluding
+    //    `use-cases/check-deadlinks.md` itself).
     let depth2 = run_okfq(
         [
             "links",
@@ -1669,13 +1709,18 @@ fn repository_docs_bundle_traverses_check_deadlinks_with_all_directions_and_dept
     let depth2_omitted =
         run_links_omitted(&docs_dir, "use-cases/check-deadlinks", &["--depth", "2"]);
     assert_eq!(depth2.stdout, depth2_omitted.stdout);
-    let depth2_paths: BTreeSet<String> = assert_valid_sorted_paths(&depth2).into_iter().collect();
+    let depth2_paths: BTreeSet<String> =
+        assert_valid_sorted_paths(&depth2, "use-cases/check-deadlinks.md")
+            .into_iter()
+            .collect();
     assert!(
         both_paths.is_subset(&depth2_paths),
         "depth 2 must be a superset of depth 1"
     );
     for required in [
-        "constraints/local/rust-toolset.md",
+        "designs/bundle-root-path-isolation.md",
+        "designs/explicit-error-handling.md",
+        "designs/pure-core-and-io-separation.md",
         "use-cases/find-concepts.md",
         "use-cases/format-bundle.md",
         "use-cases/traverse-links.md",
@@ -1686,6 +1731,10 @@ fn repository_docs_bundle_traverses_check_deadlinks_with_all_directions_and_dept
             "expected 2-hop neighbor {required:?} in {depth2_paths:#?}"
         );
     }
+    assert!(
+        !depth2_paths.contains("use-cases/check-deadlinks.md"),
+        "the starting concept must not be listed: {depth2_paths:#?}"
+    );
 
     let after = fingerprint_tree(&docs_dir);
     assert_eq!(after, before, "querying docs/ must never mutate docs/");

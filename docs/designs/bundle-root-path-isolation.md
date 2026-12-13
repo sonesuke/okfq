@@ -1,7 +1,7 @@
 ---
-type: Design Rule
+type: Rule
 title: Bundle-Root Path Isolation
-description: Source-level rule confining okfq bundle reads, scoped validate .schema/ reads, scoped format writes, and path resolution to a canonical bundle root while isolating okfq index writes strictly to the per-bundle platform cache directory and excluding dot-paths, external-target symbolic links, and non-Markdown bundle writes.
+description: Design rule confining okfq bundle reads, scoped validate .schema/ reads, scoped format writes, and path resolution to a canonical bundle root while isolating okfq index writes strictly to the per-bundle platform cache directory and excluding dot-paths, external-target symbolic links, and non-Markdown bundle writes.
 tags:
   - okfq
   - design-rule
@@ -13,9 +13,9 @@ tags:
 
 # Bundle-Root Path Isolation
 
-## Design Rule
+## Rule
 
-Non-test Rust code in `okfq` confines all bundle filesystem access (in-bundle reads, scoped bundle-root `.schema/*.json` reads for `validate`, and scoped `format` writes) and in-bundle path resolution to a validated canonical bundle root, and confines `okfq index` writes solely to a deterministic per-bundle index directory under the platform cache directory:
+This is a design rule. Non-test Rust code in `okfq` confines all bundle filesystem access (in-bundle reads, scoped bundle-root `.schema/*.json` reads for `validate`, and scoped `format` writes) and in-bundle path resolution to a validated canonical bundle root, and confines `okfq index` writes solely to a deterministic per-bundle index directory under the platform cache directory:
 
 - **Validated bundle-root type:** Non-test Rust code MUST represent the bundle root with a dedicated validated type (`BundleRoot`) constructed only after verifying that the selected bundle root path (provided via `--bundle <path>`, or resolved from the current working directory in the thin CLI adapter when `--bundle` is omitted, without calling `std::env::current_dir` from pure core modules) exists, is a directory, and resolves to a canonical bundle root via `std::fs::canonicalize`. Bundle traversal, reading (including `validate` schema loading and `index` concept scanning), `format` writing, and per-bundle index-directory derivation functions MUST accept `&BundleRoot` rather than raw `&Path` or `String` values.
 - **No direct host filesystem lookups on untrusted target strings:** Non-test Rust code MUST NOT pass raw Markdown link targets, OKF path-field values, or JSON Schema `$ref` values directly to `Path::join`, `Path::exists`, `std::fs::metadata`, `std::fs::canonicalize`, `std::fs::read*`, or any network client. URI references MUST be resolved lexically (stripping `#fragment`, excluding URI schemes, normalizing relative `.` and `..` dot-segments, and percent-decoding path segments per RFC 3986) into a logical bundle-relative path; any reference resolving above the bundle root via `..` MUST be classified as external without issuing any host filesystem call.
@@ -28,9 +28,40 @@ Non-test Rust code in `okfq` confines all bundle filesystem access (in-bundle re
 
 ## Basis
 
-- [`OKF v0.3 Conformance`](../constraints/specifications/okf-v0-3-conformance.md): defines the bundle-root filesystem boundary, dot-path exclusion, symbolic link restriction, external path classification, non-Markdown asset distinction, and case-sensitive bundle path obligations.
-- [`Rust Toolset`](../constraints/local/rust-toolset.md): fixes Rust (`rustc` and `cargo`) for `okfq`, grounding the validated `BundleRoot` type and `std::fs` isolation rules.
-- [`Validate an OKF Bundle`](../use-cases/validate-bundle.md): `REQ-VAL-01` (Bundle root selection via `--bundle`), `REQ-VAL-05` (Bundle-root read boundary), `REQ-VAL-07` (Bundle-root `.schema/` discovery and no-`.schema/` baseline), and `REQ-VAL-09` (Schema definition error reporting without network access).
-- [`Check an OKF Bundle for Broken Links`](../use-cases/check-deadlinks.md): `REQ-DL-01` (Bundle root selection via `--bundle`), `REQ-DL-03` (In-bundle target resolution and case sensitivity), `REQ-DL-04` (Exclusion of external and non-path references), and `REQ-DL-06` (Bundle-root read boundary).
-- [`Format an OKF Bundle`](../use-cases/format-bundle.md): `REQ-FMT-01` (Bundle root selection and mode selection via `--bundle` and `--check`), `REQ-FMT-04` (Strict idempotency and minimal writes in `write` mode), and `REQ-FMT-07` (Bundle-root read and write boundary).
-- [`Index an OKF Bundle`](../use-cases/index-bundle.md): `REQ-IDX-01` (Bundle root selection and `--force` option), `REQ-IDX-02` (Concept-only indexing scope and bundle-root read boundary), `REQ-IDX-04` (Deterministic per-bundle XDG cache placement), and `REQ-IDX-06` (Strict bundle read-only guarantee).
+Requirements from [OKF v0.3 Conformance](../constraints/specifications/okf-v0-3-conformance.md):
+
+- `REQ-OKF-01` (Bundle-root read boundary and external-path exclusion)
+- `REQ-OKF-02` (Dot-path exclusion)
+- `REQ-OKF-03` (Symbolic link containment)
+- `REQ-OKF-04` (Case-sensitive resolution of both in-bundle forms)
+
+Requirements from [validate](../behaviors/validate.md):
+
+- `REQ-VAL-01` (Bundle root selection via `--bundle`)
+- `REQ-VAL-05` (Bundle-root read boundary)
+- `REQ-VAL-07` (Bundle-root `.schema/` discovery and no-`.schema/` baseline)
+- `REQ-VAL-09` (Schema definition error reporting without network access)
+
+Requirements from [deadlinks](../behaviors/deadlinks.md):
+
+- `REQ-DL-01` (Bundle root selection via `--bundle`)
+- `REQ-DL-03` (In-bundle target resolution and case sensitivity)
+- `REQ-DL-04` (Exclusion of external and non-path references)
+- `REQ-DL-06` (Bundle-root read boundary)
+
+Requirements from [format](../behaviors/format.md):
+
+- `REQ-FMT-01` (Bundle root selection and mode selection via `--bundle` and `--check`)
+- `REQ-FMT-04` (Strict idempotency and minimal writes in `write` mode)
+- `REQ-FMT-07` (Bundle-root read and write boundary)
+
+Requirements from [build-index](../behaviors/build-index.md):
+
+- `REQ-IDX-01` (Bundle root selection and `--force` option)
+- `REQ-IDX-02` (Concept-only indexing scope and bundle-root read boundary)
+- `REQ-IDX-04` (Deterministic per-bundle XDG cache placement)
+- `REQ-IDX-06` (Strict bundle read-only guarantee)
+
+## Judgment
+
+Every command that reads a bundle takes an arbitrary directory as its bundle root, and bundle contents (link targets, path fields, `$ref` values) are untrusted input. A single validated `BundleRoot` type makes the bundle-root boundary a type-level fact rather than a convention repeated in each module, so a function that could read outside the bundle root cannot be written without bypassing the type. Lexical reference resolution plus containment checks against the canonical bundle root gives identical results on case-sensitive and case-insensitive file systems and never touches the host file system for external references. Dot-path exclusion keeps `.schema/` and editor or tooling directories out of every bundle view; the two write locations (in-bundle `.md` files for `format` in `write` mode, and the per-bundle cache index directory for `index`) are the only places where `okfq` changes the file system, which keeps every other command safe to run repeatedly on a repository checkout.
