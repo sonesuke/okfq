@@ -1,22 +1,26 @@
 //! End-to-end CLI tests invoking the compiled `okfq` binary for
-//! `okfq search [--bundle <path>] <query> [--limit <n>]`.
+//! `okfq search [--bundle <path> | <bundle>] <query> [--limit <n>] [--no-index] [--quiet] [--format <fmt>]`.
 //!
-//! Verifies every expected-value row in `docs/behaviors/search.md`, every flow and requirement
-//! (`REQ-SRCH-01` through `REQ-SRCH-07`) in `docs/use-cases/search-concepts.md`, multilingual
-//! Japanese (`vaporetto`) + English (`en_stem`) tokenization, weighted BM25 ranking (`title` 3.0 >
-//! ATX headings 2.0 > Markdown body 1.0), deterministic path tie-breaking, single-line UAX #11
-//! 120-column snippet elision and `description`/`title` fallbacks, `--limit` truncation,
-//! non-destructive stale-index reporting, absent/corrupt/unreadable diagnostics, strict read-only
-//! execution (zero writes and zero lockfile creation even on `0o555` index dirs), byte-for-byte
-//! repeatability, broken stdout handling without panicking, and `docs/` dogfooding.
+//! Verifies every expected-value row in `docs/behaviors/search.md`, every scenario and requirement
+//! (`REQ-SRCH-01` through `REQ-SRCH-09`) in `docs/use-cases/search-concepts.md`, automatic
+//! per-bundle index building (`built`) and refreshing (`rebuilt`), zero-write up-to-date queries
+//! (`up to date`, including file/mtime preservation and `0o555` index dirs), `--no-index`
+//! strictly read-only opt-out, multilingual Japanese (`vaporetto`) + English (`en_stem`)
+//! tokenization, weighted BM25 ranking (`title` 3.0 > ATX headings 2.0 > Markdown body 1.0),
+//! deterministic path tie-breaking, single-line UAX #11 120-column snippet elision and
+//! `description`/`title` fallbacks, `--limit` truncation, corrupt/inaccessible/unwritable
+//! diagnostics, `--format json`, `--quiet`, byte-for-byte repeatability, broken stdout handling
+//! without panicking, and `docs/` dogfooding.
 
 mod common;
 
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::SystemTime;
 
 use okfq::{
     BundleRoot, DEFAULT_SNIPPET_MAX_COLUMNS, INDEX_CACHE_SUBDIR, INDEX_METADATA_FILENAME,
@@ -146,10 +150,30 @@ fn build_bundle_index(bundle_dir: &Path, cache: &IsolatedCache) {
         out.stderr
     );
     assert!(
-        out.stderr.starts_with("okfq index: ") && out.stderr.ends_with(" concepts\n"),
+        out.stderr.starts_with("okfq index: ")
+            && (out.stderr.ends_with(" concepts (built)\n")
+                || out.stderr.ends_with(" concepts (rebuilt)\n")
+                || out.stderr.ends_with(" concepts (up to date)\n")),
         "expected index stderr summary, got {:?}",
         out.stderr
     );
+}
+
+const MISSING_OR_STALE_MSG: &str = "index is missing or stale; run 'okfq index' or drop --no-index";
+
+fn snapshot_files_and_mtimes(dir: &Path) -> BTreeMap<String, (Vec<u8>, SystemTime)> {
+    let mut entries = BTreeMap::new();
+    for entry in fs::read_dir(dir).expect("directory must be readable") {
+        let entry = entry.expect("dir entry readable");
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let meta = entry.metadata().expect("metadata readable");
+        if meta.is_file() {
+            let bytes = fs::read(entry.path()).expect("file readable");
+            let mtime = meta.modified().expect("mtime readable");
+            entries.insert(name, (bytes, mtime));
+        }
+    }
+    entries
 }
 
 fn assert_operational_error(output: &CliOutput, expected_needles: &[&str]) {
@@ -190,34 +214,9 @@ fn assert_operational_error(output: &CliOutput, expected_needles: &[&str]) {
     }
 }
 
-fn assert_stale_stderr(stderr: &str, expected_results: usize) {
-    assert!(
-        stderr.ends_with('\n'),
-        "stale stderr must be LF-terminated: {stderr:?}"
-    );
-    assert!(
-        !stderr.contains('\r'),
-        "stale stderr must use LF only: {stderr:?}"
-    );
-    let lines: Vec<&str> = stderr.lines().collect();
-    assert_eq!(
-        lines.len(),
-        2,
-        "stale stderr must contain the stale notice followed by the summary line: {stderr:?}"
-    );
-    assert!(
-        lines[0].contains("stale"),
-        "stale notice must mention staleness: {stderr:?}"
-    );
-    assert!(
-        lines[0].contains("okfq index"),
-        "stale notice must recommend running `okfq index`: {stderr:?}"
-    );
-    assert_eq!(
-        lines[1],
-        format!("okfq search: {expected_results} results (index: stale)"),
-        "second stderr line must be the exact stale summary: {stderr:?}"
-    );
+fn assert_missing_or_stale_no_index_error(output: &CliOutput) {
+    assert_operational_error(output, &[MISSING_OR_STALE_MSG]);
+    assert_eq!(output.stderr, format!("error: {MISSING_OR_STALE_MSG}\n"));
 }
 
 fn parse_result_lines(stdout: &str) -> Vec<(&str, &str)> {
@@ -457,6 +456,12 @@ fn invalid_limit_invalid_usage_missing_and_whitespace_queries_exit_2_without_pan
             vec!["search", "term", "--limit", "5", "--limit=10"],
             "--limit",
         ),
+        (
+            vec!["search", "--no-index", "term", "--no-index"],
+            "duplicate --no-index",
+        ),
+        (vec!["search", "--no-index=true", "term"], "--no-index=true"),
+        (vec!["search", "--no-index=", "term"], "--no-index="),
     ];
     for (args, expected_needle) in usage_cases {
         assert_operational_error(
@@ -562,12 +567,13 @@ fn invalid_limit_invalid_usage_missing_and_whitespace_queries_exit_2_without_pan
 }
 
 // -----------------------------------------------------------------------------
-// Absent, corrupt/unreadable index, and unreadable bundle (`REQ-SRCH-06`)
+// Auto-build on empty cache, `--no-index` opt-out, corrupt/inaccessible/unwritable
+// index, and unreadable bundle (`REQ-SRCH-05`, `REQ-SRCH-06`, `REQ-SRCH-07`)
 // -----------------------------------------------------------------------------
 
 #[test]
-fn absent_index_exits_2_guiding_to_okfq_index_and_creates_no_files() {
-    let temp = TempDir::new("search-cli-absent");
+fn first_search_builds_index_automatically_while_no_index_rejects_missing_index() {
+    let temp = TempDir::new("search-cli-auto-build-and-no-index");
     let cache = IsolatedCache::new(&temp);
     let bundle_dir = temp.child("bundle");
     write_file(
@@ -576,9 +582,12 @@ fn absent_index_exits_2_guiding_to_okfq_index_and_creates_no_files() {
     );
     let bundle_before = fingerprint_tree(&bundle_dir);
 
-    let explicit = run_okfq(
+    // 1. `--no-index` against an empty cache exits 2 with exact diagnostic and creates no files
+    //    (explicit `--bundle`, omitted `--bundle`, and `--no-index --quiet`).
+    let no_idx_explicit = run_okfq(
         [
             OsStr::new("search"),
+            OsStr::new("--no-index"),
             OsStr::new("--bundle"),
             bundle_dir.as_os_str(),
             OsStr::new("validation"),
@@ -586,23 +595,35 @@ fn absent_index_exits_2_guiding_to_okfq_index_and_creates_no_files() {
         None,
         &cache,
     );
-    assert_operational_error(&explicit, &["no search index", "okfq index"]);
+    assert_missing_or_stale_no_index_error(&no_idx_explicit);
 
-    let omitted = run_okfq(["search", "validation"], Some(&bundle_dir), &cache);
-    assert_operational_error(&omitted, &["no search index", "okfq index"]);
+    let no_idx_omitted = run_okfq(
+        ["search", "--no-index", "validation"],
+        Some(&bundle_dir),
+        &cache,
+    );
+    assert_missing_or_stale_no_index_error(&no_idx_omitted);
+
+    let no_idx_quiet = run_okfq(
+        ["search", "--no-index", "--quiet", "validation"],
+        Some(&bundle_dir),
+        &cache,
+    );
+    assert_missing_or_stale_no_index_error(&no_idx_quiet);
 
     assert!(
         !cache.app_cache_dir().exists(),
-        "absent search must create zero cache directories"
+        "`search --no-index` on missing index must create zero cache directories"
     );
 
-    // An existing empty per-bundle index directory also reports `absent` without writing.
+    // An existing empty per-bundle index directory is also rejected by `--no-index` without writing.
     let empty_idx = cache.expected_index_dir(&bundle_dir);
     create_dir(&empty_idx);
     let empty_idx_before = fingerprint_tree(&empty_idx);
-    let empty_out = run_okfq(
+    let empty_no_idx = run_okfq(
         [
             OsStr::new("search"),
+            OsStr::new("--no-index"),
             OsStr::new("--bundle"),
             bundle_dir.as_os_str(),
             OsStr::new("validation"),
@@ -610,13 +631,99 @@ fn absent_index_exits_2_guiding_to_okfq_index_and_creates_no_files() {
         None,
         &cache,
     );
-    assert_operational_error(&empty_out, &["no search index", "okfq index"]);
+    assert_missing_or_stale_no_index_error(&empty_no_idx);
     assert_eq!(fingerprint_tree(&empty_idx), empty_idx_before);
+
+    // 2. Default `okfq search` on an empty cache builds the index automatically (`index: built`),
+    //    returns results, exits 0, and leaves the bundle completely untouched.
+    let fresh_temp = TempDir::new("search-cli-empty-cache-auto");
+    let fresh_cache = IsolatedCache::new(&fresh_temp);
+    let auto_first = run_okfq(
+        [
+            OsStr::new("search"),
+            OsStr::new("--bundle"),
+            bundle_dir.as_os_str(),
+            OsStr::new("validation"),
+        ],
+        None,
+        &fresh_cache,
+    );
+    assert_eq!(auto_first.code, Some(0));
+    assert_eq!(auto_first.stderr, "okfq search: 1 results (index: built)\n");
+    let first_hits = parse_result_lines(&auto_first.stdout);
+    assert_eq!(first_hits.len(), 1);
+    assert_eq!(first_hits[0].0, "note.md");
     assert_eq!(fingerprint_tree(&bundle_dir), bundle_before);
+
+    let built_idx_dir = fresh_cache.expected_index_dir(&bundle_dir);
+    assert!(built_idx_dir.join(INDEX_METADATA_FILENAME).is_file());
+    let files_and_mtimes_before = snapshot_files_and_mtimes(&built_idx_dir);
+
+    // 3. Repeat `okfq search` on unchanged bundle reports `index: up to date` with NO rewrite
+    //    (both contents and exact mtimes of all index files remain untouched).
+    let auto_repeat = run_okfq(
+        [
+            OsStr::new("search"),
+            OsStr::new("--bundle"),
+            bundle_dir.as_os_str(),
+            OsStr::new("validation"),
+        ],
+        None,
+        &fresh_cache,
+    );
+    assert_eq!(auto_repeat.code, Some(0));
+    assert_eq!(
+        auto_repeat.stderr,
+        "okfq search: 1 results (index: up to date)\n"
+    );
+    assert_eq!(auto_repeat.stdout, auto_first.stdout);
+    assert_eq!(
+        snapshot_files_and_mtimes(&built_idx_dir),
+        files_and_mtimes_before
+    );
+
+    // 4. `--no-index` against the now up-to-date index succeeds (`exit 0`, `up to date`, no rewrite).
+    let no_idx_ok = run_okfq(
+        [
+            OsStr::new("search"),
+            OsStr::new("--no-index"),
+            OsStr::new("--bundle"),
+            bundle_dir.as_os_str(),
+            OsStr::new("validation"),
+        ],
+        None,
+        &fresh_cache,
+    );
+    assert_eq!(no_idx_ok.code, Some(0));
+    assert_eq!(no_idx_ok.stdout, auto_first.stdout);
+    assert_eq!(
+        no_idx_ok.stderr,
+        "okfq search: 1 results (index: up to date)\n"
+    );
+    assert_eq!(
+        snapshot_files_and_mtimes(&built_idx_dir),
+        files_and_mtimes_before
+    );
+    assert_eq!(fingerprint_tree(&bundle_dir), bundle_before);
+
+    // 5. Default `okfq search` on an empty existing index dir with zero matches builds fresh (`index: built`).
+    let zero_built = run_okfq(
+        [
+            OsStr::new("search"),
+            OsStr::new("--bundle"),
+            bundle_dir.as_os_str(),
+            OsStr::new("nomatchtoken"),
+        ],
+        None,
+        &cache,
+    );
+    assert_eq!(zero_built.code, Some(0));
+    assert!(zero_built.stdout.is_empty());
+    assert_eq!(zero_built.stderr, "okfq search: 0 results (index: built)\n");
 }
 
 #[test]
-fn unreadable_or_corrupt_index_exits_2_naming_index_directory() {
+fn unreadable_unwritable_and_corrupt_index_behavior_in_default_and_no_index_modes() {
     let temp = TempDir::new("search-cli-corrupt-index");
     let bundle_dir = temp.child("bundle");
     write_file(
@@ -624,7 +731,7 @@ fn unreadable_or_corrupt_index_exits_2_naming_index_directory() {
         "---\ntype: Concept\ntitle: Validation\n---\n\nValidation details.\n",
     );
 
-    // 1. Corrupt `okfq-index-meta.json`.
+    // 1. Corrupt `okfq-index-meta.json`: `--no-index` exits 2 naming index dir; default auto-rebuilds.
     {
         let sub = TempDir::new("search-corrupt-meta-json");
         let cache = IsolatedCache::new(&sub);
@@ -632,7 +739,20 @@ fn unreadable_or_corrupt_index_exits_2_naming_index_directory() {
         let idx = cache.expected_index_dir(&bundle_dir);
         fs::write(idx.join(INDEX_METADATA_FILENAME), b"{broken").expect("corrupt writable");
 
-        let out = run_okfq(
+        let no_idx_out = run_okfq(
+            [
+                OsStr::new("search"),
+                OsStr::new("--no-index"),
+                OsStr::new("--bundle"),
+                bundle_dir.as_os_str(),
+                OsStr::new("validation"),
+            ],
+            None,
+            &cache,
+        );
+        assert_operational_error(&no_idx_out, &[&idx.display().to_string()]);
+
+        let repaired = run_okfq(
             [
                 OsStr::new("search"),
                 OsStr::new("--bundle"),
@@ -642,10 +762,12 @@ fn unreadable_or_corrupt_index_exits_2_naming_index_directory() {
             None,
             &cache,
         );
-        assert_operational_error(&out, &[&idx.display().to_string()]);
+        assert_eq!(repaired.code, Some(0));
+        assert_eq!(repaired.stderr, "okfq search: 1 results (index: rebuilt)\n");
+        assert_eq!(parse_result_lines(&repaired.stdout).len(), 1);
     }
 
-    // 2. Missing `okfq-index-meta.json` alongside Tantivy `meta.json`.
+    // 2. Missing `okfq-index-meta.json` alongside Tantivy `meta.json`: `--no-index` exits 2; default auto-rebuilds.
     {
         let sub = TempDir::new("search-missing-okfq-meta");
         let cache = IsolatedCache::new(&sub);
@@ -653,7 +775,20 @@ fn unreadable_or_corrupt_index_exits_2_naming_index_directory() {
         let idx = cache.expected_index_dir(&bundle_dir);
         fs::remove_file(idx.join(INDEX_METADATA_FILENAME)).expect("meta removable");
 
-        let out = run_okfq(
+        let no_idx_out = run_okfq(
+            [
+                OsStr::new("search"),
+                OsStr::new("--no-index"),
+                OsStr::new("--bundle"),
+                bundle_dir.as_os_str(),
+                OsStr::new("validation"),
+            ],
+            None,
+            &cache,
+        );
+        assert_operational_error(&no_idx_out, &[&idx.display().to_string()]);
+
+        let repaired = run_okfq(
             [
                 OsStr::new("search"),
                 OsStr::new("--bundle"),
@@ -663,10 +798,11 @@ fn unreadable_or_corrupt_index_exits_2_naming_index_directory() {
             None,
             &cache,
         );
-        assert_operational_error(&out, &[&idx.display().to_string()]);
+        assert_eq!(repaired.code, Some(0));
+        assert_eq!(repaired.stderr, "okfq search: 1 results (index: rebuilt)\n");
     }
 
-    // 3. Orphan `okfq-index-meta.json` without Tantivy `meta.json`.
+    // 3. Orphan `okfq-index-meta.json` without Tantivy `meta.json`: `--no-index` exits 2; default auto-rebuilds.
     {
         let sub = TempDir::new("search-orphan-okfq-meta");
         let cache = IsolatedCache::new(&sub);
@@ -674,7 +810,20 @@ fn unreadable_or_corrupt_index_exits_2_naming_index_directory() {
         let idx = cache.expected_index_dir(&bundle_dir);
         fs::remove_file(idx.join("meta.json")).expect("tantivy meta removable");
 
-        let out = run_okfq(
+        let no_idx_out = run_okfq(
+            [
+                OsStr::new("search"),
+                OsStr::new("--no-index"),
+                OsStr::new("--bundle"),
+                bundle_dir.as_os_str(),
+                OsStr::new("validation"),
+            ],
+            None,
+            &cache,
+        );
+        assert_operational_error(&no_idx_out, &[&idx.display().to_string()]);
+
+        let repaired = run_okfq(
             [
                 OsStr::new("search"),
                 OsStr::new("--bundle"),
@@ -684,10 +833,11 @@ fn unreadable_or_corrupt_index_exits_2_naming_index_directory() {
             None,
             &cache,
         );
-        assert_operational_error(&out, &[&idx.display().to_string()]);
+        assert_eq!(repaired.code, Some(0));
+        assert_eq!(repaired.stderr, "okfq search: 1 results (index: rebuilt)\n");
     }
 
-    // 4. Corrupt Tantivy `meta.json`.
+    // 4. Corrupt Tantivy `meta.json`: `--no-index` exits 2; default auto-rebuilds.
     {
         let sub = TempDir::new("search-corrupt-tantivy-meta");
         let cache = IsolatedCache::new(&sub);
@@ -695,7 +845,20 @@ fn unreadable_or_corrupt_index_exits_2_naming_index_directory() {
         let idx = cache.expected_index_dir(&bundle_dir);
         fs::write(idx.join("meta.json"), b"not tantivy json").expect("corrupt meta.json writable");
 
-        let out = run_okfq(
+        let no_idx_out = run_okfq(
+            [
+                OsStr::new("search"),
+                OsStr::new("--no-index"),
+                OsStr::new("--bundle"),
+                bundle_dir.as_os_str(),
+                OsStr::new("validation"),
+            ],
+            None,
+            &cache,
+        );
+        assert_operational_error(&no_idx_out, &[&idx.display().to_string()]);
+
+        let repaired = run_okfq(
             [
                 OsStr::new("search"),
                 OsStr::new("--bundle"),
@@ -705,10 +868,11 @@ fn unreadable_or_corrupt_index_exits_2_naming_index_directory() {
             None,
             &cache,
         );
-        assert_operational_error(&out, &[&idx.display().to_string()]);
+        assert_eq!(repaired.code, Some(0));
+        assert_eq!(repaired.stderr, "okfq search: 1 results (index: rebuilt)\n");
     }
 
-    // 5. Incompatible `schema_version` and `tokenizer_signature`.
+    // 5. Incompatible `schema_version` and `tokenizer_signature`: `--no-index` exits 2; default auto-rebuilds.
     for bad_meta in [
         "{\"schema_version\":999,\"tokenizer_signature\":\"vaporetto:bccwj-suw_c1.0+en_stem:v1\",\"documents\":[]}\n",
         "{\"schema_version\":1,\"tokenizer_signature\":\"other-tokenizer\",\"documents\":[]}\n",
@@ -719,7 +883,20 @@ fn unreadable_or_corrupt_index_exits_2_naming_index_directory() {
         let idx = cache.expected_index_dir(&bundle_dir);
         fs::write(idx.join(INDEX_METADATA_FILENAME), bad_meta).expect("bad meta writable");
 
-        let out = run_okfq(
+        let no_idx_out = run_okfq(
+            [
+                OsStr::new("search"),
+                OsStr::new("--no-index"),
+                OsStr::new("--bundle"),
+                bundle_dir.as_os_str(),
+                OsStr::new("validation"),
+            ],
+            None,
+            &cache,
+        );
+        assert_operational_error(&no_idx_out, &[&idx.display().to_string(), "incompatible"]);
+
+        let repaired = run_okfq(
             [
                 OsStr::new("search"),
                 OsStr::new("--bundle"),
@@ -729,27 +906,30 @@ fn unreadable_or_corrupt_index_exits_2_naming_index_directory() {
             None,
             &cache,
         );
-        assert_operational_error(&out, &[&idx.display().to_string(), "incompatible"]);
+        assert_eq!(repaired.code, Some(0));
+        assert_eq!(repaired.stderr, "okfq search: 1 results (index: rebuilt)\n");
     }
 
-    // 6. Regular file at index directory path.
+    // 6. Regular file at index directory path (operational error in both modes).
     {
         let sub = TempDir::new("search-file-at-index");
         let cache = IsolatedCache::new(&sub);
         let idx = cache.expected_index_dir(&bundle_dir);
         write_file(&idx, b"not a directory");
 
-        let out = run_okfq(
-            [
+        for extra in [None, Some("--no-index")] {
+            let mut args = vec![
                 OsStr::new("search"),
                 OsStr::new("--bundle"),
                 bundle_dir.as_os_str(),
                 OsStr::new("validation"),
-            ],
-            None,
-            &cache,
-        );
-        assert_operational_error(&out, &[&idx.display().to_string(), "not a directory"]);
+            ];
+            if let Some(flag) = extra {
+                args.push(OsStr::new(flag));
+            }
+            let out = run_okfq(&args, None, &cache);
+            assert_operational_error(&out, &[&idx.display().to_string(), "not a directory"]);
+        }
     }
 
     // 7. Regular file at application cache root and cache root overlapping `--bundle`.
@@ -819,7 +999,7 @@ fn unreadable_or_corrupt_index_exits_2_naming_index_directory() {
         assert_eq!(fingerprint_tree(&outside), outside_before);
     }
 
-    // 9. Unreadable (`0o000`) index directory on Unix.
+    // 9. Unreadable (`0o000`) index directory and unwritable (`0o555`) cache/index directory on Unix.
     #[cfg(unix)]
     if permission_bits_are_enforced() {
         let sub = TempDir::new("search-unreadable-index");
@@ -839,6 +1019,57 @@ fn unreadable_or_corrupt_index_exits_2_naming_index_directory() {
             &cache,
         );
         assert_operational_error(&out, &[&idx.display().to_string()]);
+        drop(_guard);
+
+        // Unwritable (`0o555`) cache root when index is absent -> operational error (exit 2).
+        let sub_ro_cache = TempDir::new("search-unwritable-cache");
+        let cache_ro = IsolatedCache::new(&sub_ro_cache);
+        let app_cache = cache_ro.app_cache_dir();
+        create_dir(&app_cache);
+        let _ro_cache_guard = ReadOnlyDirGuard::new(app_cache.clone());
+        let ro_absent = run_okfq(
+            [
+                OsStr::new("search"),
+                OsStr::new("--bundle"),
+                bundle_dir.as_os_str(),
+                OsStr::new("validation"),
+            ],
+            None,
+            &cache_ro,
+        );
+        assert_operational_error(&ro_absent, &[&app_cache.display().to_string()]);
+        drop(_ro_cache_guard);
+
+        // Unwritable (`0o555`) index directory when index is stale -> operational error (exit 2),
+        // preserving existing index files untouched.
+        let sub_ro_stale = TempDir::new("search-unwritable-stale-index");
+        let cache_ro_stale = IsolatedCache::new(&sub_ro_stale);
+        let stale_bundle = sub_ro_stale.child("bundle");
+        write_file(
+            &stale_bundle.join("note.md"),
+            "---\ntype: Concept\ntitle: Original\n---\n\nOriginal details.\n",
+        );
+        build_bundle_index(&stale_bundle, &cache_ro_stale);
+        let stale_idx = cache_ro_stale.expected_index_dir(&stale_bundle);
+        let stale_idx_before = fingerprint_tree(&stale_idx);
+        write_file(
+            &stale_bundle.join("note.md"),
+            "---\ntype: Concept\ntitle: Updated\n---\n\nUpdated details.\n",
+        );
+        let _ro_idx_guard = ReadOnlyDirGuard::new(stale_idx.clone());
+        let ro_stale = run_okfq(
+            [
+                OsStr::new("search"),
+                OsStr::new("--bundle"),
+                stale_bundle.as_os_str(),
+                OsStr::new("Updated"),
+            ],
+            None,
+            &cache_ro_stale,
+        );
+        assert_operational_error(&ro_stale, &[&stale_idx.display().to_string()]);
+        drop(_ro_idx_guard);
+        assert_eq!(fingerprint_tree(&stale_idx), stale_idx_before);
     }
 }
 
@@ -1022,7 +1253,8 @@ fn japanese_english_stemming_mixed_language_option_ordering_and_double_dash_quer
     );
     assert_operational_error(&reversed, &["--bundle path", "検索"]);
 
-    // 4. `--` terminates option parsing so `-flag --limit` is searched as plain text (with `--bundle` or positional `<bundle>`).
+    // 4. `--` terminates option parsing so `-flag --limit` and `--no-index` are searched as plain
+    //    text (with `--bundle`, positional `<bundle>`, or `--no-index` before `--`).
     let dd_out = run_okfq(
         [
             OsStr::new("search"),
@@ -1053,6 +1285,25 @@ fn japanese_english_stemming_mixed_language_option_ordering_and_double_dash_quer
     let dd_lines = parse_result_lines(&dd_out.stdout);
     assert_eq!(dd_lines.len(), 1);
     assert_eq!(dd_lines[0].0, "mixed/cli-flags.md");
+
+    let dd_no_index_query = run_okfq(
+        [
+            OsStr::new("search"),
+            OsStr::new("--no-index"),
+            OsStr::new("--bundle"),
+            bundle_dir.as_os_str(),
+            OsStr::new("--"),
+            OsStr::new("--no-index"),
+        ],
+        None,
+        &cache,
+    );
+    assert_eq!(dd_no_index_query.code, Some(0));
+    assert_eq!(
+        dd_no_index_query.stderr,
+        "okfq search: 0 results (index: up to date)\n"
+    );
+    assert!(dd_no_index_query.stdout.is_empty());
 
     // 5. Special query syntax characters do not fail or act as field/regex operators;
     //    unmatched, punctuation-only, and stop-word-only queries exit 0 with empty stdout.
@@ -1504,12 +1755,14 @@ fn default_limit_20_and_explicit_limit_truncation_with_deterministic_tie_breakin
 }
 
 // -----------------------------------------------------------------------------
-// Non-destructive staleness reporting & excluded-file non-staleness (`REQ-SRCH-05`)
+// Automatic rebuild on concept changes, `--no-index` stale rejection, and
+// excluded-file non-staleness (`REQ-SRCH-05`, `REQ-SRCH-07`)
 // -----------------------------------------------------------------------------
 
 #[test]
-fn stale_index_reports_one_line_stderr_notice_reflects_existing_index_and_never_rebuilds() {
-    let temp = TempDir::new("search-cli-stale");
+fn modified_bundle_rebuilds_automatically_while_no_index_rejects_stale_and_unchanged_never_rewrites()
+ {
+    let temp = TempDir::new("search-cli-auto-rebuild");
     let cache = IsolatedCache::new(&temp);
     let bundle_dir = temp.child("bundle");
 
@@ -1523,8 +1776,9 @@ fn stale_index_reports_one_line_stderr_notice_reflects_existing_index_and_never_
     );
     build_bundle_index(&bundle_dir, &cache);
     let idx_dir = cache.expected_index_dir(&bundle_dir);
+    let idx_mtimes_v1 = snapshot_files_and_mtimes(&idx_dir);
 
-    // Modifying/adding excluded non-concept files must NOT mark the index stale.
+    // Modifying/adding excluded non-concept files must NOT trigger a rebuild (files & mtimes untouched).
     write_file(&bundle_dir.join("README.md"), "# Updated readme\n");
     write_file(&bundle_dir.join("index.md"), "# Index\n");
     write_file(&bundle_dir.join("assets/data.json"), "{\"k\":2}\n");
@@ -1545,12 +1799,13 @@ fn stale_index_reports_one_line_stderr_notice_reflects_existing_index_and_never_
     assert_eq!(still_fresh.code, Some(0));
     assert_eq!(
         still_fresh.stderr, "okfq search: 2 results (index: up to date)\n",
-        "excluded non-concept changes must not trigger staleness: {:?}",
+        "excluded non-concept changes must not trigger rebuild: {:?}",
         still_fresh.stderr
     );
     assert_eq!(parse_result_lines(&still_fresh.stdout).len(), 2);
+    assert_eq!(snapshot_files_and_mtimes(&idx_dir), idx_mtimes_v1);
 
-    // Now modify `a.md` and add `c.md` -> index becomes stale.
+    // Now modify `a.md` and add `c.md` -> existing index becomes stale.
     write_file(
         &bundle_dir.join("a.md"),
         "---\ntype: Concept\ntitle: Revised Concept\n---\n\nBrand new token malachite.\n",
@@ -1560,63 +1815,39 @@ fn stale_index_reports_one_line_stderr_notice_reflects_existing_index_and_never_
         "---\ntype: Concept\ntitle: Added Concept\n---\n\nAnother new token malachite.\n",
     );
     let bundle_before = fingerprint_tree(&bundle_dir);
-    let idx_before = fingerprint_tree(&idx_dir);
 
-    // 1. Stale search for old term still returns existing index hits + stale notice + stale summary + exit 0.
-    let stale_hit_1 = run_okfq(
+    // 1. `--no-index` against the stale index exits 2 with exact diagnostic and performs zero writes
+    //    (both explicit `--bundle` and `--no-index --quiet`).
+    let stale_no_idx = run_okfq(
         [
             OsStr::new("search"),
+            OsStr::new("--no-index"),
             OsStr::new("--bundle"),
             bundle_dir.as_os_str(),
-            OsStr::new("jasper"),
+            OsStr::new("malachite"),
         ],
         None,
         &cache,
     );
-    assert_eq!(stale_hit_1.code, Some(0));
-    assert_stale_stderr(&stale_hit_1.stderr, 2);
-    let stale_paths: Vec<&str> = parse_result_lines(&stale_hit_1.stdout)
-        .into_iter()
-        .map(|(p, _)| p)
-        .collect();
-    assert_eq!(stale_paths, vec!["a.md", "b.md"]);
+    assert_missing_or_stale_no_index_error(&stale_no_idx);
 
-    // 2. Repeated stale search is byte-for-byte identical and never rebuilds the index.
-    let stale_hit_2 = run_okfq(
+    let stale_no_idx_quiet = run_okfq(
         [
             OsStr::new("search"),
-            OsStr::new("--bundle"),
+            OsStr::new("--no-index"),
+            OsStr::new("--quiet"),
             bundle_dir.as_os_str(),
-            OsStr::new("jasper"),
+            OsStr::new("malachite"),
         ],
         None,
         &cache,
     );
-    assert_eq!(stale_hit_1, stale_hit_2);
+    assert_missing_or_stale_no_index_error(&stale_no_idx_quiet);
+    assert_eq!(snapshot_files_and_mtimes(&idx_dir), idx_mtimes_v1);
 
-    // 3. Stale search with `--limit 1` truncates to 1 result and emits stale notice + stale summary.
-    let stale_limited = run_okfq(
-        [
-            OsStr::new("search"),
-            OsStr::new("--bundle"),
-            bundle_dir.as_os_str(),
-            OsStr::new("jasper"),
-            OsStr::new("--limit"),
-            OsStr::new("1"),
-        ],
-        None,
-        &cache,
-    );
-    assert_eq!(stale_limited.code, Some(0));
-    assert_stale_stderr(&stale_limited.stderr, 1);
-    assert_eq!(parse_result_lines(&stale_limited.stdout).len(), 1);
-
-    // 4. Stale search with omitted `--bundle`.
-    let stale_omitted = run_okfq(["search", "jasper"], Some(&bundle_dir), &cache);
-    assert_eq!(stale_omitted, stale_hit_1);
-
-    // 5. Stale search for newly added unindexed term (`no matching concepts`): empty stdout + stale notice + stale summary + exit 0.
-    let stale_empty = run_okfq(
+    // 2. Default `okfq search` automatically rebuilds (`index: rebuilt`), emits NO stale notice,
+    //    and immediately returns the newly added/modified concepts.
+    let rebuilt_hit = run_okfq(
         [
             OsStr::new("search"),
             OsStr::new("--bundle"),
@@ -1626,51 +1857,83 @@ fn stale_index_reports_one_line_stderr_notice_reflects_existing_index_and_never_
         None,
         &cache,
     );
-    assert_eq!(stale_empty.code, Some(0));
-    assert!(stale_empty.stdout.is_empty());
-    assert_stale_stderr(&stale_empty.stderr, 0);
+    assert_eq!(rebuilt_hit.code, Some(0));
+    assert_eq!(
+        rebuilt_hit.stderr,
+        "okfq search: 2 results (index: rebuilt)\n"
+    );
+    assert!(!rebuilt_hit.stderr.contains("notice:"));
+    let rebuilt_paths: Vec<&str> = parse_result_lines(&rebuilt_hit.stdout)
+        .into_iter()
+        .map(|(p, _)| p)
+        .collect();
+    assert_eq!(rebuilt_paths, vec!["a.md", "c.md"]);
+    assert_eq!(fingerprint_tree(&bundle_dir), bundle_before);
 
-    // 6. `--quiet` suppresses BOTH the stale notice and the stderr summary while keeping stdout hits.
-    let stale_quiet = run_okfq(
+    // 3. Subsequent search on unchanged bundle reports `index: up to date` with NO rewrite
+    //    (verify exact file contents and mtimes are unchanged), and `--no-index` now succeeds!
+    let idx_mtimes_v2 = snapshot_files_and_mtimes(&idx_dir);
+    let repeat_hit = run_okfq(["search", "malachite"], Some(&bundle_dir), &cache);
+    assert_eq!(repeat_hit.code, Some(0));
+    assert_eq!(repeat_hit.stdout, rebuilt_hit.stdout);
+    assert_eq!(
+        repeat_hit.stderr,
+        "okfq search: 2 results (index: up to date)\n"
+    );
+    assert_eq!(snapshot_files_and_mtimes(&idx_dir), idx_mtimes_v2);
+
+    let no_idx_after_rebuild = run_okfq(
+        [
+            OsStr::new("search"),
+            OsStr::new("--no-index"),
+            OsStr::new("--limit"),
+            OsStr::new("1"),
+            bundle_dir.as_os_str(),
+            OsStr::new("malachite"),
+        ],
+        None,
+        &cache,
+    );
+    assert_eq!(no_idx_after_rebuild.code, Some(0));
+    assert_eq!(
+        no_idx_after_rebuild.stderr,
+        "okfq search: 1 results (index: up to date)\n"
+    );
+    assert_eq!(parse_result_lines(&no_idx_after_rebuild.stdout).len(), 1);
+    assert_eq!(snapshot_files_and_mtimes(&idx_dir), idx_mtimes_v2);
+
+    // 4. Modify again and run with `--quiet`: rebuilds silently (empty stderr) and finds new token.
+    write_file(
+        &bundle_dir.join("c.md"),
+        "---\ntype: Concept\ntitle: Quiet Refresh\n---\n\nQuietly refreshed token azurite.\n",
+    );
+    let rebuilt_quiet = run_okfq(
         [
             OsStr::new("search"),
             OsStr::new("--quiet"),
             bundle_dir.as_os_str(),
-            OsStr::new("jasper"),
+            OsStr::new("azurite"),
         ],
         None,
         &cache,
     );
-    assert_eq!(stale_quiet.code, Some(0));
-    assert_eq!(stale_quiet.stdout, stale_hit_1.stdout);
-    assert!(stale_quiet.stderr.is_empty());
-
-    // Neither bundle nor cache index was modified by any stale search.
-    assert_eq!(fingerprint_tree(&bundle_dir), bundle_before);
-    assert_eq!(fingerprint_tree(&idx_dir), idx_before);
-
-    // 7. Rebuilding with `okfq index` restores up-to-date state and reflects updated concepts.
-    build_bundle_index(&bundle_dir, &cache);
-    let fresh_after_rebuild = run_okfq(
-        [
-            OsStr::new("search"),
-            OsStr::new("--bundle"),
-            bundle_dir.as_os_str(),
-            OsStr::new("malachite"),
-        ],
-        None,
-        &cache,
-    );
-    assert_eq!(fresh_after_rebuild.code, Some(0));
-    assert_eq!(
-        fresh_after_rebuild.stderr,
-        "okfq search: 2 results (index: up to date)\n"
-    );
-    let fresh_paths: Vec<&str> = parse_result_lines(&fresh_after_rebuild.stdout)
+    assert_eq!(rebuilt_quiet.code, Some(0));
+    assert!(rebuilt_quiet.stderr.is_empty());
+    let quiet_paths: Vec<&str> = parse_result_lines(&rebuilt_quiet.stdout)
         .into_iter()
         .map(|(p, _)| p)
         .collect();
-    assert_eq!(fresh_paths, vec!["a.md", "c.md"]);
+    assert_eq!(quiet_paths, vec!["c.md"]);
+
+    // 5. Remove `c.md` -> omitted `--bundle` search for `azurite` rebuilds and emits 0 results (`index: rebuilt`).
+    fs::remove_file(bundle_dir.join("c.md")).expect("c.md removable");
+    let rebuilt_zero = run_okfq(["search", "azurite"], Some(&bundle_dir), &cache);
+    assert_eq!(rebuilt_zero.code, Some(0));
+    assert!(rebuilt_zero.stdout.is_empty());
+    assert_eq!(
+        rebuilt_zero.stderr,
+        "okfq search: 0 results (index: rebuilt)\n"
+    );
 }
 
 // -----------------------------------------------------------------------------
@@ -1845,6 +2108,7 @@ fn strictly_read_only_on_readonly_index_dir_byte_repeatable_broken_stdout_and_do
     let absent_quiet = run_okfq(
         [
             OsStr::new("search"),
+            OsStr::new("--no-index"),
             OsStr::new("--quiet"),
             absent_dir.as_os_str(),
             OsStr::new("Hello"),
@@ -1852,7 +2116,7 @@ fn strictly_read_only_on_readonly_index_dir_byte_repeatable_broken_stdout_and_do
         None,
         &cache,
     );
-    assert_operational_error(&absent_quiet, &["error:", "no search index", "okfq index"]);
+    assert_missing_or_stale_no_index_error(&absent_quiet);
     assert!(!absent_quiet.stderr.contains("okfq search:"));
 
     for (args, needle) in [
@@ -1926,8 +2190,28 @@ fn linux_search_honors_xdg_cache_home_and_home_cache_fallback() {
     assert_eq!(xdg_hits.len(), 1);
     assert_eq!(xdg_hits[0].0, "note.md");
 
-    // 2. Without `XDG_CACHE_HOME`, search looks under `$HOME/.cache/okfq` (absent until indexed there).
+    // 2. Without `XDG_CACHE_HOME`, `--no-index` reports missing under `$HOME/.cache/okfq`,
+    //    while default `search` auto-builds there (`index: built`).
     let absent_home = Command::new(OKFQ_BIN)
+        .args([
+            OsStr::new("search"),
+            OsStr::new("--no-index"),
+            OsStr::new("--bundle"),
+            bundle_dir.as_os_str(),
+            OsStr::new("peridotite"),
+        ])
+        .env("HOME", &fake_home)
+        .env_remove("XDG_CACHE_HOME")
+        .output()
+        .expect("okfq search --no-index runs without XDG_CACHE_HOME");
+    let absent_out = CliOutput {
+        code: absent_home.status.code(),
+        stdout: String::from_utf8(absent_home.stdout).expect("stdout UTF-8"),
+        stderr: String::from_utf8(absent_home.stderr).expect("stderr UTF-8"),
+    };
+    assert_missing_or_stale_no_index_error(&absent_out);
+
+    let auto_home = Command::new(OKFQ_BIN)
         .args([
             OsStr::new("search"),
             OsStr::new("--bundle"),
@@ -1937,27 +2221,14 @@ fn linux_search_honors_xdg_cache_home_and_home_cache_fallback() {
         .env("HOME", &fake_home)
         .env_remove("XDG_CACHE_HOME")
         .output()
-        .expect("okfq search runs without XDG_CACHE_HOME");
-    let absent_out = CliOutput {
-        code: absent_home.status.code(),
-        stdout: String::from_utf8(absent_home.stdout).expect("stdout UTF-8"),
-        stderr: String::from_utf8(absent_home.stderr).expect("stderr UTF-8"),
-    };
-    assert_operational_error(&absent_out, &["no search index", "okfq index"]);
+        .expect("okfq search auto-builds under default ~/.cache");
+    assert_eq!(auto_home.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8(auto_home.stderr).expect("stderr UTF-8"),
+        "okfq search: 1 results (index: built)\n"
+    );
 
-    // 3. Build under `$HOME/.cache/okfq` and verify relative `XDG_CACHE_HOME` falls back to it.
-    let build_home = Command::new(OKFQ_BIN)
-        .args([
-            OsStr::new("index"),
-            OsStr::new("--bundle"),
-            bundle_dir.as_os_str(),
-        ])
-        .env("HOME", &fake_home)
-        .env_remove("XDG_CACHE_HOME")
-        .output()
-        .expect("okfq index runs under default ~/.cache");
-    assert_eq!(build_home.status.code(), Some(0));
-
+    // 3. Relative `XDG_CACHE_HOME` falls back to `$HOME/.cache/okfq` (`index: up to date`).
     let search_rel = Command::new(OKFQ_BIN)
         .args([
             OsStr::new("search"),
@@ -1979,7 +2250,7 @@ fn linux_search_honors_xdg_cache_home_and_home_cache_fallback() {
 }
 
 #[test]
-fn format_json_fixture_colon_escaping_stale_index_and_structured_errors() {
+fn format_json_fixture_colon_escaping_auto_index_states_no_index_and_structured_errors() {
     let temp = TempDir::new("search-json-fixture");
     let cache = IsolatedCache::new(&temp);
     let bundle_dir = temp.child("bundle");
@@ -1994,10 +2265,13 @@ fn format_json_fixture_colon_escaping_stale_index_and_structured_errors() {
     let canonical = fs::canonicalize(&bundle_dir).expect("bundle canonicalizes");
     let expected_key = derive_bundle_key(&BundleRoot::new(&bundle_dir).expect("bundle root"));
 
-    // 1. Absent index in JSON mode -> exit 2, empty stdout, structured JSON error with index_absent.
+    // 1. `--no-index` on absent index in JSON mode (even with `--quiet`) -> exit 2, empty stdout,
+    //    structured JSON error with `index_missing_or_stale` and exact message.
     let absent_json = run_okfq(
         [
             OsStr::new("search"),
+            OsStr::new("--no-index"),
+            OsStr::new("--quiet"),
             OsStr::new("--format"),
             OsStr::new("json"),
             bundle_dir.as_os_str(),
@@ -2014,11 +2288,39 @@ fn format_json_fixture_colon_escaping_stale_index_and_structured_errors() {
     assert_eq!(absent_val["schema"], 1);
     assert_eq!(absent_val["command"], "search");
     assert_eq!(absent_val["status"], "error");
-    assert_eq!(absent_val["error"]["kind"], "index_absent");
+    assert_eq!(absent_val["error"]["kind"], "index_missing_or_stale");
+    assert_eq!(absent_val["error"]["message"], MISSING_OR_STALE_MSG);
     assert!(absent_val["error"]["path"].is_string());
 
-    // 2. Build index, run text vs json: colon escaped as `\:` in text, raw `:` in json.
-    build_bundle_index(&bundle_dir, &cache);
+    // 2. First search in JSON mode auto-builds -> `"index": {"state": "built"}` + `index: built`
+    //    stderr summary + raw unescaped `:` in JSON snippet.
+    let built_json = run_okfq(
+        [
+            OsStr::new("search"),
+            bundle_dir.as_os_str(),
+            OsStr::new("detail"),
+            OsStr::new("--format"),
+            OsStr::new("json"),
+        ],
+        None,
+        &cache,
+    );
+    assert_eq!(built_json.code, Some(0));
+    assert_eq!(built_json.stderr, "okfq search: 1 results (index: built)\n");
+    assert!(built_json.stdout.ends_with('\n') && !built_json.stdout.contains('\r'));
+    assert_eq!(built_json.stdout.lines().count(), 1);
+    let built_val: serde_json::Value =
+        serde_json::from_str(&built_json.stdout).expect("valid built search JSON");
+    assert_eq!(built_val.as_object().expect("object").len(), 6);
+    assert_eq!(built_val["schema"], 1);
+    assert_eq!(built_val["command"], "search");
+    assert_eq!(built_val["bundle"], canonical.to_string_lossy().as_ref());
+    assert_eq!(built_val["status"], "ok");
+    assert_eq!(built_val["index"]["state"], "built");
+    assert_eq!(built_val["index"]["bundle_key"], expected_key);
+
+    // 3. Repeat search in text vs json -> `"state": "up to date"`; colon escaped as `\:` in text,
+    //    raw `:` in json.
     let text_out = run_okfq(
         [
             OsStr::new("search"),
@@ -2057,14 +2359,7 @@ fn format_json_fixture_colon_escaping_stale_index_and_structured_errors() {
         text_hits[0].1
     );
 
-    assert!(json_out.stdout.ends_with('\n') && !json_out.stdout.contains('\r'));
-    assert_eq!(json_out.stdout.lines().count(), 1);
     let val: serde_json::Value = serde_json::from_str(&json_out.stdout).expect("valid search JSON");
-    assert_eq!(val.as_object().expect("object").len(), 6);
-    assert_eq!(val["schema"], 1);
-    assert_eq!(val["command"], "search");
-    assert_eq!(val["bundle"], canonical.to_string_lossy().as_ref());
-    assert_eq!(val["status"], "ok");
     assert_eq!(val["index"]["state"], "up to date");
     assert_eq!(val["index"]["bundle_key"], expected_key);
     let results = val["results"].as_array().expect("results array");
@@ -2082,13 +2377,31 @@ fn format_json_fixture_colon_escaping_stale_index_and_structured_errors() {
     );
     assert_eq!(text_hits[0].1.replace("\\:", ":"), json_snippet);
 
-    // 3. Stale index in JSON mode: index.state = "stale", stderr carries notice + summary,
-    //    `--quiet` empties stderr.
+    // 4. Modify bundle -> `--no-index --format json` returns structured `index_missing_or_stale`
+    //    error; default `--format=json` auto-rebuilds with `"state": "rebuilt"` and finds new doc.
     write_file(
         &bundle_dir.join("added.md"),
-        "---\ntype: Concept\ntitle: Added\n---\n\nTriggers staleness.\n",
+        "---\ntype: Concept\ntitle: Added\n---\n\nTriggers rebuild for 検索.\n",
     );
-    let stale_json = run_okfq(
+    let stale_no_idx_json = run_okfq(
+        [
+            OsStr::new("search"),
+            OsStr::new("--no-index"),
+            OsStr::new("--format=json"),
+            bundle_dir.as_os_str(),
+            OsStr::new("検索"),
+        ],
+        None,
+        &cache,
+    );
+    assert_eq!(stale_no_idx_json.code, Some(2));
+    assert!(stale_no_idx_json.stdout.is_empty());
+    let stale_err: serde_json::Value =
+        serde_json::from_str(&stale_no_idx_json.stderr).expect("valid stale JSON error");
+    assert_eq!(stale_err["error"]["kind"], "index_missing_or_stale");
+    assert_eq!(stale_err["error"]["message"], MISSING_OR_STALE_MSG);
+
+    let rebuilt_json = run_okfq(
         [
             OsStr::new("search"),
             bundle_dir.as_os_str(),
@@ -2098,16 +2411,18 @@ fn format_json_fixture_colon_escaping_stale_index_and_structured_errors() {
         None,
         &cache,
     );
-    assert_eq!(stale_json.code, Some(0));
-    assert_stale_stderr(&stale_json.stderr, 1);
-    let stale_val: serde_json::Value =
-        serde_json::from_str(&stale_json.stdout).expect("valid stale search JSON");
-    assert_eq!(stale_val["index"]["state"], "stale");
-    assert_eq!(stale_val["index"]["bundle_key"], expected_key);
-    assert_eq!(stale_val["results"].as_array().expect("results").len(), 1);
-    assert_eq!(stale_val["results"][0]["path"], "ja.md");
+    assert_eq!(rebuilt_json.code, Some(0));
+    assert_eq!(
+        rebuilt_json.stderr,
+        "okfq search: 2 results (index: rebuilt)\n"
+    );
+    let rebuilt_val: serde_json::Value =
+        serde_json::from_str(&rebuilt_json.stdout).expect("valid rebuilt search JSON");
+    assert_eq!(rebuilt_val["index"]["state"], "rebuilt");
+    assert_eq!(rebuilt_val["index"]["bundle_key"], expected_key);
+    assert_eq!(rebuilt_val["results"].as_array().expect("results").len(), 2);
 
-    let stale_quiet = run_okfq(
+    let up_to_date_quiet = run_okfq(
         [
             OsStr::new("search"),
             bundle_dir.as_os_str(),
@@ -2119,11 +2434,13 @@ fn format_json_fixture_colon_escaping_stale_index_and_structured_errors() {
         None,
         &cache,
     );
-    assert_eq!(stale_quiet.code, Some(0));
-    assert_eq!(stale_quiet.stdout, stale_json.stdout);
-    assert!(stale_quiet.stderr.is_empty());
+    assert_eq!(up_to_date_quiet.code, Some(0));
+    assert!(up_to_date_quiet.stderr.is_empty());
+    let quiet_val: serde_json::Value =
+        serde_json::from_str(&up_to_date_quiet.stdout).expect("valid quiet search JSON");
+    assert_eq!(quiet_val["index"]["state"], "up to date");
 
-    // 4. Usage error & missing path in JSON mode, plus invalid `--format yaml`.
+    // 5. Usage error & missing path in JSON mode, plus invalid `--format yaml`.
     let missing_query = run_okfq(["search", "--format", "json"], None, &cache);
     assert_eq!(missing_query.code, Some(2));
     assert!(missing_query.stdout.is_empty());

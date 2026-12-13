@@ -11,6 +11,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tantivy::schema::{STORED, Schema, TEXT};
 use tantivy::{Index, IndexSettings, TantivyDocument};
 
+use crate::bundle::BundleRoot;
 use crate::core::{
     DEFAULT_SNIPPET_MAX_COLUMNS, ENGLISH_TOKENIZER_NAME, INDEXED_FIELD_SPECS,
     JAPANESE_TOKENIZER_NAME, MatchedField, PassageKind, SearchDocument, SearchFieldKind,
@@ -18,12 +19,12 @@ use crate::core::{
     sha256_hex,
 };
 use crate::index::{
-    CURRENT_TOKENIZER_SIGNATURE, INDEX_METADATA_FILENAME, INDEX_SCHEMA_VERSION, IndexError,
-    IndexFreshness, IndexMetadata, IndexSchema, IndexedDocumentMeta, PATH_FIELD_NAME,
-    STORED_BODY_FIELD_NAME, STORED_DESCRIPTION_FIELD_NAME, STORED_HEADINGS_FIELD_NAME,
-    STORED_PASSAGES_FIELD_NAME, STORED_TITLE_FIELD_NAME, SearchTokenizers, StaleReason,
-    build_index, build_index_in_ram, build_index_with_tokenizers, compare_freshness, open_index,
-    open_index_with_tokenizers, read_index_metadata, search_index,
+    CURRENT_TOKENIZER_SIGNATURE, INDEX_METADATA_FILENAME, INDEX_SCHEMA_VERSION, IndexDirectory,
+    IndexError, IndexFreshness, IndexMetadata, IndexSchema, IndexState, IndexedDocumentMeta,
+    PATH_FIELD_NAME, STORED_BODY_FIELD_NAME, STORED_DESCRIPTION_FIELD_NAME,
+    STORED_HEADINGS_FIELD_NAME, STORED_PASSAGES_FIELD_NAME, STORED_TITLE_FIELD_NAME,
+    SearchTokenizers, StaleReason, build_index, build_index_in_ram, build_index_with_tokenizers,
+    compare_freshness, open_index, open_index_with_tokenizers, read_index_metadata, search_index,
 };
 
 static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
@@ -1130,4 +1131,163 @@ fn typed_errors_cover_unwritable_corrupt_incompatible_and_invalid_targets_withou
         content_hash: "0".repeat(64),
     };
     assert_eq!(entry.path, "example.md");
+}
+
+fn snapshot_dir_files_and_mtimes(dir: &Path) -> BTreeMap<String, (Vec<u8>, SystemTime)> {
+    let mut out = BTreeMap::new();
+    for entry in fs::read_dir(dir).expect("read index dir") {
+        let entry = entry.expect("dir entry");
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let meta = entry.metadata().expect("entry metadata");
+        if meta.is_file() {
+            let bytes = fs::read(entry.path()).expect("read index file");
+            let mtime = meta.modified().expect("file mtime");
+            out.insert(name, (bytes, mtime));
+        }
+    }
+    out
+}
+
+#[test]
+fn index_state_labels_and_directory_sync_and_open_or_build_distinguish_built_rebuilt_up_to_date() {
+    assert_eq!(IndexState::Built.as_str(), "built");
+    assert_eq!(IndexState::Rebuilt.as_str(), "rebuilt");
+    assert_eq!(IndexState::UpToDate.as_str(), "up to date");
+    assert_eq!(IndexState::Built.to_string(), "built");
+    assert_eq!(IndexState::Rebuilt.to_string(), "rebuilt");
+    assert_eq!(IndexState::UpToDate.to_string(), "up to date");
+    assert!(IndexState::Built.was_written());
+    assert!(IndexState::Rebuilt.was_written());
+    assert!(!IndexState::UpToDate.was_written());
+
+    let temp = TestTempDir::new("sync-and-open-or-build");
+    let bundle_dir = temp.path().join("bundle");
+    let cache_dir = temp.path().join("cache");
+    fs::create_dir_all(&bundle_dir).expect("create bundle dir");
+    let root = BundleRoot::new(&bundle_dir).expect("bundle root validates");
+    let index_dir = IndexDirectory::new_in(&cache_dir, &root).expect("index dir resolves");
+    let tokenizers = SearchTokenizers::new().expect("tokenizers init");
+
+    let t1 = UtcTimestamp::parse("2026-06-01T00:00:00Z").expect("valid ts");
+    let t2 = UtcTimestamp::parse("2026-06-02T00:00:00Z").expect("valid ts");
+    let docs_v1 = vec![doc_from_markdown(
+        "guide.md",
+        "---\ntype: Concept\ntitle: Guide\n---\n\nInitial obsidian token.\n",
+        Some(t1),
+    )];
+    let docs_v1_new_mtime = vec![doc_from_markdown(
+        "guide.md",
+        "---\ntype: Concept\ntitle: Guide\n---\n\nInitial obsidian token.\n",
+        Some(t2),
+    )];
+    let docs_v2 = vec![doc_from_markdown(
+        "guide.md",
+        "---\ntype: Concept\ntitle: Guide\n---\n\nUpdated alabaster token.\n",
+        Some(t2),
+    )];
+
+    // 1. `open_or_build_with_tokenizers` on empty cache builds fresh -> `Built`.
+    let (idx1, state1) = index_dir
+        .open_or_build_with_tokenizers(&docs_v1, &tokenizers)
+        .expect("initial auto-build succeeds");
+    assert_eq!(state1, IndexState::Built);
+    let hits1 = idx1.search("obsidian", 5).expect("search v1");
+    assert_eq!(hits1.len(), 1);
+    assert_eq!(hits1[0].path, "guide.md");
+    let fp_after_build = snapshot_dir_files_and_mtimes(index_dir.path());
+
+    // 2. Repeat with identical docs -> `UpToDate`, zero writes (files & mtimes untouched).
+    let (idx2, state2) = index_dir
+        .open_or_build_with_tokenizers(&docs_v1, &tokenizers)
+        .expect("up-to-date open succeeds");
+    assert_eq!(state2, IndexState::UpToDate);
+    assert_eq!(
+        idx2.search("obsidian", 5).expect("search v1 again").len(),
+        1
+    );
+    assert_eq!(
+        snapshot_dir_files_and_mtimes(index_dir.path()),
+        fp_after_build
+    );
+
+    // 3. `sync` on unchanged docs without `--force` -> `UpToDate`, zero writes; with `--force` -> `Rebuilt`.
+    let (meta_noop, sync_noop) = index_dir.sync(&docs_v1, false).expect("sync noop");
+    assert_eq!(sync_noop, IndexState::UpToDate);
+    assert_eq!(meta_noop.documents.len(), 1);
+    assert_eq!(
+        snapshot_dir_files_and_mtimes(index_dir.path()),
+        fp_after_build
+    );
+
+    let (_meta_force, sync_force) = index_dir.sync(&docs_v1, true).expect("sync force");
+    assert_eq!(sync_force, IndexState::Rebuilt);
+
+    // 4. `open_or_build_with_tokenizers` detects mtime-only staleness -> `Rebuilt`.
+    let (_idx_mtime, state_mtime) = index_dir
+        .open_or_build_with_tokenizers(&docs_v1_new_mtime, &tokenizers)
+        .expect("mtime staleness rebuilds");
+    assert_eq!(state_mtime, IndexState::Rebuilt);
+
+    // 5. `open_or_build_with_tokenizers` detects content change -> `Rebuilt` and reflects new content.
+    let (idx_v2, state_v2) = index_dir
+        .open_or_build_with_tokenizers(&docs_v2, &tokenizers)
+        .expect("content change rebuilds");
+    assert_eq!(state_v2, IndexState::Rebuilt);
+    assert!(
+        idx_v2
+            .search("obsidian", 5)
+            .expect("old token gone")
+            .is_empty()
+    );
+    let hits_v2 = idx_v2.search("alabaster", 5).expect("new token found");
+    assert_eq!(hits_v2.len(), 1);
+    assert_eq!(hits_v2[0].path, "guide.md");
+
+    // 6. Corrupt `okfq-index-meta.json`, incompatible schema, and corrupt Tantivy `meta.json`
+    //    all auto-rebuild as `Rebuilt` via `open_or_build`.
+    fs::write(index_dir.path().join(INDEX_METADATA_FILENAME), b"{broken").expect("corrupt meta");
+    let (idx_repaired_meta, state_repaired_meta) = index_dir
+        .open_or_build_with_tokenizers(&docs_v2, &tokenizers)
+        .expect("corrupt metadata rebuilds");
+    assert_eq!(state_repaired_meta, IndexState::Rebuilt);
+    assert_eq!(
+        idx_repaired_meta
+            .search("alabaster", 5)
+            .expect("search")
+            .len(),
+        1
+    );
+
+    fs::write(
+        index_dir.path().join(INDEX_METADATA_FILENAME),
+        b"{\"schema_version\":999,\"tokenizer_signature\":\"other\",\"documents\":[]}\n",
+    )
+    .expect("incompatible meta");
+    let (_idx_incompat, state_incompat) = index_dir
+        .open_or_build_with_tokenizers(&docs_v2, &tokenizers)
+        .expect("incompatible schema rebuilds");
+    assert_eq!(state_incompat, IndexState::Rebuilt);
+
+    fs::write(index_dir.path().join("meta.json"), b"not tantivy json")
+        .expect("corrupt tantivy meta.json");
+    let (idx_repaired_tantivy, state_repaired_tantivy) = index_dir
+        .open_or_build(&docs_v2)
+        .expect("corrupt tantivy meta.json rebuilds");
+    assert_eq!(state_repaired_tantivy, IndexState::Rebuilt);
+    assert_eq!(
+        idx_repaired_tantivy
+            .search("alabaster", 5)
+            .expect("search")
+            .len(),
+        1
+    );
+
+    // 7. `sync` with `--force` on an empty cache reports `Built` (no prior index existed).
+    let fresh_cache = temp.path().join("fresh-cache");
+    let fresh_index_dir =
+        IndexDirectory::new_in(&fresh_cache, &root).expect("fresh index dir resolves");
+    let (_meta_fresh_force, state_fresh_force) = fresh_index_dir
+        .sync(&docs_v2, true)
+        .expect("force on empty cache succeeds");
+    assert_eq!(state_fresh_force, IndexState::Built);
 }

@@ -9,7 +9,7 @@
 * [help](help.md) - Expected behavior of okfq help, --help, and -h for displaying global CLI usage and subcommand-specific help for all supported okfq subcommands on standard output without accessing the filesystem, and reporting usage diagnostics on standard error for invalid invocations and bare okfq.
 * [version](version.md) - Expected behavior of okfq version, --version, and -V for displaying the installed okfq semantic version on standard output without accessing the filesystem, showing version subcommand help on --help and -h, and reporting usage diagnostics on standard error for invalid invocations.
 * [build-index](build-index.md) - Expected behavior of okfq index for building or updating a per-bundle Japanese and English BM25 full-text search index of OKF v0.3 concepts under the platform cache directory with optional --force rebuilds, under the bundle root specified with --bundle or the current working directory when --bundle is omitted, without modifying the bundle root.
-* [search](search.md) - Expected behavior of okfq search for running ranked Japanese and English BM25 full-text queries against a per-bundle index of OKF v0.3 concepts and displaying matching bundle-relative paths with snippets up to --limit, under the bundle root specified with --bundle or the current working directory when --bundle is omitted, strictly read-only.
+* [search](search.md) - Expected behavior of okfq search for running ranked Japanese and English BM25 full-text queries against a per-bundle index of OKF v0.3 concepts, building or refreshing the index automatically under the platform cache directory by default (--no-index to stay strictly read-only) without modifying the bundle root, and displaying matching bundle-relative paths with snippets up to --limit.
 
 ## Shared System State
 
@@ -40,12 +40,12 @@ The tables below are the single source of truth for the shared state factors and
 
 ### State factor: `exit status`
 
-| Level     | Meaning                                                                                                                                                                                                                 |
-| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `not run` | Initial state before command invocation.                                                                                                                                                                                |
-| `0`       | Completed without blocking findings (including `validate` warnings only when `--strict` is absent, zero-match `find`, `links`, `toc`, or `search` queries, stale-index `search`, `build-index`, `help`, and `version`). |
-| `1`       | Completed with blocking findings (`validate` conformance or schema errors, or warnings with `--strict`, `deadlinks` broken targets, `format` formatting errors, or `format` in `check` mode with unformatted files).    |
-| `2`       | Operational error, invalid CLI invocation or argument, unreadable or unwritable file, or absent, corrupt, or inaccessible search index.                                                                                 |
+| Level     | Meaning                                                                                                                                                                                                              |
+| --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `not run` | Initial state before command invocation.                                                                                                                                                                             |
+| `0`       | Completed without blocking findings (including `validate` warnings only when `--strict` is absent, zero-match `find`, `links`, `toc`, or `search` queries, `build-index`, `help`, and `version`).                    |
+| `1`       | Completed with blocking findings (`validate` conformance or schema errors, or warnings with `--strict`, `deadlinks` broken targets, `format` formatting errors, or `format` in `check` mode with unformatted files). |
+| `2`       | Operational error, invalid CLI invocation or argument, unreadable or unwritable file, or missing or stale (`--no-index`), corrupt, or inaccessible search index.                                                     |
 
 ### State factor: `standard output`
 

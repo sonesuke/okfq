@@ -26,7 +26,7 @@ pub use crate::index::engine::{
 pub use crate::index::error::{IndexError, IndexPathRejection};
 pub use crate::index::metadata::{
     CURRENT_TOKENIZER_SIGNATURE, INDEX_METADATA_FILENAME, INDEX_SCHEMA_VERSION, IndexFreshness,
-    IndexMetadata, IndexedDocumentMeta, StaleReason, compare_freshness,
+    IndexMetadata, IndexState, IndexedDocumentMeta, StaleReason, compare_freshness,
 };
 pub use crate::index::schema::{
     IndexSchema, PATH_FIELD_NAME, STORED_BODY_FIELD_NAME, STORED_DESCRIPTION_FIELD_NAME,

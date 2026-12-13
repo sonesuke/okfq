@@ -127,7 +127,12 @@ where
     }
 }
 
-fn assert_index_built(output: &CliOutput, expected_count: usize, expected_index_dir: &Path) {
+fn assert_index_written(
+    output: &CliOutput,
+    expected_count: usize,
+    expected_index_dir: &Path,
+    expected_state: &str,
+) {
     assert_eq!(
         output.code,
         Some(0),
@@ -137,7 +142,7 @@ fn assert_index_built(output: &CliOutput, expected_count: usize, expected_index_
     );
     assert_eq!(
         output.stderr,
-        format!("okfq index: {expected_count} concepts\n"),
+        format!("okfq index: {expected_count} concepts ({expected_state})\n"),
         "expected exact stderr summary on build success, got {:?}",
         output.stderr
     );
@@ -155,6 +160,14 @@ fn assert_index_built(output: &CliOutput, expected_count: usize, expected_index_
     assert!(!output.stdout.contains('\r'));
 }
 
+fn assert_index_built(output: &CliOutput, expected_count: usize, expected_index_dir: &Path) {
+    assert_index_written(output, expected_count, expected_index_dir, "built");
+}
+
+fn assert_index_rebuilt(output: &CliOutput, expected_count: usize, expected_index_dir: &Path) {
+    assert_index_written(output, expected_count, expected_index_dir, "rebuilt");
+}
+
 fn assert_already_up_to_date(output: &CliOutput, expected_count: usize, expected_index_dir: &Path) {
     assert_eq!(
         output.code,
@@ -165,7 +178,7 @@ fn assert_already_up_to_date(output: &CliOutput, expected_count: usize, expected
     );
     assert_eq!(
         output.stderr,
-        format!("okfq index: {expected_count} concepts\n"),
+        format!("okfq index: {expected_count} concepts (up to date)\n"),
         "expected exact stderr summary on up-to-date success, got {:?}",
         output.stderr
     );
@@ -550,7 +563,7 @@ fn empty_and_concept_free_bundles_build_0_concepts_skip_noop_and_force_rebuild()
             None,
             &cache,
         );
-        assert_index_built(&forced, 0, &expected_idx);
+        assert_index_rebuilt(&forced, 0, &expected_idx);
         assert_eq!(fingerprint_tree(bundle_dir), bundle_before);
     }
 }
@@ -720,7 +733,7 @@ fn japanese_english_and_mixed_concepts_build_noop_stale_rebuild_and_force_flows(
     }
 
     // --force from up to date rebuilds and rewrites from scratch.
-    assert_index_built(
+    assert_index_rebuilt(
         &run_okfq(
             [
                 OsStr::new("index"),
@@ -740,7 +753,7 @@ fn japanese_english_and_mixed_concepts_build_noop_stale_rebuild_and_force_flows(
         &mixed_bundle.join("en/tables.md"),
         "---\ntype: Concept\ntitle: Updated Table Layout\n---\n\n# Alignment\n\nUpdated token zirconium.\n",
     );
-    assert_index_built(
+    assert_index_rebuilt(
         &run_okfq(
             [
                 OsStr::new("index"),
@@ -790,7 +803,7 @@ fn japanese_english_and_mixed_concepts_build_noop_stale_rebuild_and_force_flows(
         &mixed_bundle.join("extra.md"),
         "---\ntype: Concept\ntitle: Extra Concept\n---\n\nAdditional content.\n",
     );
-    assert_index_built(
+    assert_index_rebuilt(
         &run_okfq(
             [
                 OsStr::new("index"),
@@ -807,7 +820,7 @@ fn japanese_english_and_mixed_concepts_build_noop_stale_rebuild_and_force_flows(
 
     // Remove concept -> stale -> default rebuilds (3 concepts).
     fs::remove_file(mixed_bundle.join("extra.md")).expect("extra.md removable");
-    assert_index_built(
+    assert_index_rebuilt(
         &run_okfq(
             [
                 OsStr::new("index"),
@@ -823,7 +836,7 @@ fn japanese_english_and_mixed_concepts_build_noop_stale_rebuild_and_force_flows(
 
     // Missing metadata file alongside Tantivy meta.json -> treated as stale and rebuilt cleanly.
     fs::remove_file(mixed_idx.join(INDEX_METADATA_FILENAME)).expect("meta removable");
-    assert_index_built(
+    assert_index_rebuilt(
         &run_okfq(
             [
                 OsStr::new("index"),
@@ -839,7 +852,7 @@ fn japanese_english_and_mixed_concepts_build_noop_stale_rebuild_and_force_flows(
 
     // Corrupt metadata JSON -> treated as stale and rebuilt cleanly.
     fs::write(mixed_idx.join(INDEX_METADATA_FILENAME), b"{broken json").expect("corrupt writable");
-    assert_index_built(
+    assert_index_rebuilt(
         &run_okfq(
             [
                 OsStr::new("index"),
@@ -859,7 +872,7 @@ fn japanese_english_and_mixed_concepts_build_noop_stale_rebuild_and_force_flows(
         b"{\"schema_version\":999,\"tokenizer_signature\":\"old\",\"documents\":[]}\n",
     )
     .expect("incompatible meta writable");
-    assert_index_built(
+    assert_index_rebuilt(
         &run_okfq(
             [
                 OsStr::new("index"),
@@ -925,7 +938,7 @@ fn omitted_bundle_matches_explicit_bundle_and_shares_exact_same_index_directory(
 
     // Omitted `--bundle` with `--force` from up to date -> rebuilds.
     let forced = run_okfq(["index", "--force"], Some(&bundle_dir), &cache);
-    assert_index_built(&forced, 3, &expected_idx);
+    assert_index_rebuilt(&forced, 3, &expected_idx);
 
     assert_eq!(fingerprint_tree(&bundle_dir), bundle_before);
 
@@ -935,7 +948,7 @@ fn omitted_bundle_matches_explicit_bundle_and_shares_exact_same_index_directory(
         "---\ntype: Concept\ntitle: Table Layout v2\n---\n\nRevised body.\n",
     );
     let rebuilt = run_okfq(["index"], Some(&bundle_dir), &cache);
-    assert_index_built(&rebuilt, 3, &expected_idx);
+    assert_index_rebuilt(&rebuilt, 3, &expected_idx);
 }
 
 // -----------------------------------------------------------------------------
@@ -1555,7 +1568,7 @@ fn distinct_bundles_do_not_collide_and_repository_docs_indexes_cleanly_read_only
         &cache,
     );
     assert_eq!(docs_first.code, Some(0));
-    assert_eq!(docs_first.stderr, "okfq index: 29 concepts\n");
+    assert_eq!(docs_first.stderr, "okfq index: 29 concepts (built)\n");
     assert!(docs_first.stdout.starts_with("indexed "));
     assert!(docs_first.stdout.contains(&docs_idx.display().to_string()));
 
@@ -1570,7 +1583,7 @@ fn distinct_bundles_do_not_collide_and_repository_docs_indexes_cleanly_read_only
         &cache,
     );
     assert_eq!(docs_second.code, Some(0));
-    assert_eq!(docs_second.stderr, "okfq index: 29 concepts\n");
+    assert_eq!(docs_second.stderr, "okfq index: 29 concepts (up to date)\n");
     assert!(docs_second.stdout.starts_with("index already up to date ("));
     assert_eq!(fingerprint_tree(&docs_idx), docs_idx_fp);
     assert_eq!(fingerprint_tree(&docs_dir), docs_before);
@@ -1775,7 +1788,7 @@ fn positional_bundle_builds_skips_and_force_rebuilds_and_rejects_conflict() {
         None,
         &cache,
     );
-    assert_index_built(&force_before, 3, &expected_idx);
+    assert_index_rebuilt(&force_before, 3, &expected_idx);
 
     let force_after = run_okfq(
         [
@@ -1786,7 +1799,7 @@ fn positional_bundle_builds_skips_and_force_rebuilds_and_rejects_conflict() {
         None,
         &cache,
     );
-    assert_index_built(&force_after, 3, &expected_idx);
+    assert_index_rebuilt(&force_after, 3, &expected_idx);
 
     // Passing both `--bundle` and positional `<bundle>` exits 2 with a two-line diagnostic.
     let conflict = run_okfq(
@@ -1912,7 +1925,7 @@ fn format_json_fixture_covers_build_noop_force_quiet_and_structured_errors() {
         &cache,
     );
     assert_eq!(build_json.code, Some(0));
-    assert_eq!(build_json.stderr, "okfq index: 2 concepts\n");
+    assert_eq!(build_json.stderr, "okfq index: 2 concepts (built)\n");
     assert!(build_json.stdout.ends_with('\n') && !build_json.stdout.contains('\r'));
     assert_eq!(build_json.stdout.lines().count(), 1);
     let build_val: serde_json::Value =

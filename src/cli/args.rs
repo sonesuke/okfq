@@ -5,7 +5,7 @@
 //! `okfq links [--bundle <path>] <concept> [--depth <n>] [--direction <dir>] [--edge <kind>] [--quiet] [--format <fmt>]`,
 //! `okfq toc [--bundle <path>] [<subdir>] [--depth <n>] [--quiet] [--format <fmt>]`,
 //! `okfq index [--bundle <path> | <bundle>] [--force] [--quiet] [--format <fmt>]`,
-//! `okfq search [--bundle <path> | <bundle>] <query> [--limit <n>] [--quiet] [--format <fmt>]`,
+//! `okfq search [--bundle <path> | <bundle>] <query> [--limit <n>] [--no-index] [--quiet] [--format <fmt>]`,
 //! `okfq help [<subcommand>]` / `--help` / `-h`,
 //! and `okfq version` / `--version` / `-V`.
 
@@ -105,14 +105,17 @@ pub enum Command {
         quiet: bool,
         format: OutputFormat,
     },
-    /// Run a strictly read-only weighted Japanese/English BM25 full-text query against the
-    /// per-bundle search index for `bundle` (or the current working directory `.` when `None`),
-    /// emitting at most `limit` ranked `<bundle-relative-path>: <snippet>` lines and suppressing
-    /// the stderr summary and stale-index notice when `quiet == true`.
+    /// Run a weighted Japanese/English BM25 full-text query against the per-bundle search index
+    /// for `bundle` (or the current working directory `.` when `None`), automatically building or
+    /// rebuilding the index under the platform cache directory when missing or stale unless
+    /// `no_index == true` (staying strictly read-only), emitting at most `limit` ranked
+    /// `<bundle-relative-path>: <snippet>` lines and suppressing the stderr summary when
+    /// `quiet == true`.
     Search {
         bundle: Option<PathBuf>,
         query: String,
         limit: NonZeroUsize,
+        no_index: bool,
         quiet: bool,
         format: OutputFormat,
     },
@@ -971,6 +974,7 @@ where
 {
     let mut flag_bundle: Option<PathBuf> = None;
     let mut raw_limit: Option<String> = None;
+    let mut no_index = false;
     let mut quiet = false;
     let mut format: Option<OutputFormat> = None;
     let mut positionals: Vec<OsString> = Vec::new();
@@ -983,6 +987,7 @@ where
                 continue;
             }
             if try_parse_bundle_arg(&mut flag_bundle, &arg, iter)?
+                || try_parse_bool_flag(&mut no_index, &arg, "--no-index")?
                 || try_parse_bool_flag(&mut quiet, &arg, "--quiet")?
                 || try_parse_format_arg(&mut format, &arg, iter)?
             {
@@ -1045,6 +1050,7 @@ where
         bundle,
         query,
         limit,
+        no_index,
         quiet,
         format: format.unwrap_or_default(),
     })
@@ -3660,6 +3666,7 @@ mod tests {
                 bundle: None,
                 query: "validation".into(),
                 limit: DEFAULT_SEARCH_LIMIT,
+                no_index: false,
                 quiet: false,
                 format: OutputFormat::Text,
             })
@@ -3673,12 +3680,14 @@ mod tests {
                 "検索 engine",
                 "--limit",
                 "5",
+                "--no-index",
                 "--quiet",
             ])),
             Ok(Command::Search {
                 bundle: Some(PathBuf::from("./docs")),
                 query: "検索 engine".into(),
                 limit: NonZeroUsize::new(5).expect("5 is non-zero"),
+                no_index: true,
                 quiet: true,
                 format: OutputFormat::Text,
             })
@@ -3695,6 +3704,7 @@ mod tests {
                 bundle: Some(PathBuf::from("./docs")),
                 query: "検索 engine bm25".into(),
                 limit: NonZeroUsize::MIN,
+                no_index: false,
                 quiet: false,
                 format: OutputFormat::Text,
             })
@@ -3706,6 +3716,7 @@ mod tests {
                 bundle: Some(PathBuf::from("./docs")),
                 query: "validation".into(),
                 limit: DEFAULT_SEARCH_LIMIT,
+                no_index: false,
                 quiet: false,
                 format: OutputFormat::Text,
             })
@@ -3723,6 +3734,7 @@ mod tests {
                 bundle: Some(PathBuf::from("./docs")),
                 query: "検索 engine".into(),
                 limit: NonZeroUsize::new(5).expect("5 is non-zero"),
+                no_index: false,
                 quiet: false,
                 format: OutputFormat::Text,
             })
@@ -3733,12 +3745,14 @@ mod tests {
                 "search",
                 "./docs",
                 "--limit=3",
+                "--no-index",
                 "validation",
             ])),
             Ok(Command::Search {
                 bundle: Some(PathBuf::from("./docs")),
                 query: "validation".into(),
                 limit: NonZeroUsize::new(3).expect("3 is non-zero"),
+                no_index: true,
                 quiet: false,
                 format: OutputFormat::Text,
             })
@@ -3758,6 +3772,7 @@ mod tests {
                 bundle: Some(PathBuf::from("./docs")),
                 query: "--help -flag --limit 0".into(),
                 limit: DEFAULT_SEARCH_LIMIT,
+                no_index: false,
                 quiet: false,
                 format: OutputFormat::Text,
             })
@@ -3768,6 +3783,7 @@ mod tests {
                 bundle: None,
                 query: "--".into(),
                 limit: DEFAULT_SEARCH_LIMIT,
+                no_index: false,
                 quiet: false,
                 format: OutputFormat::Text,
             })
@@ -3778,17 +3794,19 @@ mod tests {
                 bundle: Some(PathBuf::from("docs")),
                 query: "-bar".into(),
                 limit: DEFAULT_SEARCH_LIMIT,
+                no_index: false,
                 quiet: false,
                 format: OutputFormat::Text,
             })
         );
-        // After `--`, `--quiet` is parsed as `<query>` rather than as a flag.
+        // After `--`, `--quiet` and `--no-index` are parsed as `<query>` rather than as flags.
         assert_eq!(
             parse_args(os_args(&["okfq", "search", "--", "--quiet"])),
             Ok(Command::Search {
                 bundle: None,
                 query: "--quiet".into(),
                 limit: DEFAULT_SEARCH_LIMIT,
+                no_index: false,
                 quiet: false,
                 format: OutputFormat::Text,
             })
@@ -3799,7 +3817,36 @@ mod tests {
                 bundle: None,
                 query: "--quiet".into(),
                 limit: DEFAULT_SEARCH_LIMIT,
+                no_index: false,
                 quiet: true,
+                format: OutputFormat::Text,
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "search", "--", "--no-index"])),
+            Ok(Command::Search {
+                bundle: None,
+                query: "--no-index".into(),
+                limit: DEFAULT_SEARCH_LIMIT,
+                no_index: false,
+                quiet: false,
+                format: OutputFormat::Text,
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&[
+                "okfq",
+                "search",
+                "--no-index",
+                "--",
+                "--no-index",
+            ])),
+            Ok(Command::Search {
+                bundle: None,
+                query: "--no-index".into(),
+                limit: DEFAULT_SEARCH_LIMIT,
+                no_index: true,
+                quiet: false,
                 format: OutputFormat::Text,
             })
         );
@@ -3810,6 +3857,7 @@ mod tests {
                 bundle: None,
                 query: "title:foo (a OR b) !!!".into(),
                 limit: DEFAULT_SEARCH_LIMIT,
+                no_index: false,
                 quiet: false,
                 format: OutputFormat::Text,
             })
@@ -3964,6 +4012,16 @@ mod tests {
             ])),
             Err(UsageError::DuplicateFlag { flag: "--limit" })
         );
+        assert_eq!(
+            parse_args(os_args(&[
+                "okfq",
+                "search",
+                "--no-index",
+                "term",
+                "--no-index",
+            ])),
+            Err(UsageError::DuplicateFlag { flag: "--no-index" })
+        );
 
         // Unsupported flags.
         for (argv, bad_arg) in [
@@ -3971,13 +4029,20 @@ mod tests {
             (vec!["okfq", "search", "term", "--json"], "--json"),
             (vec!["okfq", "search", "term", "--regex"], "--regex"),
             (vec!["okfq", "search", "term", "--check"], "--check"),
+            (
+                vec!["okfq", "search", "--no-index=true", "term"],
+                "--no-index=true",
+            ),
+            (vec!["okfq", "search", "--no-index=", "term"], "--no-index="),
             (vec!["okfq", "search", "term", "--unknown"], "--unknown"),
             (vec!["okfq", "search", "-n", "5", "term"], "-n"),
             (vec!["okfq", "search", "-"], "-"),
             (vec!["okfq", "search", "--help", "term"], "term"),
             (vec!["okfq", "search", "term", "--help"], "--help"),
             (vec!["okfq", "search", "--limit", "5", "--help"], "--help"),
+            (vec!["okfq", "search", "--no-index", "--help"], "--help"),
             (vec!["okfq", "--limit", "5", "search", "term"], "--limit"),
+            (vec!["okfq", "--no-index", "search", "term"], "--no-index"),
         ] {
             let err = parse_args(os_args(&argv)).expect_err("invalid search flag must fail");
             assert!(
@@ -3986,7 +4051,7 @@ mod tests {
             );
         }
 
-        // Search-only flag rejected on all other subcommands.
+        // Search-only flags rejected on all other subcommands.
         for subcommand in [
             "deadlinks",
             "validate",
@@ -3998,7 +4063,7 @@ mod tests {
             "help",
             "version",
         ] {
-            for flag in ["--limit", "--limit=5"] {
+            for flag in ["--limit", "--limit=5", "--no-index", "--no-index=true"] {
                 assert_eq!(
                     parse_args(os_args(&["okfq", subcommand, flag])),
                     Err(UsageError::UnexpectedArgument {
@@ -4031,6 +4096,7 @@ mod tests {
                 bundle: Some(PathBuf::from(raw_path)),
                 query: "term".into(),
                 limit: DEFAULT_SEARCH_LIMIT,
+                no_index: false,
                 quiet: false,
                 format: OutputFormat::Text,
             })
@@ -4047,6 +4113,7 @@ mod tests {
                 bundle: Some(PathBuf::from(raw_path)),
                 query: "term".into(),
                 limit: DEFAULT_SEARCH_LIMIT,
+                no_index: false,
                 quiet: false,
                 format: OutputFormat::Text,
             })
@@ -4326,6 +4393,7 @@ mod tests {
                 bundle: Some(PathBuf::from("docs")),
                 query: "query".into(),
                 limit: DEFAULT_SEARCH_LIMIT,
+                no_index: false,
                 quiet: false,
                 format: OutputFormat::Json,
             })
@@ -4337,6 +4405,7 @@ mod tests {
                 bundle: None,
                 query: "--format".into(),
                 limit: DEFAULT_SEARCH_LIMIT,
+                no_index: false,
                 quiet: false,
                 format: OutputFormat::Text,
             })

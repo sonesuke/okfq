@@ -66,7 +66,7 @@ Subcommands:
   links      Traverse concept-to-concept Markdown link and OKF path-field edges (read-only)
   toc        Display a nested Markdown table of contents for a bundle or subdirectory (read-only)
   index      Build or update a per-bundle Japanese/English BM25 search index in the cache directory
-  search     Run ranked Japanese/English BM25 full-text queries against the per-bundle index (read-only)
+  search     Run ranked Japanese/English BM25 full-text queries (auto-builds cache index; --no-index to opt out)
   help       Display global CLI usage or subcommand-specific help
   version    Display the installed okfq semantic version
 
@@ -363,7 +363,7 @@ Summary:
   bundle root. Skips rebuilding when an up-to-date index already exists unless
   --force is passed. Emits a short text summary on stdout (or a single compact
   JSON object with --format json) and writes a one-line summary (okfq index:
-  <N> concepts) to stderr unless --quiet is set.
+  <N> concepts (built|rebuilt|up to date)) to stderr unless --quiet is set.
 
 Arguments:
   <bundle>  Optional bundle root directory, equivalent to --bundle <path> (default: .)
@@ -391,19 +391,22 @@ const SEARCH_HELP: &str = "\
 okfq search - Run ranked Japanese/English BM25 full-text queries against an OKF v0.3 bundle
 
 Usage:
-  okfq search [--bundle <path> | <bundle>] <query> [--limit <n>] [--quiet] [--format <fmt>]
+  okfq search [--bundle <path> | <bundle>] <query> [--limit <n>] [--no-index] [--quiet] [--format <fmt>]
   okfq search <--help|-h>
 
 Summary:
-  Strictly read-only weighted Japanese (vaporetto) and English (en_stem) BM25
-  full-text search against the per-bundle search index built by okfq index.
-  Prints matching concepts as <bundle-relative-path>: <snippet> lines (with :
-  inside <snippet> escaped as \\:) ordered by descending score then ascending
-  path on stdout (or a single compact JSON object with unescaped snippets and
-  index status with --format json) without modifying any file. Emits a one-line
-  notice on stderr if the index is stale and writes a one-line summary (okfq
-  search: <R> results (index: up to date|stale)) to stderr unless --quiet is
-  set (which suppresses both the summary and the stale-index notice).
+  Runs a weighted Japanese (vaporetto) and English (en_stem) BM25 full-text
+  search against the per-bundle search index under the platform cache
+  directory without modifying any file under the bundle root. By default,
+  automatically builds or rebuilds the per-bundle index when it is missing or
+  stale (matching okfq index freshness rules) before running the query; with
+  --no-index, stays strictly read-only and exits 2 when the index is missing
+  or stale. Prints matching concepts as <bundle-relative-path>: <snippet>
+  lines (with : inside <snippet> escaped as \\:) ordered by descending score
+  then ascending path on stdout (or a single compact JSON object with
+  unescaped snippets and index state with --format json). Writes a one-line
+  summary (okfq search: <R> results (index: built|rebuilt|up to date)) to
+  stderr unless --quiet is set.
 
 Arguments:
   <bundle>  Optional bundle root directory before <query>, equivalent to --bundle <path> (default: .)
@@ -412,17 +415,21 @@ Arguments:
 Options:
   --bundle <path>  Bundle root directory, cannot combine with <bundle> (default: .)
   --limit <n>      Maximum number of results >= 1 (default: 20)
-  --quiet          Suppress the stderr summary line and stale-index notice (default: disabled)
+  --no-index       Disable automatic index build/refresh; fail if index is missing or stale (default: disabled)
+  --quiet          Suppress the stderr summary line (default: disabled)
   --format <fmt>   Output format: text or json (default: text)
   -h, --help       Display help for search and exit
 
 Exit Status:
-  0  Query succeeded (ranked results or JSON report on stdout; stderr summary and optional stale notice unless --quiet)
-  2  Operational, absent/corrupt index, invalid --limit/query, or CLI usage error reported on stderr (JSON error object with --format json)
+  0  Query succeeded (ranked results or JSON report on stdout; stderr summary unless --quiet)
+  2  Operational, missing/stale (--no-index) or corrupt/inaccessible index, invalid --limit/query, or CLI usage error reported on stderr (JSON error object with --format json)
 
 Examples:
-  # Return at most 5 ranked results from the docs/ bundle
+  # Return at most 5 ranked results from the docs/ bundle (building or refreshing the cache index automatically)
   okfq search --limit 5 docs validation
+
+  # Search strictly read-only without building or rebuilding the index
+  okfq search --no-index docs validation
 
   # Search for a term starting with - using -- to end option parsing
   okfq search -- --check
@@ -819,7 +826,7 @@ mod tests {
                     "default: disabled",
                     "--format <fmt>",
                     "Output format: text or json (default: text)",
-                    "okfq index:\n  <N> concepts",
+                    "okfq index:\n  <N> concepts (built|rebuilt|up to date)",
                     "vaporetto",
                     "en_stem",
                     "cache directory",
@@ -835,7 +842,7 @@ mod tests {
             (
                 HelpTopic::Search,
                 &[
-                    "okfq search [--bundle <path> | <bundle>] <query> [--limit <n>] [--quiet] [--format <fmt>]",
+                    "okfq search [--bundle <path> | <bundle>] <query> [--limit <n>] [--no-index] [--quiet] [--format <fmt>]",
                     "<bundle>",
                     "<query>",
                     "required",
@@ -843,20 +850,22 @@ mod tests {
                     "default: .",
                     "--limit <n>",
                     "default: 20",
-                    "--quiet",
+                    "--no-index",
                     "default: disabled",
+                    "--quiet",
                     "--format <fmt>",
                     "Output format: text or json (default: text)",
                     "escaped as \\:",
-                    "search: <R> results (index: up to date|stale)",
+                    "okfq search: <R> results (index: built|rebuilt|up to date)",
                     "read-only",
                     "<bundle-relative-path>: <snippet>",
-                    "stale",
+                    "automatically builds or rebuilds",
                     "-h, --help",
                     "  0  ",
                     "  2  ",
                     "Examples:",
                     "okfq search --limit 5 docs validation",
+                    "okfq search --no-index docs validation",
                 ],
                 false,
             ),
