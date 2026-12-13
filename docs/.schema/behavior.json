@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "x-okf-type": "Behavior",
+  "title": "Behavior Frontmatter Schema",
+  "description": "Draft 2020-12 JSON Schema for Behavior concept frontmatter in the okfq specification bundle.",
+  "type": "object",
+  "required": [
+    "type",
+    "title",
+    "description",
+    "tags"
+  ],
+  "properties": {
+    "type": {
+      "const": "Behavior",
+      "description": "OKF concept type identifying a Behavior specification document."
+    },
+    "title": {
+      "$ref": "#/$defs/nonEmptyString",
+      "description": "Non-empty Behavior document title."
+    },
+    "description": {
+      "$ref": "#/$defs/nonEmptyString",
+      "description": "Non-empty summary of the Behavior specification document."
+    },
+    "tags": {
+      "type": "array",
+      "description": "Non-empty unique tags starting with the bundle's conventional leading tags [\"okfq\", \"behavior\"].",
+      "prefixItems": [
+        {
+          "const": "okfq"
+        },
+        {
+          "const": "behavior"
+        }
+      ],
+      "items": {
+        "$ref": "#/$defs/nonEmptyString"
+      },
+      "minItems": 2,
+      "uniqueItems": true
+    }
+  },
+  "additionalProperties": true,
+  "$defs": {
+    "nonEmptyString": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S"
+    }
+  }
+}

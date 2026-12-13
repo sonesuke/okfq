@@ -275,7 +275,7 @@ fn hex_nibble(byte: u8) -> Option<u8> {
     }
 }
 
-fn percent_decode_segment(segment: &str) -> Result<String, ()> {
+pub(crate) fn percent_decode_segment(segment: &str) -> Result<String, ()> {
     let mut output = Vec::with_capacity(segment.len());
     let mut bytes = segment.bytes();
 

@@ -15,6 +15,7 @@ pub mod frontmatter_format;
 pub mod links;
 pub mod markdown_format;
 pub mod reference;
+pub mod schema;
 pub mod timestamp;
 pub mod toc;
 pub mod uri;
@@ -48,6 +49,10 @@ pub use crate::core::markdown_format::{display_width, format_markdown_body};
 pub use crate::core::reference::{
     ExtractedReference, ReferenceKind, extract_document_references, extract_markdown_links,
     extract_okf_path_fields,
+};
+pub use crate::core::schema::{
+    DRAFT_2020_12_META_SCHEMA_URI, SchemaRefError, SchemaRefTarget, SchemaRegistry,
+    UnrepresentableYamlError, is_bundle_root_schema_path, resolve_schema_ref, yaml_mapping_to_json,
 };
 pub use crate::core::timestamp::{
     UtcTimestamp, is_iso_full_date, is_okf_timestamp, is_rfc3339_date_time, parse_okf_timestamp,

@@ -5,24 +5,28 @@ pub mod core;
 
 pub use crate::bundle::{BundleRoot, NotDirectoryKind, OperationalError, load_bundle};
 
+pub use crate::core::bundle::{SchemaEntry, is_json_path};
+
 pub use crate::core::{
-    BundleSnapshot, ConceptGraph, DeadLinkFinding, Depth, DepthErrorKind, EdgeFilter, EdgeKind,
-    ExtractedReference, FindQuery, FindQueryError, FormatError, FormatErrorCause, FormattedBundle,
-    FormattedDocument, FormattedFile, FormattedFrontmatter, FrontmatterError, FrontmatterSplit,
-    LinkDirection, LinksQuery, LinksQueryError, MatchPattern, RawFindQuery, RawLinksQuery,
-    RawTocQuery, ReferenceKind, ResolvedReference, TocDepthErrorKind, TocNode, TocQuery,
-    TocQueryError, TocSubdirErrorKind, TrustTier, UnknownConceptReason, UtcTimestamp,
-    ValidationFinding, ValidationRule, ValidationSeverity, WhereErrorKind, WherePredicate,
-    YamlMapping, YamlValue, build_toc, check_deadlinks, compute_trust_tier, display_width,
-    effective_status, extract_and_format_frontmatter, extract_document_references,
-    extract_markdown_links, extract_okf_path_fields, find_concepts, format_bundle, format_document,
-    format_frontmatter, format_frontmatter_block, format_frontmatter_yaml, format_markdown_body,
-    format_yaml_mapping, has_dot_path_segment, has_uri_scheme, is_concept_frontmatter,
-    is_concept_stale, is_dot_path_segment, is_iso_full_date, is_markdown_path, is_okf_timestamp,
+    BundleSnapshot, ConceptGraph, DRAFT_2020_12_META_SCHEMA_URI, DeadLinkFinding, Depth,
+    DepthErrorKind, EdgeFilter, EdgeKind, ExtractedReference, FindQuery, FindQueryError,
+    FormatError, FormatErrorCause, FormattedBundle, FormattedDocument, FormattedFile,
+    FormattedFrontmatter, FrontmatterError, FrontmatterSplit, LinkDirection, LinksQuery,
+    LinksQueryError, MatchPattern, RawFindQuery, RawLinksQuery, RawTocQuery, ReferenceKind,
+    ResolvedReference, SchemaRefError, SchemaRefTarget, SchemaRegistry, TocDepthErrorKind, TocNode,
+    TocQuery, TocQueryError, TocSubdirErrorKind, TrustTier, UnknownConceptReason,
+    UnrepresentableYamlError, UtcTimestamp, ValidationFinding, ValidationRule, ValidationSeverity,
+    WhereErrorKind, WherePredicate, YamlMapping, YamlValue, build_toc, check_deadlinks,
+    compute_trust_tier, display_width, effective_status, extract_and_format_frontmatter,
+    extract_document_references, extract_markdown_links, extract_okf_path_fields, find_concepts,
+    format_bundle, format_document, format_frontmatter, format_frontmatter_block,
+    format_frontmatter_yaml, format_markdown_body, format_yaml_mapping, has_dot_path_segment,
+    has_uri_scheme, is_bundle_root_schema_path, is_concept_frontmatter, is_concept_stale,
+    is_dot_path_segment, is_iso_full_date, is_markdown_path, is_okf_timestamp,
     is_reserved_filename, is_rfc3339_date_time, is_rfc3986_relative_ref, parse_frontmatter,
     parse_frontmatter_yaml, parse_okf_timestamp, parse_toc_depth, render_bundle_toc, render_toc,
-    resolve_starting_concept, resolve_toc_subdir, resolve_uri_reference, split_frontmatter,
-    traverse_links, validate_bundle,
+    resolve_schema_ref, resolve_starting_concept, resolve_toc_subdir, resolve_uri_reference,
+    split_frontmatter, traverse_links, validate_bundle, yaml_mapping_to_json,
 };
 
 /// Returns the `okfq` package name.

@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "x-okf-type": "Design Rule",
+  "title": "Design Rule Frontmatter Schema",
+  "description": "Draft 2020-12 JSON Schema for Design Rule concept frontmatter in the okfq specification bundle.",
+  "type": "object",
+  "required": [
+    "type",
+    "title",
+    "description",
+    "tags"
+  ],
+  "properties": {
+    "type": {
+      "const": "Design Rule",
+      "description": "OKF concept type identifying a Design Rule specification document."
+    },
+    "title": {
+      "$ref": "#/$defs/nonEmptyString",
+      "description": "Non-empty Design Rule document title."
+    },
+    "description": {
+      "$ref": "#/$defs/nonEmptyString",
+      "description": "Non-empty summary of the Design Rule specification document."
+    },
+    "tags": {
+      "type": "array",
+      "description": "Non-empty unique tags starting with the bundle's conventional leading tags [\"okfq\", \"design-rule\"].",
+      "prefixItems": [
+        {
+          "const": "okfq"
+        },
+        {
+          "const": "design-rule"
+        }
+      ],
+      "items": {
+        "$ref": "#/$defs/nonEmptyString"
+      },
+      "minItems": 2,
+      "uniqueItems": true
+    }
+  },
+  "additionalProperties": true,
+  "$defs": {
+    "nonEmptyString": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S"
+    }
+  }
+}

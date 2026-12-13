@@ -1,14 +1,18 @@
 //! End-to-end CLI tests invoking the compiled `okfq` binary for `okfq validate [--bundle <path>]`.
 //!
 //! Verifies every expected-value row in `docs/behaviors/validate.md`, every flow and requirement
-//! (`REQ-VAL-01` through `REQ-VAL-06`) in `docs/use-cases/validate-bundle.md`, operational errors
-//! and invalid CLI usage, read-only repeatability, and this repository's `docs/` bundle.
+//! (`REQ-VAL-01` through `REQ-VAL-10`) in `docs/use-cases/validate-bundle.md`, optional per-`type`
+//! Draft 2020-12 JSON Schema validation via bundle-root `.schema/`, operational errors and invalid
+//! CLI usage, read-only repeatability, byte-identical non-regression across `deadlinks`,
+//! `format --check`, `find`, `links`, and `toc`, and this repository's `docs/` bundle.
 
 mod common;
 
 use std::ffi::OsStr;
+use std::io;
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use crate::common::{TempDir, create_dir, fingerprint_tree, write_file};
 #[cfg(unix)]
@@ -38,6 +42,20 @@ where
         stdout: String::from_utf8(output.stdout).expect("stdout must be UTF-8"),
         stderr: String::from_utf8(output.stderr).expect("stderr must be UTF-8"),
     }
+}
+
+fn run_okfq_raw<I, S>(args: I, cwd: Option<&Path>) -> (Option<i32>, Vec<u8>, Vec<u8>)
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    let mut command = Command::new(OKFQ_BIN);
+    command.args(args);
+    if let Some(dir) = cwd {
+        command.current_dir(dir);
+    }
+    let output = command.output().expect("okfq binary must execute");
+    (output.status.code(), output.stdout, output.stderr)
 }
 
 fn run_validate_bundle(bundle: &Path) -> CliOutput {
@@ -1068,4 +1086,1338 @@ fn repository_docs_bundle_passes_with_explicit_bundle_and_omitted_cwd() {
 
     let after = fingerprint_tree(&docs_dir);
     assert_eq!(after, before, "validating docs/ must not mutate docs/");
+}
+
+// -----------------------------------------------------------------------------
+// Optional per-type JSON Schema validation via bundle-root `.schema/`
+// (`docs/behaviors/validate.md`, `REQ-VAL-07` through `REQ-VAL-10`)
+// -----------------------------------------------------------------------------
+
+#[test]
+fn no_schema_baseline_and_empty_or_non_directory_schema_preserve_existing_behavior() {
+    // 1. No `.schema/` directory with raw scalar tags, empty strings, null, and `.nan` extension
+    //    value remains conformant (`Exit status` 0, no findings).
+    let no_schema_ok = TempDir::new("validate-no-schema-ok");
+    let ok_dir = no_schema_ok.child("docs");
+    write_file(
+        &ok_dir.join("concepts/metric.md"),
+        "\
+---
+type: Metric
+title: \"\"
+description: null
+tags: finance
+x-ratio: .nan
+---
+
+# Metric
+",
+    );
+    assert_no_findings(&assert_explicit_matches_omitted(&ok_dir));
+
+    // 2. No `.schema/` directory with invalid YAML still exits 1 with conformance errors.
+    let no_schema_err = TempDir::new("validate-no-schema-err");
+    let err_dir = no_schema_err.child("docs");
+    write_file(
+        &err_dir.join("concepts/broken.md"),
+        "---\ntype: [unclosed\n---\n",
+    );
+    let err_out = assert_explicit_matches_omitted(&err_dir);
+    assert_conformance_errors(
+        &err_out,
+        &["concepts/broken.md: error: invalid YAML frontmatter: frontmatter:"],
+    );
+
+    // 3. Empty `.schema/` directory (0 direct `.json` files) performs no schema validation.
+    let empty_schema = TempDir::new("validate-empty-schema-dir");
+    let empty_dir = empty_schema.child("docs");
+    create_dir(&empty_dir.join(".schema"));
+    write_file(
+        &empty_dir.join("concepts/metric.md"),
+        "---\ntype: Metric\ntags: scalar-tag\nx-ratio: .nan\n---\n",
+    );
+    assert_no_findings(&assert_explicit_matches_omitted(&empty_dir));
+
+    // 4. Regular file named `.schema` (even non-UTF-8) is skipped without reading.
+    let file_schema = TempDir::new("validate-file-named-schema");
+    let file_dir = file_schema.child("docs");
+    write_file(&file_dir.join(".schema"), [0xff_u8, 0xfe]);
+    write_file(
+        &file_dir.join("concepts/metric.md"),
+        "---\ntype: Metric\n---\n",
+    );
+    assert_no_findings(&assert_explicit_matches_omitted(&file_dir));
+}
+
+#[test]
+fn conformant_with_matching_schema_exits_0_with_no_findings() {
+    let temp = TempDir::new("validate-matching-schema");
+    let bundle_dir = temp.child("docs");
+
+    // Shared sibling `.schema/common.json` referenced via relative `$ref`.
+    write_file(
+        &bundle_dir.join(".schema/common.json"),
+        r#"{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "x-okf-type": "_Common",
+  "$defs": {
+    "slug": {
+      "type": "string",
+      "pattern": "^[a-z0-9-]+$"
+    }
+  }
+}"#,
+    );
+    // Schema with explicit Draft 2020-12 `$schema`, local `$defs`/`$ref`, sibling `$ref`,
+    // RFC 3339 date/timestamp pattern checks, and `format` annotation-only keyword.
+    write_file(
+        &bundle_dir.join(".schema/metric.json"),
+        r##"{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "x-okf-type": "Metric",
+  "type": "object",
+  "required": ["type", "title", "tags", "stale_after", "recorded_at"],
+  "properties": {
+    "type": { "const": "Metric" },
+    "title": { "$ref": "#/$defs/nonEmpty" },
+    "tags": {
+      "type": "array",
+      "items": { "$ref": "common.json#/$defs/slug" },
+      "minItems": 1
+    },
+    "stale_after": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+    },
+    "recorded_at": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+    },
+    "contact": {
+      "type": "string",
+      "format": "email"
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "nonEmpty": { "type": "string", "minLength": 1 }
+  }
+}"##,
+    );
+    // Schema with omitted `$schema` (defaults to Draft 2020-12) allowing raw null/empty values.
+    write_file(
+        &bundle_dir.join(".schema/note.json"),
+        r#"{
+  "x-okf-type": "Note",
+  "type": "object",
+  "required": ["type", "title", "description", "tags"],
+  "properties": {
+    "type": { "const": "Note" },
+    "title": { "const": "" },
+    "description": { "type": "null" },
+    "tags": { "type": "array", "maxItems": 0 }
+  }
+}"#,
+    );
+    // Case-sensitive distinct schema for `"metric"` (lowercase).
+    write_file(
+        &bundle_dir.join(".schema/lower-metric.json"),
+        r#"{
+  "x-okf-type": "metric",
+  "type": "object",
+  "required": ["type", "lower_only"],
+  "properties": {
+    "type": { "const": "metric" },
+    "lower_only": { "type": "boolean" }
+  }
+}"#,
+    );
+
+    // Reserved root `index.md` with `type: Metric` is never matched as a concept.
+    write_file(
+        &bundle_dir.join("index.md"),
+        "---\nokf_version: \"0.3\"\ntype: Metric\n---\n\n# Root Index\n",
+    );
+    write_file(&bundle_dir.join("log.md"), "# Log\n\n## 2026-12-12\n");
+    write_file(
+        &bundle_dir.join("concepts/revenue.md"),
+        "\
+---
+type: Metric
+title: \"Revenue (\u{65e5}\u{672c}\u{8a9e})\"
+tags:
+  - finance-kpi
+  - daily-revenue
+stale_after: 2026-12-31
+recorded_at: !<tag:yaml.org,2002:timestamp> 2026-06-30 14:00:00Z
+contact: not-an-email-still-passes-format-annotation
+---
+
+# Revenue
+
+Arbitrary Markdown body is never validated by `.schema/`.
+",
+    );
+    write_file(
+        &bundle_dir.join("concepts/note.md"),
+        "---\ntype: Note\ntitle: \"\"\ndescription: null\ntags: []\n---\n\n# Note\n",
+    );
+    write_file(
+        &bundle_dir.join("concepts/lower.md"),
+        "---\ntype: metric\nlower_only: true\n---\n\n# Lowercase Metric\n",
+    );
+
+    assert_no_findings(&assert_explicit_matches_omitted(&bundle_dir));
+
+    // Confirm `--bundle=<path>` and `--bundle .` match identically.
+    let mut eq_arg = std::ffi::OsString::from("--bundle=");
+    eq_arg.push(&bundle_dir);
+    assert_no_findings(&run_okfq(
+        [OsStr::new("validate"), eq_arg.as_os_str()],
+        None,
+    ));
+    assert_no_findings(&run_okfq(["validate", "--bundle", "."], Some(&bundle_dir)));
+}
+
+#[test]
+fn conformant_with_unmatched_type_under_schema_exits_0_with_no_findings() {
+    let temp = TempDir::new("validate-unmatched-type-schema");
+    let bundle_dir = temp.child("docs");
+
+    write_file(
+        &bundle_dir.join(".schema/metric.json"),
+        r#"{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "x-okf-type": "Metric",
+  "type": "object",
+  "required": ["type", "title", "tags"]
+}"#,
+    );
+    write_file(
+        &bundle_dir.join("concepts/actor.md"),
+        "---\ntype: Actor\n---\n\n# Actor\n",
+    );
+    // Exact case-sensitive matching: `metric` and `METRIC` do not match `"Metric"` and pass
+    // through without schema validation even with `.nan` extension values.
+    write_file(
+        &bundle_dir.join("concepts/lower.md"),
+        "---\ntype: metric\nx-val: .nan\n---\n\n# Lower\n",
+    );
+    write_file(
+        &bundle_dir.join("concepts/upper.md"),
+        "---\ntype: METRIC\n---\n\n# Upper\n",
+    );
+    write_file(
+        &bundle_dir.join("concepts/custom.md"),
+        "---\ntype: Unregistered Custom Type\n---\n\n# Custom\n",
+    );
+
+    assert_no_findings(&assert_explicit_matches_omitted(&bundle_dir));
+}
+
+#[test]
+fn conformant_with_subdirectory_schema_exits_0_with_no_findings() {
+    let temp = TempDir::new("validate-subdir-schema");
+    let bundle_dir = temp.child("docs");
+
+    // Subdirectory `.schema/` files (invalid JSON, missing x-okf-type, non-UTF-8) and
+    // differently cased root `.SCHEMA/` must be ignored without reading.
+    write_file(&bundle_dir.join("sub/.schema/broken.json"), "{not json");
+    write_file(
+        &bundle_dir.join("sub/.schema/no-type.json"),
+        r#"{"type":"object"}"#,
+    );
+    write_file(
+        &bundle_dir.join("a/b/.schema/non-utf8.json"),
+        [0xff_u8, 0xfe],
+    );
+    write_file(&bundle_dir.join(".SCHEMA/broken.json"), [0xff_u8, 0xfe]);
+    write_file(
+        &bundle_dir.join("sub/concept.md"),
+        "---\ntype: Concept\n---\n\n# Concept\n",
+    );
+
+    assert_no_findings(&assert_explicit_matches_omitted(&bundle_dir));
+
+    // Adding a valid bundle-root `.schema/concept.json` alongside subdirectory `.schema/` still
+    // validates cleanly while ignoring subdirectory `.schema/`.
+    write_file(
+        &bundle_dir.join(".schema/concept.json"),
+        r#"{"x-okf-type":"Concept","type":"object","required":["type"]}"#,
+    );
+    assert_no_findings(&assert_explicit_matches_omitted(&bundle_dir));
+}
+
+#[test]
+fn conformant_with_non_json_file_in_schema_exits_0_with_no_findings() {
+    let temp = TempDir::new("validate-non-json-in-schema");
+    let bundle_dir = temp.child("docs");
+
+    write_file(
+        &bundle_dir.join("concepts/metric.md"),
+        "---\ntype: Metric\ntitle: Revenue\n---\n\n# Revenue\n",
+    );
+    // Ignored entries inside `.schema/`: non-`.json` files, uppercase `.JSON`, dot-files, and
+    // nested subdirectories (even when a nested directory name ends with `.json`). Invalid UTF-8
+    // bytes prove ignored entries are never read.
+    write_file(
+        &bundle_dir.join(".schema/README.md"),
+        "---\ntype: [unclosed\n---\n\n[broken](missing.md)\n",
+    );
+    write_file(&bundle_dir.join(".schema/notes.txt"), [0xff_u8, 0xfe]);
+    write_file(&bundle_dir.join(".schema/UPPER.JSON"), [0xff_u8, 0xfe]);
+    write_file(&bundle_dir.join(".schema/metric.json.bak"), [0xff_u8, 0xfe]);
+    write_file(&bundle_dir.join(".schema/.hidden.json"), [0xff_u8, 0xfe]);
+    write_file(
+        &bundle_dir.join(".schema/nested/broken.json"),
+        [0xff_u8, 0xfe],
+    );
+    write_file(
+        &bundle_dir.join(".schema/nested.json/broken.json"),
+        [0xff_u8, 0xfe],
+    );
+
+    // 1. `.schema/` containing only ignored non-`.json` / nested entries exits 0.
+    assert_no_findings(&assert_explicit_matches_omitted(&bundle_dir));
+
+    // 2. Valid `.schema/metric.json` alongside ignored non-`.json` / nested entries exits 0.
+    write_file(
+        &bundle_dir.join(".schema/metric.json"),
+        r#"{"x-okf-type":"Metric","type":"object","required":["type","title"]}"#,
+    );
+    assert_no_findings(&assert_explicit_matches_omitted(&bundle_dir));
+}
+
+#[cfg(unix)]
+#[test]
+fn schema_symlinks_escaping_bundle_root_or_looping_are_skipped_while_in_bundle_symlink_validates() {
+    let temp = TempDir::new("validate-schema-symlinks");
+    let outside_dir = temp.child("outside");
+    let prefix_sibling = temp.child("bundle-outside");
+    write_file(&outside_dir.join("evil.json"), "{not valid json");
+    write_file(&outside_dir.join("non-utf8.json"), [0xff_u8, 0xfe]);
+    write_file(&prefix_sibling.join("sibling.json"), [0xff_u8, 0xfe]);
+
+    // 1. Escaping, prefix-sibling, looping, dangling, and dot-escaping symlinks inside `.schema/`
+    //    are skipped cleanly without reading.
+    {
+        let bundle_dir = temp.child("bundle");
+        write_file(
+            &bundle_dir.join("concepts/metric.md"),
+            "---\ntype: Metric\ntitle: Revenue\n---\n",
+        );
+        write_file(
+            &bundle_dir.join(".schema/metric.json"),
+            r#"{"x-okf-type":"Metric","type":"object","required":["title"]}"#,
+        );
+        write_file(&bundle_dir.join(".hidden/secret.json"), [0xff_u8, 0xfe]);
+
+        symlink(
+            outside_dir.join("evil.json"),
+            &bundle_dir.join(".schema/ext-json.json"),
+        );
+        symlink(
+            outside_dir.join("non-utf8.json"),
+            &bundle_dir.join(".schema/ext-utf8.json"),
+        );
+        symlink(
+            prefix_sibling.join("sibling.json"),
+            &bundle_dir.join(".schema/prefix-escape.json"),
+        );
+        symlink("loop.json", &bundle_dir.join(".schema/loop.json"));
+        symlink("missing.json", &bundle_dir.join(".schema/dangling.json"));
+        symlink(
+            "../.hidden/secret.json",
+            &bundle_dir.join(".schema/dot-escape.json"),
+        );
+
+        assert_no_findings(&assert_explicit_matches_omitted(&bundle_dir));
+
+        // Adding a valid in-bundle symlink inside `.schema/` loads and validates matching concepts.
+        write_file(
+            &bundle_dir.join("shared/actor.json"),
+            r#"{"x-okf-type":"Actor","type":"object","required":["title"]}"#,
+        );
+        symlink(
+            "../shared/actor.json",
+            &bundle_dir.join(".schema/actor-alias.json"),
+        );
+        write_file(
+            &bundle_dir.join("concepts/actor.md"),
+            "---\ntype: Actor\n---\n",
+        );
+
+        let output = assert_explicit_matches_omitted(&bundle_dir);
+        assert_conformance_errors(
+            &output,
+            &["concepts/actor.md: error: frontmatter schema violation: required:"],
+        );
+        assert!(output.stdout.contains(".schema/actor-alias.json"));
+    }
+
+    // 2. `<bundle-root>/.schema` itself as a symlink pointing outside the bundle root is skipped.
+    {
+        let ext_root_dir = temp.child("ext-root-schema");
+        write_file(
+            &ext_root_dir.join("concepts/item.md"),
+            "---\ntype: Item\n---\n",
+        );
+        symlink(&outside_dir, &ext_root_dir.join(".schema"));
+
+        assert_no_findings(&assert_explicit_matches_omitted(&ext_root_dir));
+    }
+}
+
+#[test]
+fn frontmatter_schema_violation_exits_1_with_concept_schema_and_keyword_paths() {
+    let temp = TempDir::new("validate-schema-violation");
+    let bundle_dir = temp.child("docs");
+
+    write_file(
+        &bundle_dir.join(".schema/common.json"),
+        r#"{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "x-okf-type": "_Common",
+  "$defs": {
+    "slug": { "type": "string", "pattern": "^[a-z0-9-]+$" }
+  }
+}"#,
+    );
+    write_file(
+        &bundle_dir.join(".schema/metric.json"),
+        r#"{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "x-okf-type": "Metric",
+  "type": "object",
+  "required": ["type", "title", "tags"],
+  "properties": {
+    "type": { "const": "Metric" },
+    "title": { "type": "string", "minLength": 1 },
+    "tags": {
+      "type": "array",
+      "items": { "$ref": "common.json#/$defs/slug" },
+      "minItems": 1
+    }
+  },
+  "additionalProperties": false
+}"#,
+    );
+
+    // Raw YAML 1.2 without OKF Section 11.2 normalization:
+    // - scalar `tags` stays string (not wrapped in a 1-item array), failing `properties/tags/type`
+    // - missing `title` fails `required`
+    write_file(
+        &bundle_dir.join("concepts/bad-scalar.md"),
+        "---\ntype: Metric\ntags: finance\n---\n\n# Bad Scalar\n",
+    );
+    // - empty string `title: ""` stays present, failing `properties/title/minLength`
+    // - empty list `tags: []` stays present, failing `properties/tags/minItems`
+    // - extra key fails `additionalProperties`
+    write_file(
+        &bundle_dir.join("concepts/bad-empty.md"),
+        "---\ntype: Metric\ntitle: \"\"\ntags: []\nextra: 123\n---\n\n# Bad Empty\n",
+    );
+    // - `title: null` stays null (not treated as absent), failing `properties/title/type`
+    // - invalid tag item fails sibling `$ref` pattern `properties/tags/items/$ref/pattern`
+    write_file(
+        &bundle_dir.join("concepts/bad-null.md"),
+        "---\ntype: Metric\ntitle: null\ntags:\n  - BAD TAG!\n---\n\n# Bad Null\n",
+    );
+
+    let output = assert_explicit_matches_omitted(&bundle_dir);
+    assert_conformance_errors(
+        &output,
+        &[
+            "concepts/bad-empty.md: error: frontmatter schema violation: additionalProperties:",
+            "concepts/bad-empty.md: error: frontmatter schema violation: properties/tags/minItems:",
+            "concepts/bad-empty.md: error: frontmatter schema violation: properties/title/minLength:",
+            "concepts/bad-null.md: error: frontmatter schema violation: properties/tags/items/$ref/pattern:",
+            "concepts/bad-null.md: error: frontmatter schema violation: properties/title/type:",
+            "concepts/bad-scalar.md: error: frontmatter schema violation: properties/tags/type:",
+            "concepts/bad-scalar.md: error: frontmatter schema violation: required:",
+        ],
+    );
+    assert!(
+        output
+            .stdout
+            .lines()
+            .all(|line| line.contains(".schema/metric.json")),
+        "every violation line must report `.schema/metric.json`: {:?}",
+        output.stdout
+    );
+
+    // Invalid YAML, duplicate frontmatter keys, and reserved `index.md` are never matched
+    // against `.schema/*.json`.
+    let non_matching_dir = temp.child("non-matching");
+    write_file(
+        &non_matching_dir.join(".schema/metric.json"),
+        r#"{"x-okf-type":"Metric","type":"object","required":["title"]}"#,
+    );
+    write_file(
+        &non_matching_dir.join("index.md"),
+        "---\nokf_version: \"0.3\"\ntype: Metric\n---\n",
+    );
+    write_file(
+        &non_matching_dir.join("concepts/bad-yaml.md"),
+        "---\ntype: [unclosed\n---\n",
+    );
+    write_file(
+        &non_matching_dir.join("concepts/dup.md"),
+        "---\ntype: Metric\ntype: Metric\n---\n",
+    );
+    let non_matching_out = assert_explicit_matches_omitted(&non_matching_dir);
+    assert_conformance_errors(
+        &non_matching_out,
+        &[
+            "concepts/bad-yaml.md: error: invalid YAML frontmatter: frontmatter:",
+            "concepts/dup.md: error: duplicate frontmatter keys: frontmatter:",
+        ],
+    );
+    assert!(
+        !non_matching_out
+            .stdout
+            .contains("frontmatter schema violation")
+    );
+}
+
+#[test]
+fn unrepresentable_yaml_frontmatter_values_exit_1_without_panicking() {
+    let temp = TempDir::new("validate-unrepresentable-yaml");
+    let bundle_dir = temp.child("docs");
+
+    write_file(
+        &bundle_dir.join(".schema/metric.json"),
+        r#"{"x-okf-type":"Metric","type":"object"}"#,
+    );
+    write_file(
+        &bundle_dir.join("concepts/unrepresentable.md"),
+        "\
+---
+type: Metric
+123: numeric-key
+pos_inf: .inf
+neg_inf: -.inf
+ratio: .nan
+nested:
+  true: bool-key
+  items:
+    - 1
+    - .nan
+bad_ts: !<tag:yaml.org,2002:timestamp> 2023-02-29
+custom_tag: !custom hello
+---
+
+# Unrepresentable
+",
+    );
+
+    let output = assert_explicit_matches_omitted(&bundle_dir);
+    assert_conformance_errors(
+        &output,
+        &[
+            "concepts/unrepresentable.md: error: unrepresentable YAML frontmatter value: frontmatter:",
+            "concepts/unrepresentable.md: error: unrepresentable YAML frontmatter value: pos_inf:",
+            "concepts/unrepresentable.md: error: unrepresentable YAML frontmatter value: neg_inf:",
+            "concepts/unrepresentable.md: error: unrepresentable YAML frontmatter value: ratio:",
+            "concepts/unrepresentable.md: error: unrepresentable YAML frontmatter value: nested:",
+            "concepts/unrepresentable.md: error: unrepresentable YAML frontmatter value: nested.items[1]:",
+            "concepts/unrepresentable.md: error: unrepresentable YAML frontmatter value: bad_ts:",
+            "concepts/unrepresentable.md: error: unrepresentable YAML frontmatter value: custom_tag:",
+        ],
+    );
+    let lines: Vec<&str> = output.stdout.lines().collect();
+    assert!(
+        lines
+            .iter()
+            .all(|line| line.contains(".schema/metric.json")),
+        "every unrepresentable-YAML finding must report `.schema/metric.json`: {:?}",
+        output.stdout
+    );
+    assert!(lines[0].contains("non-string mapping key"));
+    assert!(lines[1].contains(".inf"));
+    assert!(lines[2].contains("-.inf"));
+    assert!(lines[3].contains(".nan"));
+    assert!(lines[4].contains("non-string mapping key"));
+    assert!(lines[5].contains(".nan"));
+    assert!(lines[6].contains("RFC 3339"));
+    assert!(lines[7].contains("!custom"));
+}
+
+#[test]
+fn invalid_json_schema_file_exits_1_while_valid_schemas_continue_validating() {
+    let temp = TempDir::new("validate-invalid-json-schema");
+
+    // 1. Standalone invalid JSON schema file.
+    let single_dir = temp.child("single");
+    write_file(&single_dir.join(".schema/broken.json"), "{not valid json\n");
+    write_file(
+        &single_dir.join("concepts/item.md"),
+        "---\ntype: Item\n---\n",
+    );
+    let single_out = assert_explicit_matches_omitted(&single_dir);
+    assert_conformance_errors(
+        &single_out,
+        &[".schema/broken.json: error: invalid JSON schema file: json:"],
+    );
+
+    // 2. Invalid JSON schema alongside a valid schema: valid schema continues validating.
+    let mixed_dir = temp.child("mixed");
+    write_file(&mixed_dir.join(".schema/broken.json"), "{not valid json\n");
+    write_file(
+        &mixed_dir.join(".schema/actor.json"),
+        r#"{"x-okf-type":"Actor","type":"object","required":["title"]}"#,
+    );
+    write_file(
+        &mixed_dir.join("concepts/actor.md"),
+        "---\ntype: Actor\n---\n",
+    );
+    let mixed_out = assert_explicit_matches_omitted(&mixed_dir);
+    assert_conformance_errors(
+        &mixed_out,
+        &[
+            ".schema/broken.json: error: invalid JSON schema file: json:",
+            "concepts/actor.md: error: frontmatter schema violation: required:",
+        ],
+    );
+    assert!(mixed_out.stdout.contains(".schema/actor.json"));
+}
+
+#[test]
+fn invalid_draft_2020_12_schema_exits_1_without_validating_its_type() {
+    let temp = TempDir::new("validate-invalid-draft202012");
+    let bundle_dir = temp.child("docs");
+
+    write_file(
+        &bundle_dir.join(".schema/a-draft07.json"),
+        r#"{"$schema":"http://json-schema.org/draft-07/schema#","x-okf-type":"Draft7","type":"object","required":["title"]}"#,
+    );
+    write_file(
+        &bundle_dir.join(".schema/b-custom-meta.json"),
+        r#"{"$schema":"https://example.com/custom-meta","x-okf-type":"CustomMeta","type":"object"}"#,
+    );
+    write_file(
+        &bundle_dir.join(".schema/c-non-object-root.json"),
+        "[1, 2, 3]",
+    );
+    write_file(
+        &bundle_dir.join(".schema/d-bad-type.json"),
+        r#"{"x-okf-type":"BadType","type":"not-a-json-type"}"#,
+    );
+    write_file(
+        &bundle_dir.join(".schema/e-bad-required.json"),
+        r#"{"x-okf-type":"BadReq","required":"title"}"#,
+    );
+    write_file(
+        &bundle_dir.join(".schema/f-bad-regex.json"),
+        r#"{"x-okf-type":"BadRegex","properties":{"name":{"type":"string","pattern":"[unclosed"}}}"#,
+    );
+    write_file(
+        &bundle_dir.join(".schema/g-bad-local-ref.json"),
+        r##"{"x-okf-type":"BadLocalRef","properties":{"name":{"$ref":"#/$defs/missing"}}}"##,
+    );
+    // Valid schema in the same `.schema/` directory continues validating its matching concepts.
+    write_file(
+        &bundle_dir.join(".schema/z-actor.json"),
+        r#"{"x-okf-type":"Actor","type":"object","required":["title"]}"#,
+    );
+
+    // Invalid `Draft7` schema must NOT validate `concepts/draft7.md`.
+    write_file(
+        &bundle_dir.join("concepts/draft7.md"),
+        "---\ntype: Draft7\n---\n",
+    );
+    write_file(
+        &bundle_dir.join("concepts/actor.md"),
+        "---\ntype: Actor\n---\n",
+    );
+
+    let output = assert_explicit_matches_omitted(&bundle_dir);
+    assert_conformance_errors(
+        &output,
+        &[
+            ".schema/a-draft07.json: error: invalid Draft 2020-12 schema: $schema:",
+            ".schema/b-custom-meta.json: error: invalid Draft 2020-12 schema: $schema:",
+            ".schema/c-non-object-root.json: error: invalid Draft 2020-12 schema: schema:",
+            ".schema/d-bad-type.json: error: invalid Draft 2020-12 schema: type:",
+            ".schema/e-bad-required.json: error: invalid Draft 2020-12 schema: required:",
+            ".schema/f-bad-regex.json: error: invalid Draft 2020-12 schema: pattern:",
+            ".schema/g-bad-local-ref.json: error: invalid Draft 2020-12 schema:",
+            "concepts/actor.md: error: frontmatter schema violation: required:",
+        ],
+    );
+    assert!(!output.stdout.contains("concepts/draft7.md"));
+    assert!(output.stdout.contains(".schema/z-actor.json"));
+}
+
+#[test]
+fn schema_missing_or_invalid_x_okf_type_exits_1() {
+    let temp = TempDir::new("validate-invalid-x-okf-type");
+    let bundle_dir = temp.child("docs");
+
+    write_file(
+        &bundle_dir.join(".schema/a-missing.json"),
+        r#"{"type":"object"}"#,
+    );
+    write_file(
+        &bundle_dir.join(".schema/b-empty.json"),
+        r#"{"x-okf-type":"","type":"object"}"#,
+    );
+    write_file(
+        &bundle_dir.join(".schema/c-blank.json"),
+        r#"{"x-okf-type":"   ","type":"object"}"#,
+    );
+    write_file(
+        &bundle_dir.join(".schema/d-number.json"),
+        r#"{"x-okf-type":42,"type":"object"}"#,
+    );
+    write_file(
+        &bundle_dir.join(".schema/e-null.json"),
+        r#"{"x-okf-type":null,"type":"object"}"#,
+    );
+    write_file(&bundle_dir.join(".schema/f-boolean.json"), "true");
+    write_file(
+        &bundle_dir.join("concepts/item.md"),
+        "---\ntype: Item\n---\n",
+    );
+
+    let output = assert_explicit_matches_omitted(&bundle_dir);
+    assert_conformance_errors(
+        &output,
+        &[
+            ".schema/a-missing.json: error: schema missing or invalid x-okf-type: x-okf-type:",
+            ".schema/b-empty.json: error: schema missing or invalid x-okf-type: x-okf-type:",
+            ".schema/c-blank.json: error: schema missing or invalid x-okf-type: x-okf-type:",
+            ".schema/d-number.json: error: schema missing or invalid x-okf-type: x-okf-type:",
+            ".schema/e-null.json: error: schema missing or invalid x-okf-type: x-okf-type:",
+            ".schema/f-boolean.json: error: schema missing or invalid x-okf-type: x-okf-type:",
+        ],
+    );
+}
+
+#[test]
+fn duplicate_schema_x_okf_type_exits_1_naming_duplicate_and_conflicting_file() {
+    let temp = TempDir::new("validate-duplicate-x-okf-type");
+    let bundle_dir = temp.child("docs");
+
+    write_file(
+        &bundle_dir.join(".schema/a-metric.json"),
+        r#"{"x-okf-type":"Metric","type":"object","required":["title"]}"#,
+    );
+    write_file(
+        &bundle_dir.join(".schema/b-metric.json"),
+        r#"{"x-okf-type":"Metric","type":"object","required":["description"]}"#,
+    );
+    // Different case (`"metric"`) is distinct and valid.
+    write_file(
+        &bundle_dir.join(".schema/c-lower-metric.json"),
+        r#"{"x-okf-type":"metric","type":"object","required":["lower_ok"]}"#,
+    );
+    // Unambiguous valid schema continues validating its concepts.
+    write_file(
+        &bundle_dir.join(".schema/d-actor.json"),
+        r#"{"x-okf-type":"Actor","type":"object","required":["title"]}"#,
+    );
+
+    // Duplicated `"Metric"` schemas must not validate `concepts/metric.md`.
+    write_file(
+        &bundle_dir.join("concepts/metric.md"),
+        "---\ntype: Metric\n---\n",
+    );
+    write_file(
+        &bundle_dir.join("concepts/lower.md"),
+        "---\ntype: metric\nlower_ok: true\n---\n",
+    );
+    write_file(
+        &bundle_dir.join("concepts/actor.md"),
+        "---\ntype: Actor\n---\n",
+    );
+
+    let output = assert_explicit_matches_omitted(&bundle_dir);
+    assert_conformance_errors(
+        &output,
+        &[
+            ".schema/b-metric.json: error: duplicate schema x-okf-type: x-okf-type:",
+            "concepts/actor.md: error: frontmatter schema violation: required:",
+        ],
+    );
+    let lines: Vec<&str> = output.stdout.lines().collect();
+    assert!(
+        lines[0].contains("Metric") && lines[0].contains(".schema/a-metric.json"),
+        "duplicate x-okf-type finding must name duplicate value and conflicting file: {:?}",
+        lines[0]
+    );
+    assert!(lines[1].contains(".schema/d-actor.json"));
+    assert!(!output.stdout.contains("concepts/metric.md"));
+}
+
+#[test]
+fn schema_with_external_or_out_of_bundle_ref_exits_1_without_network_access() {
+    let temp = TempDir::new("validate-external-schema-ref");
+    let bundle_dir = temp.child("docs");
+    let outside_json = temp.child("outside.json");
+    write_file(&outside_json, r#"{"type":"string"}"#);
+    write_file(&bundle_dir.join("other.json"), r#"{"type":"string"}"#);
+
+    // Bind an ephemeral loopback listener to empirically verify zero TCP connection attempts.
+    let listener = TcpListener::bind("127.0.0.1:0").expect("loopback listener must bind");
+    listener
+        .set_nonblocking(true)
+        .expect("listener must be set nonblocking");
+    let port = listener
+        .local_addr()
+        .expect("listener must have local addr")
+        .port();
+
+    write_file(
+        &bundle_dir.join(".schema/a-http-local.json"),
+        format!(r#"{{"x-okf-type":"A","$ref":"http://127.0.0.1:{port}/schema.json"}}"#),
+    );
+    write_file(
+        &bundle_dir.join(".schema/b-https.json"),
+        r#"{"x-okf-type":"B","$ref":"https://example.com/schema.json"}"#,
+    );
+    write_file(
+        &bundle_dir.join(".schema/c-file-url.json"),
+        r#"{"x-okf-type":"C","properties":{"x":{"$ref":"file:///etc/passwd"}}}"#,
+    );
+    write_file(
+        &bundle_dir.join(".schema/d-escape-root.json"),
+        r#"{"x-okf-type":"D","properties":{"x":{"$ref":"../../outside.json"}}}"#,
+    );
+    write_file(
+        &bundle_dir.join(".schema/e-outside-schema-dir.json"),
+        r#"{"x-okf-type":"E","properties":{"x":{"$ref":"../other.json"}}}"#,
+    );
+    write_file(
+        &bundle_dir.join(".schema/f-unused-def-http.json"),
+        format!(
+            r#"{{"x-okf-type":"F","type":"object","$defs":{{"evil":{{"$ref":"http://127.0.0.1:{port}/unused.json"}}}}}}"#
+        ),
+    );
+    #[cfg(unix)]
+    {
+        symlink(&outside_json, &bundle_dir.join(".schema/ext-target.json"));
+        write_file(
+            &bundle_dir.join(".schema/g-ext-symlink-ref.json"),
+            r#"{"x-okf-type":"G","properties":{"x":{"$ref":"ext-target.json"}}}"#,
+        );
+    }
+
+    write_file(
+        &bundle_dir.join("concepts/item.md"),
+        "---\ntype: A\nx: ok\n---\n",
+    );
+
+    let mut expected_prefixes = vec![
+        ".schema/a-http-local.json: error: schema with external or out-of-bundle $ref: $ref:",
+        ".schema/b-https.json: error: schema with external or out-of-bundle $ref: $ref:",
+        ".schema/c-file-url.json: error: schema with external or out-of-bundle $ref: properties/x/$ref:",
+        ".schema/d-escape-root.json: error: schema with external or out-of-bundle $ref: properties/x/$ref:",
+        ".schema/e-outside-schema-dir.json: error: schema with external or out-of-bundle $ref: properties/x/$ref:",
+        ".schema/f-unused-def-http.json: error: schema with external or out-of-bundle $ref: $defs/evil/$ref:",
+    ];
+    #[cfg(unix)]
+    expected_prefixes.push(
+        ".schema/g-ext-symlink-ref.json: error: schema with external or out-of-bundle $ref: properties/x/$ref:",
+    );
+
+    let output = assert_explicit_matches_omitted(&bundle_dir);
+    assert_conformance_errors(&output, &expected_prefixes);
+
+    // Prove zero network connections were attempted against the live local HTTP port.
+    match listener.accept() {
+        Err(err) if err.kind() == io::ErrorKind::WouldBlock => {}
+        Ok((_stream, peer)) => {
+            panic!("okfq validate attempted a network connection from {peer}")
+        }
+        Err(err) => panic!("unexpected listener accept error: {err}"),
+    }
+}
+
+#[test]
+fn schema_errors_coexisting_with_okf_warnings_exit_1_while_valid_schema_with_warnings_exits_0() {
+    let temp = TempDir::new("validate-schema-and-warnings");
+
+    // 1. Valid schema + OKF warnings only -> Exit status 0 (`warnings only`).
+    //    Non-concept `.md` files (with or without frontmatter) are not matched against `.schema/`.
+    let warn_only_dir = temp.child("warn-only");
+    write_file(
+        &warn_only_dir.join(".schema/metric.json"),
+        r#"{"x-okf-type":"Metric","type":"object","required":["title"]}"#,
+    );
+    write_file(&warn_only_dir.join("README.md"), "# Non-concept readme\n");
+    write_file(
+        &warn_only_dir.join("concepts/empty-type.md"),
+        "---\ntype: \"\"\n---\n",
+    );
+    write_file(
+        &warn_only_dir.join("concepts/metric.md"),
+        "---\ntype: Metric\ntitle: Revenue\nstatus: archived\nstale_after: 2026-06-30T14:00:00\n---\n",
+    );
+    write_file(
+        &warn_only_dir.join("concepts/missing-type.md"),
+        "---\ntitle: Missing Type\n---\n",
+    );
+    let warn_only_out = assert_explicit_matches_omitted(&warn_only_dir);
+    assert_warnings_only(
+        &warn_only_out,
+        &[
+            "README.md: warning: non-concept .md file: frontmatter:",
+            "concepts/empty-type.md: warning: non-concept .md file: type:",
+            "concepts/metric.md: warning: unknown vocabulary value: status:",
+            "concepts/metric.md: warning: malformed timestamp: stale_after:",
+            "concepts/missing-type.md: warning: non-concept .md file: type:",
+        ],
+    );
+
+    // 2. Schema definition error + frontmatter violation + unrepresentable YAML + OKF warnings
+    //    -> Exit status 1 (`conformance errors and warnings`).
+    let mixed_dir = temp.child("mixed");
+    write_file(&mixed_dir.join(".schema/broken.json"), "{not valid json");
+    write_file(
+        &mixed_dir.join(".schema/metric.json"),
+        r#"{"x-okf-type":"Metric","type":"object","required":["title"]}"#,
+    );
+    write_file(&mixed_dir.join("README.md"), "# Non-concept readme\n");
+    write_file(
+        &mixed_dir.join("concepts/metric.md"),
+        "---\ntype: Metric\nstatus: archived\nstale_after: 2026-06-30T14:00:00\n---\n",
+    );
+    write_file(
+        &mixed_dir.join("concepts/unrep.md"),
+        "---\ntype: Metric\ntitle: Ratio\nscore: .nan\n---\n",
+    );
+
+    let mixed_out = assert_explicit_matches_omitted(&mixed_dir);
+    assert_errors_and_warnings(
+        &mixed_out,
+        &[
+            ".schema/broken.json: error: invalid JSON schema file: json:",
+            "README.md: warning: non-concept .md file: frontmatter:",
+            "concepts/metric.md: warning: unknown vocabulary value: status:",
+            "concepts/metric.md: warning: malformed timestamp: stale_after:",
+            "concepts/metric.md: error: frontmatter schema violation: required:",
+            "concepts/unrep.md: error: unrepresentable YAML frontmatter value: score:",
+        ],
+    );
+    assert!(mixed_out.stdout.contains(".schema/metric.json"));
+}
+
+#[test]
+fn schema_io_failures_and_broken_stdout_exit_2_naming_failing_paths() {
+    // 1. Non-UTF-8 `.schema/*.json` exits 2 naming both `--bundle path` and the failing file.
+    {
+        let temp = TempDir::new("validate-schema-non-utf8");
+        let bundle_dir = temp.child("docs");
+        let bad_schema = bundle_dir.join(".schema/bad-utf8.json");
+        write_file(&bundle_dir.join("index.md"), "# Bundle\n");
+        write_file(&bad_schema, [0xff_u8, 0xfe, 0xfd]);
+
+        let bundle_str = bundle_dir.display().to_string();
+        let bad_str = bad_schema.display().to_string();
+
+        let explicit = run_validate_bundle(&bundle_dir);
+        assert_operational_error(&explicit, &[&bundle_str, &bad_str, "UTF-8"]);
+
+        let omitted = run_validate_omitted(&bundle_dir);
+        assert_operational_error(&omitted, &[".schema/bad-utf8.json", "UTF-8"]);
+    }
+
+    // 2. Unreadable `.schema/` directory and unreadable `.schema/*.json` file exit 2.
+    #[cfg(unix)]
+    if permission_bits_are_enforced() {
+        {
+            let temp = TempDir::new("validate-schema-unreadable-dir");
+            let bundle_dir = temp.child("docs");
+            let schema_dir = bundle_dir.join(".schema");
+            create_dir(&schema_dir);
+            write_file(&bundle_dir.join("index.md"), "# Bundle\n");
+            let _guard = UnreadableGuard::new(schema_dir.clone(), 0o700);
+
+            let bundle_str = bundle_dir.display().to_string();
+            let schema_str = schema_dir.display().to_string();
+            let output = run_validate_bundle(&bundle_dir);
+            assert_operational_error(&output, &[&bundle_str, &schema_str]);
+
+            let omitted = run_validate_omitted(&bundle_dir);
+            assert_operational_error(&omitted, &[".schema"]);
+        }
+
+        {
+            let temp = TempDir::new("validate-schema-unreadable-file");
+            let bundle_dir = temp.child("docs");
+            let locked_schema = bundle_dir.join(".schema/locked.json");
+            write_file(&bundle_dir.join("index.md"), "# Bundle\n");
+            write_file(&locked_schema, r#"{"x-okf-type":"Metric"}"#);
+            let _guard = UnreadableGuard::new(locked_schema.clone(), 0o600);
+
+            let bundle_str = bundle_dir.display().to_string();
+            let locked_str = locked_schema.display().to_string();
+            let output = run_validate_bundle(&bundle_dir);
+            assert_operational_error(&output, &[&bundle_str, &locked_str]);
+
+            let omitted = run_validate_omitted(&bundle_dir);
+            assert_operational_error(&omitted, &[".schema/locked.json"]);
+        }
+    }
+
+    // 3. Broken stdout pipe while emitting `.schema/` findings exits 2 without panicking.
+    {
+        let temp = TempDir::new("validate-schema-broken-stdout");
+        let bundle_dir = temp.child("docs");
+        write_file(
+            &bundle_dir.join(".schema/metric.json"),
+            r#"{"x-okf-type":"Metric","type":"object","required":["title"]}"#,
+        );
+        write_file(
+            &bundle_dir.join("concepts/metric.md"),
+            "---\ntype: Metric\n---\n",
+        );
+
+        let (reader, writer) = io::pipe().expect("OS pipe must be creatable");
+        drop(reader);
+
+        let raw = Command::new(OKFQ_BIN)
+            .args([
+                OsStr::new("validate"),
+                OsStr::new("--bundle"),
+                bundle_dir.as_os_str(),
+            ])
+            .stdout(Stdio::from(writer))
+            .stderr(Stdio::piped())
+            .output()
+            .expect("okfq binary must execute");
+
+        let output = CliOutput {
+            code: raw.status.code(),
+            stdout: String::from_utf8(raw.stdout).expect("stdout must be UTF-8"),
+            stderr: String::from_utf8(raw.stderr).expect("stderr must be UTF-8"),
+        };
+        assert_operational_error(&output, &["error: failed to write findings"]);
+        assert!(
+            !output.stderr.contains("panicked"),
+            "broken stdout must never panic: {:?}",
+            output.stderr
+        );
+    }
+}
+
+#[test]
+fn read_only_and_repeatable_execution_with_schema_leaves_bundle_unchanged() {
+    let temp = TempDir::new("validate-schema-repeatable");
+
+    // 1. Conformant bundle with `.schema/` (`validate -> validate`).
+    let clean_dir = temp.child("clean");
+    write_file(
+        &clean_dir.join(".schema/metric.json"),
+        r#"{"x-okf-type":"Metric","type":"object","required":["type","title"]}"#,
+    );
+    write_file(
+        &clean_dir.join("concepts/metric.md"),
+        "---\ntype: Metric\ntitle: Revenue\n---\n# Revenue\n",
+    );
+
+    let clean_before = fingerprint_tree(&clean_dir);
+    let first_clean = run_validate_bundle(&clean_dir);
+    let second_clean = run_validate_bundle(&clean_dir);
+    let third_clean = run_validate_omitted(&clean_dir);
+    let clean_after = fingerprint_tree(&clean_dir);
+
+    assert_no_findings(&first_clean);
+    assert_eq!(first_clean.code, second_clean.code);
+    assert_eq!(first_clean.stdout, second_clean.stdout);
+    assert_eq!(first_clean.stderr, second_clean.stderr);
+    assert_eq!(first_clean.code, third_clean.code);
+    assert_eq!(first_clean.stdout, third_clean.stdout);
+    assert_eq!(first_clean.stderr, third_clean.stderr);
+    assert_eq!(
+        clean_after, clean_before,
+        "okfq validate with .schema/ must leave conformant bundles unchanged"
+    );
+
+    // 2. Bundle with schema definition errors, frontmatter violations, unrepresentable YAML, and
+    //    OKF warnings (`validate -> validate`).
+    let mixed_dir = temp.child("mixed");
+    write_file(&mixed_dir.join(".schema/broken.json"), "{not json");
+    write_file(
+        &mixed_dir.join(".schema/metric.json"),
+        r#"{"x-okf-type":"Metric","type":"object","required":["title"]}"#,
+    );
+    write_file(&mixed_dir.join("README.md"), "# Plain readme\n");
+    write_file(
+        &mixed_dir.join("concepts/metric.md"),
+        "---\ntype: Metric\n---\n",
+    );
+    write_file(
+        &mixed_dir.join("concepts/unrep.md"),
+        "---\ntype: Metric\ntitle: Bad\nratio: .nan\n---\n",
+    );
+
+    let mixed_before = fingerprint_tree(&mixed_dir);
+    let first_mixed = run_validate_omitted(&mixed_dir);
+    let second_mixed = run_validate_omitted(&mixed_dir);
+    let third_mixed = run_validate_bundle(&mixed_dir);
+    let mixed_after = fingerprint_tree(&mixed_dir);
+
+    assert_errors_and_warnings(
+        &first_mixed,
+        &[
+            ".schema/broken.json: error: invalid JSON schema file: json:",
+            "README.md: warning: non-concept .md file: frontmatter:",
+            "concepts/metric.md: error: frontmatter schema violation: required:",
+            "concepts/unrep.md: error: unrepresentable YAML frontmatter value: ratio:",
+        ],
+    );
+    assert_eq!(first_mixed.code, second_mixed.code);
+    assert_eq!(first_mixed.stdout, second_mixed.stdout);
+    assert_eq!(first_mixed.stderr, second_mixed.stderr);
+    assert_eq!(first_mixed.code, third_mixed.code);
+    assert_eq!(first_mixed.stdout, third_mixed.stdout);
+    assert_eq!(first_mixed.stderr, third_mixed.stderr);
+    assert_eq!(
+        mixed_after, mixed_before,
+        "okfq validate with .schema/ must leave failing bundles unchanged across repeated runs"
+    );
+}
+
+fn populate_non_regression_bundle(bundle_dir: &Path) {
+    write_file(
+        &bundle_dir.join("index.md"),
+        "---\nokf_version: \"0.3\"\n---\n\n# Sample Bundle\n\nSee [Alpha](concepts/alpha.md) and [Beta](concepts/beta.md).\n",
+    );
+    write_file(
+        &bundle_dir.join("log.md"),
+        "# Log\n\n## 2026-12-12\n\nAdded [Alpha](concepts/alpha.md).\n",
+    );
+    write_file(
+        &bundle_dir.join("concepts/alpha.md"),
+        "\
+---
+type: Concept
+title: Alpha
+description: First concept.
+resource: /.schema/concept.json
+tags:
+  - core
+sources:
+  - resource: ./beta.md
+---
+
+# Alpha
+
+See [Beta](beta.md), [SchemaFile](../.schema/concept.json), and [SchemaDir](../.schema/).
+",
+    );
+    write_file(
+        &bundle_dir.join("concepts/beta.md"),
+        "\
+---
+type: Concept
+title: Beta
+description: Second concept.
+tags:
+  - core
+---
+
+# Beta
+
+See [Diagram](/assets/diagram.txt).
+",
+    );
+    write_file(&bundle_dir.join("assets/diagram.txt"), "diagram\n");
+}
+
+#[test]
+fn other_commands_produce_byte_identical_outputs_with_and_without_schema_dir() {
+    let temp = TempDir::new("validate-schema-non-regression");
+    let without_schema = temp.child("without-schema");
+    let with_schema = temp.child("with-schema");
+
+    populate_non_regression_bundle(&without_schema);
+    populate_non_regression_bundle(&with_schema);
+
+    // Populate `.schema/` with valid schema (intentionally triggering a `validate` violation on
+    // `concepts/alpha.md`), an invalid JSON schema file, a fake concept `.md` file with
+    // unformatted Markdown and an incoming link to `concepts/alpha.md`, an asset, nested files,
+    // a subdirectory `.schema/`, and external/looping symlinks.
+    write_file(
+        &with_schema.join(".schema/concept.json"),
+        r#"{"x-okf-type":"Concept","type":"object","required":["missing_required_field"]}"#,
+    );
+    write_file(&with_schema.join(".schema/broken.json"), "{not valid json");
+    write_file(
+        &with_schema.join(".schema/fake-concept.md"),
+        "\
+---
+type: Concept
+title: Fake Schema Concept
+tags:
+  - core
+---
+
+#   Unformatted Fake Schema Concept
+
+See [Alpha](../concepts/alpha.md).
+",
+    );
+    write_file(&with_schema.join(".schema/asset.png"), [0x89_u8, 0x50]);
+    write_file(&with_schema.join(".schema/nested/deep.json"), "{}\n");
+    write_file(&with_schema.join("concepts/.schema/sub.json"), "{}\n");
+
+    #[cfg(unix)]
+    {
+        let outside_dir = temp.child("outside");
+        write_file(&outside_dir.join("evil.json"), [0xff_u8, 0xfe]);
+        symlink(
+            outside_dir.join("evil.json"),
+            &with_schema.join(".schema/ext.json"),
+        );
+        symlink("loop.json", &with_schema.join(".schema/loop.json"));
+    }
+
+    // Confirm `.schema/` is genuinely active for `validate` on `with-schema` while `without-schema`
+    // passes `validate`.
+    assert_no_findings(&run_validate_bundle(&without_schema));
+    let validate_with = run_validate_bundle(&with_schema);
+    assert_conformance_errors(
+        &validate_with,
+        &[
+            ".schema/broken.json: error: invalid JSON schema file: json:",
+            "concepts/alpha.md: error: frontmatter schema violation: required:",
+            "concepts/beta.md: error: frontmatter schema violation: required:",
+        ],
+    );
+
+    let before_with_schema = fingerprint_tree(&with_schema);
+
+    let commands: [&[&str]; 15] = [
+        &["deadlinks"],
+        &["format", "--check"],
+        &["find"],
+        &["find", "--type", "Concept"],
+        &["find", "--tag", "core"],
+        &["find", "--match", "Fake"],
+        &["links", "concepts/alpha"],
+        &["links", "concepts/alpha", "--direction", "in"],
+        &["links", "concepts/alpha", "--direction", "out"],
+        &["links", "concepts/alpha", "--depth", "2"],
+        &["links", ".schema/fake-concept"],
+        &["toc"],
+        &["toc", "--depth", "0"],
+        &["toc", "concepts"],
+        &["toc", ".schema"],
+    ];
+
+    for cmd in commands {
+        // Explicit `--bundle <path>` comparison.
+        let mut args_without: Vec<&OsStr> = cmd.iter().map(OsStr::new).collect();
+        args_without.push(OsStr::new("--bundle"));
+        args_without.push(without_schema.as_os_str());
+
+        let mut args_with: Vec<&OsStr> = cmd.iter().map(OsStr::new).collect();
+        args_with.push(OsStr::new("--bundle"));
+        args_with.push(with_schema.as_os_str());
+
+        let out_without = run_okfq_raw(&args_without, None);
+        let out_with = run_okfq_raw(&args_with, None);
+        assert_eq!(
+            out_with, out_without,
+            "explicit --bundle output for {cmd:?} must be byte-identical with or without .schema/"
+        );
+
+        // Omitted `--bundle` (cwd) comparison.
+        let cwd_without = run_okfq_raw(cmd, Some(&without_schema));
+        let cwd_with = run_okfq_raw(cmd, Some(&with_schema));
+        assert_eq!(
+            cwd_with, cwd_without,
+            "omitted --bundle output for {cmd:?} must be byte-identical with or without .schema/"
+        );
+        assert_eq!(
+            cwd_with, out_with,
+            "omitted and explicit output for {cmd:?} must match byte-for-byte"
+        );
+    }
+
+    // Explicitly assert `.schema/` entries never appear as targets, concepts, or assets.
+    let deadlinks_out = run_okfq(
+        [
+            OsStr::new("deadlinks"),
+            OsStr::new("--bundle"),
+            with_schema.as_os_str(),
+        ],
+        None,
+    );
+    assert_eq!(deadlinks_out.code, Some(1));
+    assert!(
+        deadlinks_out
+            .stdout
+            .contains("concepts/alpha.md: resource: /.schema/concept.json")
+    );
+    assert!(
+        deadlinks_out
+            .stdout
+            .contains("concepts/alpha.md: markdown link: ../.schema/concept.json")
+    );
+    assert!(
+        deadlinks_out
+            .stdout
+            .contains("concepts/alpha.md: markdown link: ../.schema/")
+    );
+
+    let format_check_out = run_okfq(
+        [
+            OsStr::new("format"),
+            OsStr::new("--check"),
+            OsStr::new("--bundle"),
+            with_schema.as_os_str(),
+        ],
+        None,
+    );
+    assert_eq!(format_check_out.code, Some(0));
+    assert!(format_check_out.stdout.is_empty());
+
+    let find_fake = run_okfq(
+        [
+            OsStr::new("find"),
+            OsStr::new("--bundle"),
+            with_schema.as_os_str(),
+            OsStr::new("--match"),
+            OsStr::new("Fake"),
+        ],
+        None,
+    );
+    assert_eq!(find_fake.code, Some(0));
+    assert!(find_fake.stdout.is_empty());
+
+    let links_in = run_okfq(
+        [
+            OsStr::new("links"),
+            OsStr::new("--bundle"),
+            with_schema.as_os_str(),
+            OsStr::new("concepts/alpha"),
+            OsStr::new("--direction"),
+            OsStr::new("in"),
+        ],
+        None,
+    );
+    assert_eq!(links_in.code, Some(0));
+    assert!(links_in.stdout.is_empty());
+
+    let toc_out = run_okfq(
+        [
+            OsStr::new("toc"),
+            OsStr::new("--bundle"),
+            with_schema.as_os_str(),
+        ],
+        None,
+    );
+    assert_eq!(toc_out.code, Some(0));
+    assert!(!toc_out.stdout.contains(".schema"));
+    assert!(!toc_out.stdout.contains("Fake"));
+
+    let after_with_schema = fingerprint_tree(&with_schema);
+    assert_eq!(
+        after_with_schema, before_with_schema,
+        "all read-only commands must leave the bundle with .schema/ unchanged"
+    );
 }

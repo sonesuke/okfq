@@ -112,14 +112,14 @@ pub enum OperationalError {
         /// Underlying I/O error reported by the filesystem.
         source: io::Error,
     },
-    /// An in-bundle `.md` file could not be read.
+    /// An in-bundle `.md` file or bundle-root `.schema/*.json` file could not be read.
     FileUnreadable {
         /// Path of the file that could not be read, rooted at the caller-supplied `--bundle path`.
         path: PathBuf,
         /// Underlying I/O error reported by the filesystem.
         source: io::Error,
     },
-    /// An in-bundle `.md` file is not valid UTF-8.
+    /// An in-bundle `.md` file or bundle-root `.schema/*.json` file is not valid UTF-8.
     FileNotUtf8 {
         /// Path of the file that is not valid UTF-8, rooted at the caller-supplied `--bundle path`.
         path: PathBuf,
@@ -194,16 +194,12 @@ impl fmt::Display for OperationalError {
                 "cannot inspect directory entry '{}': {source}",
                 path.display()
             ),
-            Self::FileUnreadable { path, source } => write!(
-                f,
-                "cannot read Markdown file '{}': {source}",
-                path.display()
-            ),
-            Self::FileNotUtf8 { path, source } => write!(
-                f,
-                "Markdown file '{}' is not valid UTF-8: {source}",
-                path.display()
-            ),
+            Self::FileUnreadable { path, source } => {
+                write!(f, "cannot read file '{}': {source}", path.display())
+            }
+            Self::FileNotUtf8 { path, source } => {
+                write!(f, "file '{}' is not valid UTF-8: {source}", path.display())
+            }
             Self::WriteTargetRejected {
                 path,
                 reason,
@@ -318,11 +314,27 @@ mod tests {
                 true,
             ),
             (
+                OperationalError::FileUnreadable {
+                    path: PathBuf::from("./docs/.schema/metric.json"),
+                    source: io_err(),
+                },
+                "./docs/.schema/metric.json",
+                true,
+            ),
+            (
                 OperationalError::FileNotUtf8 {
                     path: PathBuf::from("./docs/bad.md"),
                     source: utf8_err,
                 },
                 "./docs/bad.md",
+                true,
+            ),
+            (
+                OperationalError::FileNotUtf8 {
+                    path: PathBuf::from("./docs/.schema/bad.json"),
+                    source: utf8_err,
+                },
+                "./docs/.schema/bad.json",
                 true,
             ),
             (

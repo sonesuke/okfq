@@ -30,9 +30,41 @@ pub fn is_markdown_path(bundle_relative_path: &str) -> bool {
     bundle_relative_path.ends_with(".md")
 }
 
+/// Returns `true` when `bundle_relative_path` ends with `.json` (case-sensitive).
+#[must_use]
+pub fn is_json_path(bundle_relative_path: &str) -> bool {
+    bundle_relative_path.ends_with(".json")
+}
+
+/// A direct `.json` file loaded from the bundle-root `.schema/` directory
+/// (`docs/behaviors/validate.md`, `docs/designs/bundle-root-path-isolation.md`).
+///
+/// Schema entries are stored separately from [`BundleSnapshot::directories`],
+/// [`BundleSnapshot::files`], [`BundleSnapshot::markdown_files`], and
+/// [`BundleSnapshot::external_symlinks`] so they are never treated as concepts, assets, reserved
+/// files, or link/path-field targets.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SchemaEntry {
+    /// Case-preserving bundle-relative path (for example `.schema/metric.json`).
+    pub path: String,
+    /// Raw UTF-8 contents of the `.schema/*.json` file.
+    pub content: String,
+}
+
+impl SchemaEntry {
+    /// Creates a new schema entry from a bundle-relative path and raw UTF-8 file contents.
+    #[must_use]
+    pub fn new(path: impl Into<String>, content: impl Into<String>) -> Self {
+        Self {
+            path: path.into(),
+            content: content.into(),
+        }
+    }
+}
+
 /// Case-preserving in-memory snapshot of an OKF bundle's directories, files,
-/// UTF-8 Markdown file contents, and external-target symbolic link paths, keyed by
-/// bundle-relative paths.
+/// UTF-8 Markdown file contents, external-target symbolic link paths, and optional
+/// bundle-root `.schema/*.json` entries, keyed by bundle-relative paths.
 ///
 /// Paths use forward-slash (`/`) separators without leading or trailing slashes.
 /// The empty path `""` denotes the bundle root directory itself.
@@ -42,6 +74,7 @@ pub struct BundleSnapshot {
     files: BTreeSet<String>,
     markdown_files: BTreeMap<String, String>,
     external_symlinks: BTreeSet<String>,
+    schema_entries: Vec<SchemaEntry>,
 }
 
 impl BundleSnapshot {
@@ -97,6 +130,37 @@ impl BundleSnapshot {
         self.external_symlinks.insert(normalized);
     }
 
+    /// Records a direct bundle-root `.schema/*.json` entry (case-preserving bundle-relative path
+    /// plus raw UTF-8 contents) in deterministic sorted path order.
+    ///
+    /// Schema entries are intentionally excluded from `directories`, `files`, `markdown_files`,
+    /// and `external_symlinks` so `.schema/` and its files are never treated as concepts, assets,
+    /// reserved files, or link/path-field targets.
+    pub fn insert_schema(&mut self, path: impl AsRef<str>, content: impl Into<String>) {
+        let Some(normalized) = normalize_snapshot_path(path.as_ref()) else {
+            return;
+        };
+        match self
+            .schema_entries
+            .binary_search_by(|entry| entry.path.as_str().cmp(normalized.as_str()))
+        {
+            Ok(idx) => {
+                if let Some(existing) = self.schema_entries.get_mut(idx) {
+                    existing.content = content.into();
+                }
+            }
+            Err(idx) => {
+                self.schema_entries.insert(
+                    idx,
+                    SchemaEntry {
+                        path: normalized,
+                        content: content.into(),
+                    },
+                );
+            }
+        }
+    }
+
     /// Returns all recorded bundle-relative directory paths in deterministic sorted order.
     #[must_use]
     pub fn directories(&self) -> &BTreeSet<String> {
@@ -122,6 +186,27 @@ impl BundleSnapshot {
     #[must_use]
     pub fn external_symlinks(&self) -> &BTreeSet<String> {
         &self.external_symlinks
+    }
+
+    /// Returns all recorded bundle-root `.schema/*.json` entries in deterministic sorted
+    /// bundle-relative path order.
+    ///
+    /// Empty for bundles without a bundle-root `.schema/` directory or without direct `.json`
+    /// files under `.schema/`.
+    #[must_use]
+    pub fn schema_entries(&self) -> &[SchemaEntry] {
+        &self.schema_entries
+    }
+
+    /// Returns the recorded `.schema` entry whose bundle-relative path matches `path`
+    /// case-sensitively, if present.
+    #[must_use]
+    pub fn schema_entry(&self, path: &str) -> Option<&SchemaEntry> {
+        let idx = self
+            .schema_entries
+            .binary_search_by(|entry| entry.path.as_str().cmp(path))
+            .ok()?;
+        self.schema_entries.get(idx)
     }
 
     /// Returns `true` when `path` matches a recorded external-target symbolic link path
@@ -208,8 +293,8 @@ fn normalize_snapshot_path(raw: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        BundleSnapshot, has_dot_path_segment, is_dot_path_segment, is_markdown_path,
-        is_reserved_filename,
+        BundleSnapshot, SchemaEntry, has_dot_path_segment, is_dot_path_segment, is_json_path,
+        is_markdown_path, is_reserved_filename,
     };
 
     #[test]
@@ -245,6 +330,18 @@ mod tests {
         assert!(is_markdown_path("a/b.md"));
         assert!(!is_markdown_path("a/b.MD"));
         assert!(!is_markdown_path("a/b.txt"));
+    }
+
+    #[test]
+    fn json_path_is_case_sensitive() {
+        assert!(is_json_path("metric.json"));
+        assert!(is_json_path(".schema/metric.json"));
+        assert!(is_json_path(".schema/Metric.v2.json"));
+        assert!(!is_json_path(".schema/metric.JSON"));
+        assert!(!is_json_path(".schema/metric.Json"));
+        assert!(!is_json_path(".schema/metric.json.bak"));
+        assert!(!is_json_path(".schema/README.txt"));
+        assert!(!is_json_path(""));
     }
 
     #[test]
@@ -310,5 +407,52 @@ mod tests {
         assert!(!snapshot.resolves_through_external_symlink("sub/ExtDir-other/nested.md"));
         assert!(!snapshot.resolves_through_external_symlink(".hidden/ext-in-dot"));
         assert!(!snapshot.resolves_through_external_symlink(".hidden/ext-in-dot/a.md"));
+    }
+
+    #[test]
+    fn snapshot_stores_schema_entries_sorted_case_preserving_and_isolated_from_bundle_targets() {
+        let mut snapshot = BundleSnapshot::new();
+        assert!(snapshot.schema_entries().is_empty());
+        assert_eq!(snapshot.schema_entry(".schema/metric.json"), None);
+
+        // Empty and slash-only paths are ignored.
+        snapshot.insert_schema("", "{}");
+        snapshot.insert_schema("/", "{}");
+        assert!(snapshot.schema_entries().is_empty());
+
+        // Out-of-order insertions sort deterministically by exact case-preserving path.
+        snapshot.insert_schema(".schema/b.json", "{\"x-okf-type\":\"B\"}\n");
+        snapshot.insert_schema("/.schema/a.json/", "{\"x-okf-type\":\"A\"}\n");
+        snapshot.insert_schema(".schema/Metric.json", "{\"x-okf-type\":\"Metric\"}\n");
+        // Inserting an existing exact path replaces its content without duplicating.
+        snapshot.insert_schema(".schema/a.json", "{\"x-okf-type\":\"A-updated\"}\n");
+
+        assert_eq!(
+            snapshot.schema_entries(),
+            &[
+                SchemaEntry::new(".schema/Metric.json", "{\"x-okf-type\":\"Metric\"}\n"),
+                SchemaEntry::new(".schema/a.json", "{\"x-okf-type\":\"A-updated\"}\n"),
+                SchemaEntry::new(".schema/b.json", "{\"x-okf-type\":\"B\"}\n"),
+            ]
+        );
+        assert_eq!(
+            snapshot.schema_entry(".schema/Metric.json"),
+            Some(&SchemaEntry::new(
+                ".schema/Metric.json",
+                "{\"x-okf-type\":\"Metric\"}\n"
+            ))
+        );
+        assert_eq!(snapshot.schema_entry(".schema/metric.json"), None);
+
+        // Schema entries never leak into directories, files, markdown_files, or external_symlinks.
+        assert!(snapshot.directories().is_empty());
+        assert!(snapshot.files().is_empty());
+        assert!(snapshot.markdown_files().is_empty());
+        assert!(snapshot.external_symlinks().is_empty());
+        assert!(!snapshot.contains_directory(".schema"));
+        assert!(!snapshot.contains_file(".schema/a.json"));
+        assert!(!snapshot.has_target(".schema", true));
+        assert!(!snapshot.has_target(".schema/a.json", false));
+        assert!(!snapshot.resolves_through_external_symlink(".schema/a.json"));
     }
 }

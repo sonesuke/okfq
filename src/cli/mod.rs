@@ -863,6 +863,98 @@ mod tests {
     }
 
     #[test]
+    fn validate_maps_schema_errors_coexisting_warnings_and_broken_stdout() {
+        let temp = TempTestDir(
+            std::env::temp_dir().join(format!("okfq-cli-validate-schema-{}", std::process::id())),
+        );
+        let warn_only_dir = temp.0.join("schema-warn-only");
+        let mixed_dir = temp.0.join("schema-errors-and-warnings");
+        std::fs::create_dir_all(warn_only_dir.join(".schema"))
+            .expect("warn_only .schema dir creatable");
+        std::fs::create_dir_all(mixed_dir.join(".schema")).expect("mixed .schema dir creatable");
+
+        let metric_schema =
+            r#"{"x-okf-type":"Metric","type":"object","required":["title","tags"]}"#;
+        std::fs::write(warn_only_dir.join(".schema/metric.json"), metric_schema)
+            .expect("metric schema writable");
+        std::fs::write(
+            warn_only_dir.join("metric.md"),
+            "---\ntype: Metric\ntitle: Revenue\ntags:\n  - finance\nstatus: archived\n---\n",
+        )
+        .expect("conforming metric writable");
+
+        std::fs::write(mixed_dir.join(".schema/metric.json"), metric_schema)
+            .expect("mixed metric schema writable");
+        std::fs::write(mixed_dir.join(".schema/broken.json"), "{not valid json")
+            .expect("broken schema writable");
+        std::fs::write(mixed_dir.join("README.md"), "# Non-concept\n")
+            .expect("readme fixture writable");
+        std::fs::write(
+            mixed_dir.join("bad-metric.md"),
+            "---\ntype: Metric\ntags: finance\nstatus: archived\n---\n",
+        )
+        .expect("violating metric writable");
+        std::fs::write(
+            mixed_dir.join("unrep.md"),
+            "---\ntype: Metric\ntitle: Ratio\ntags:\n  - kpi\nratio: .nan\n---\n",
+        )
+        .expect("unrepresentable metric writable");
+
+        // Valid schema + OKF warning only still exits 0.
+        let mut warn_out = Vec::new();
+        let mut warn_err = Vec::new();
+        let warn_code = run_with_cwd(
+            os_args(&["okfq", "validate"]),
+            || Ok(warn_only_dir),
+            &mut warn_out,
+            &mut warn_err,
+        )
+        .expect("writing warnings must succeed");
+        assert_eq!(warn_code, ExitCode::from(EXIT_OK));
+        assert!(warn_err.is_empty());
+        let warn_text = String::from_utf8(warn_out).expect("UTF-8 stdout");
+        assert!(warn_text.contains("metric.md: warning: unknown vocabulary value: status:"));
+        assert!(!warn_text.contains(": error:"));
+
+        // Schema definition error + frontmatter violation + unrepresentable YAML + OKF warnings
+        // exit 1 with all findings rendered on stdout and empty stderr.
+        let mut mixed_out = Vec::new();
+        let mut mixed_err = Vec::new();
+        let mixed_code = run_with_cwd(
+            os_args(&["okfq", "validate"]),
+            || Ok(mixed_dir.clone()),
+            &mut mixed_out,
+            &mut mixed_err,
+        )
+        .expect("writing mixed schema findings must succeed");
+        assert_eq!(mixed_code, ExitCode::from(EXIT_FINDINGS));
+        assert!(mixed_err.is_empty());
+        let mixed_text = String::from_utf8(mixed_out).expect("UTF-8 stdout");
+        assert!(mixed_text.contains(".schema/broken.json: error: invalid JSON schema file: json:"));
+        assert!(mixed_text.contains("README.md: warning: non-concept .md file: frontmatter:"));
+        assert!(mixed_text.contains("bad-metric.md: warning: unknown vocabulary value: status:"));
+        assert!(
+            mixed_text.contains("bad-metric.md: error: frontmatter schema violation: required:")
+        );
+        assert!(mixed_text.contains(".schema/metric.json"));
+        assert!(
+            mixed_text.contains("unrep.md: error: unrepresentable YAML frontmatter value: ratio:")
+        );
+
+        // Broken stdout while emitting schema findings reports operational error (exit 2).
+        let mut broken_err = Vec::new();
+        let broken_code = run_with_cwd(
+            os_args(&["okfq", "validate"]),
+            || Ok(mixed_dir),
+            &mut FailingWriter,
+            &mut broken_err,
+        )
+        .expect("writing broken-stdout diagnostic must succeed");
+        assert_eq!(broken_code, ExitCode::from(EXIT_OPERATIONAL_ERROR));
+        assert!(String::from_utf8_lossy(&broken_err).contains("broken pipe"));
+    }
+
+    #[test]
     fn format_check_reports_sorted_unformatted_and_errors_without_writing_and_write_updates_valid_only()
      {
         let temp = TempTestDir(
