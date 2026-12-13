@@ -1,10 +1,10 @@
 ---
-type: Constraint
+type: Rule
 title: Repository Governance
-description: Fixed repository-local governance, trusted-author intake policy, single-repository OpenTofu self-management, and Nix binary cache signing-key constraints for sonesuke/okfq.
+description: Operations rule fixing the solo-maintainer model, trusted-author intake policy, main branch protection, repository settings, security controls, single-repository OpenTofu self-management, and Nix binary cache signing-key management for sonesuke/okfq.
 tags:
-  - constraint
-  - local
+  - okfq
+  - operations-rule
   - governance
   - intake
   - github
@@ -15,9 +15,9 @@ tags:
 
 # Repository Governance
 
-## Constraint
+## Rule
 
-`sonesuke/okfq` operates under fixed repository-local governance and single-repository OpenTofu self-management constraints across its solo-maintainer model, trusted-author intake policy, `main` branch protection, repository settings and hygiene, security and supply-chain controls, single-repository OpenTofu self-management, and Nix binary cache signing-key management.
+This is an operations rule. `sonesuke/okfq` operates under fixed repository-local governance and single-repository OpenTofu self-management constraints across its solo-maintainer model, trusted-author intake policy, `main` branch protection, repository settings and hygiene, security and supply-chain controls, single-repository OpenTofu self-management, and Nix binary cache signing-key management.
 
 ### Solo-maintainer model
 
@@ -70,3 +70,9 @@ The `main` branch is protected by an active GitHub repository ruleset named `mai
 - **Sole out-of-state repository secret:** `NIX_SIGNING_KEY` is the only secret outside `bootstrap/terraform.tfstate`; it is stored once as a repository Actions secret and is never committed to Git or recorded in OpenTofu state.
 - **Key generation and public key publication:** The signing key is created with `nix key generate-secret --key-name okfq-1` and stored once as the `NIX_SIGNING_KEY` repository Actions secret; `flake.nix` (`nixConfig.extra-trusted-public-keys`) is the single source of truth for the published public key(s).
 - **Key rotation:** Rotation is performed by generating `okfq-2` (`nix key generate-secret --key-name okfq-2`), replacing the `NIX_SIGNING_KEY` repository Actions secret, and updating `nixConfig.extra-trusted-public-keys` in `flake.nix`.
+
+## Judgment
+
+This rule stands on judgment alone: no requirement in the behavior documents or the OKF v0.3 conformance constraint fixes how the repository is governed.
+
+`sonesuke/okfq` has one maintainer, so verification is delegated to automated CI (`Build & Verify`, CodeQL, Dependabot) and the `main` ruleset requires that CI to pass with signed commits instead of an approving review that the owner cannot give. The trusted-author policy exists because every repository role is an agent that reads Issues and Pull Requests as instructions; restricting intake to the owner and two GitHub bots keeps untrusted text from being acted on. `main` protection (Pull Request gate, linear history, no bypass) makes every change enter through a reviewable Pull Request whose checks ran against up-to-date `main`. The repository settings keep the repository small to operate (no Projects, Wiki, Discussions, Pages, merge commits; automatic branch deletion). OpenTofu under `bootstrap/` manages only this repository so that the GitHub configuration is versioned, reviewable, and reproducible alongside the code, with state and lockfile in Git and credentials supplied at apply time so that no secret is stored. `NIX_SIGNING_KEY` stays out of Git and OpenTofu state because it is a signing secret; `flake.nix` holds only the public key, which is the single source of truth for cache clients. The formatting and linting gates (`nixfmt`, `statix`, `deadnix`, `actionlint`, `tofu fmt`, `tflint`) are in CI so that the Nix, workflow, and OpenTofu sources obey the same mechanical checks as the Rust source.
