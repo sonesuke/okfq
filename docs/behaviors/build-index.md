@@ -80,7 +80,7 @@ tags:
   - Each indexed field (`title`, Markdown headings, and Markdown body) is stored in both Japanese (`vaporetto` tokenizer) and English (`en_stem` tokenizer) fields indexed with BM25 scoring.
   - Field weights (`3.0` for frontmatter `title`, `2.0` for ATX headings `#`–`######`, `1.0` for Markdown body) multiply the field-level BM25 contribution so that `title` matches outrank heading matches, which outrank body matches.
 - Index storage (XDG Base Directory):
-  - The index is written under the platform cache directory resolved via the `directories` crate's `ProjectDirs` (`cache_dir()`): `$XDG_CACHE_HOME/okfq/index/<bundle-key>/` on Linux (defaulting to `~/.cache/okfq/index/<bundle-key>/`) and `~/Library/Caches/sonesuke.okfq/Index/<bundle-key>/` on macOS.
+  - The index is written under the platform cache directory resolved via the `etcetera` crate's native app strategy (`choose_native_strategy` with `AppStrategyArgs { top_level_domain: "org", author: "sonesuke", app_name: "okfq" }` `cache_dir()`): `$XDG_CACHE_HOME/okfq/index/<bundle-key>/` on Linux (defaulting to `~/.cache/okfq/index/<bundle-key>/`) and `~/Library/Caches/org.sonesuke.okfq/index/<bundle-key>/` on macOS.
   - `<bundle-key>` is derived deterministically from the canonical bundle root path (for example, the first 16 hex characters of the SHA-256 of the canonical absolute path) so the same canonical bundle always maps to the same index directory and different bundles never collide.
 - Build and freshness behavior:
   - `okfq index` scans the bundle and (re)builds the index from scratch, replacing any existing index for `<bundle-key>`.
