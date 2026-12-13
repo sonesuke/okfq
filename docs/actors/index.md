@@ -1,3 +1,3 @@
 # Actors
 
-* [Developer](developer.md) - A human developer who uses okfq to check an OKF bundle.
+* [Developer](developer.md) - Actor kind for a human developer who uses okfq from a command-line shell against an OKF bundle.
