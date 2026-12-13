@@ -250,10 +250,21 @@ fn parse_result_lines(stdout: &str) -> Vec<(&str, &str)> {
                 !snippet.is_empty() && !snippet.contains('\t'),
                 "snippet must be normalized non-empty single line: {snippet:?}"
             );
+            // Verify every `:` in the text-mode snippet is escaped as `\:`.
+            let bytes = snippet.as_bytes();
+            for (idx, &b) in bytes.iter().enumerate() {
+                if b == b':' {
+                    assert!(
+                        idx > 0 && bytes[idx - 1] == b'\\',
+                        "unescaped ':' found inside text-mode snippet: {snippet:?}"
+                    );
+                }
+            }
+            let unescaped_snippet = snippet.replace("\\:", ":");
             assert!(
-                display_width(snippet) <= DEFAULT_SNIPPET_MAX_COLUMNS,
+                display_width(&unescaped_snippet) <= DEFAULT_SNIPPET_MAX_COLUMNS,
                 "snippet exceeded 120 UAX #11 columns (got {}): {snippet:?}",
-                display_width(snippet)
+                display_width(&unescaped_snippet)
             );
             (path, snippet)
         })
@@ -1965,4 +1976,197 @@ fn linux_search_honors_xdg_cache_home_and_home_cache_fallback() {
     );
     let rel_stdout = String::from_utf8(search_rel.stdout).expect("stdout UTF-8");
     assert_eq!(rel_stdout, xdg_stdout);
+}
+
+#[test]
+fn format_json_fixture_colon_escaping_stale_index_and_structured_errors() {
+    let temp = TempDir::new("search-json-fixture");
+    let cache = IsolatedCache::new(&temp);
+    let bundle_dir = temp.child("bundle");
+    write_file(
+        &bundle_dir.join("colon.md"),
+        "---\ntype: Concept\ntitle: Colon Escaping\n---\n\nVerify pair x:y and label: detail in text vs json.\n",
+    );
+    write_file(
+        &bundle_dir.join("ja.md"),
+        "---\ntype: Concept\ntitle: 検索ガイド\n---\n\n日本語の検索エンジンの仕様を確認します。\n",
+    );
+    let canonical = fs::canonicalize(&bundle_dir).expect("bundle canonicalizes");
+    let expected_key = derive_bundle_key(&BundleRoot::new(&bundle_dir).expect("bundle root"));
+
+    // 1. Absent index in JSON mode -> exit 2, empty stdout, structured JSON error with index_absent.
+    let absent_json = run_okfq(
+        [
+            OsStr::new("search"),
+            OsStr::new("--format"),
+            OsStr::new("json"),
+            bundle_dir.as_os_str(),
+            OsStr::new("detail"),
+        ],
+        None,
+        &cache,
+    );
+    assert_eq!(absent_json.code, Some(2));
+    assert!(absent_json.stdout.is_empty());
+    assert_eq!(absent_json.stderr.lines().count(), 1);
+    let absent_val: serde_json::Value =
+        serde_json::from_str(&absent_json.stderr).expect("valid absent index JSON error");
+    assert_eq!(absent_val["schema"], 1);
+    assert_eq!(absent_val["command"], "search");
+    assert_eq!(absent_val["status"], "error");
+    assert_eq!(absent_val["error"]["kind"], "index_absent");
+    assert!(absent_val["error"]["path"].is_string());
+
+    // 2. Build index, run text vs json: colon escaped as `\:` in text, raw `:` in json.
+    build_bundle_index(&bundle_dir, &cache);
+    let text_out = run_okfq(
+        [
+            OsStr::new("search"),
+            bundle_dir.as_os_str(),
+            OsStr::new("detail"),
+            OsStr::new("--format"),
+            OsStr::new("text"),
+        ],
+        None,
+        &cache,
+    );
+    let json_out = run_okfq(
+        [
+            OsStr::new("search"),
+            bundle_dir.as_os_str(),
+            OsStr::new("detail"),
+            OsStr::new("--format"),
+            OsStr::new("json"),
+        ],
+        None,
+        &cache,
+    );
+    assert_eq!(text_out.code, Some(0));
+    assert_eq!(json_out.code, Some(0));
+    assert_eq!(
+        text_out.stderr,
+        "okfq search: 1 results (index: up to date)\n"
+    );
+    assert_eq!(json_out.stderr, text_out.stderr);
+    let text_hits = parse_result_lines(&text_out.stdout);
+    assert_eq!(text_hits.len(), 1);
+    assert_eq!(text_hits[0].0, "colon.md");
+    assert!(
+        text_hits[0].1.contains("x\\:y") && text_hits[0].1.contains("label\\: detail"),
+        "text snippet must escape ':' as '\\:': {:?}",
+        text_hits[0].1
+    );
+
+    assert!(json_out.stdout.ends_with('\n') && !json_out.stdout.contains('\r'));
+    assert_eq!(json_out.stdout.lines().count(), 1);
+    let val: serde_json::Value = serde_json::from_str(&json_out.stdout).expect("valid search JSON");
+    assert_eq!(val.as_object().expect("object").len(), 6);
+    assert_eq!(val["schema"], 1);
+    assert_eq!(val["command"], "search");
+    assert_eq!(val["bundle"], canonical.to_string_lossy().as_ref());
+    assert_eq!(val["status"], "ok");
+    assert_eq!(val["index"]["state"], "up to date");
+    assert_eq!(val["index"]["bundle_key"], expected_key);
+    let results = val["results"].as_array().expect("results array");
+    assert_eq!(results.len(), text_hits.len());
+    let first = results[0].as_object().expect("result object");
+    assert_eq!(first.len(), 3);
+    assert_eq!(first["path"], "colon.md");
+    assert!(first["score"].as_f64().expect("numeric score") > 0.0);
+    let json_snippet = first["snippet"].as_str().expect("snippet string");
+    assert!(
+        json_snippet.contains("x:y")
+            && json_snippet.contains("label: detail")
+            && !json_snippet.contains("\\:"),
+        "JSON snippet must stay raw unescaped: {json_snippet:?}"
+    );
+    assert_eq!(text_hits[0].1.replace("\\:", ":"), json_snippet);
+
+    // 3. Stale index in JSON mode: index.state = "stale", stderr carries notice + summary,
+    //    `--quiet` empties stderr.
+    write_file(
+        &bundle_dir.join("added.md"),
+        "---\ntype: Concept\ntitle: Added\n---\n\nTriggers staleness.\n",
+    );
+    let stale_json = run_okfq(
+        [
+            OsStr::new("search"),
+            bundle_dir.as_os_str(),
+            OsStr::new("検索"),
+            OsStr::new("--format=json"),
+        ],
+        None,
+        &cache,
+    );
+    assert_eq!(stale_json.code, Some(0));
+    assert_stale_stderr(&stale_json.stderr, 1);
+    let stale_val: serde_json::Value =
+        serde_json::from_str(&stale_json.stdout).expect("valid stale search JSON");
+    assert_eq!(stale_val["index"]["state"], "stale");
+    assert_eq!(stale_val["index"]["bundle_key"], expected_key);
+    assert_eq!(stale_val["results"].as_array().expect("results").len(), 1);
+    assert_eq!(stale_val["results"][0]["path"], "ja.md");
+
+    let stale_quiet = run_okfq(
+        [
+            OsStr::new("search"),
+            bundle_dir.as_os_str(),
+            OsStr::new("検索"),
+            OsStr::new("--format"),
+            OsStr::new("json"),
+            OsStr::new("--quiet"),
+        ],
+        None,
+        &cache,
+    );
+    assert_eq!(stale_quiet.code, Some(0));
+    assert_eq!(stale_quiet.stdout, stale_json.stdout);
+    assert!(stale_quiet.stderr.is_empty());
+
+    // 4. Usage error & missing path in JSON mode, plus invalid `--format yaml`.
+    let missing_query = run_okfq(["search", "--format", "json"], None, &cache);
+    assert_eq!(missing_query.code, Some(2));
+    assert!(missing_query.stdout.is_empty());
+    let usage_val: serde_json::Value =
+        serde_json::from_str(&missing_query.stderr).expect("valid search usage JSON error");
+    assert_eq!(usage_val["schema"], 1);
+    assert_eq!(usage_val["command"], "search");
+    assert_eq!(usage_val["status"], "error");
+    assert_eq!(usage_val["error"]["kind"], "usage");
+
+    let missing_dir = temp.child("missing");
+    let missing_bundle = run_okfq(
+        [
+            OsStr::new("search"),
+            OsStr::new("--format"),
+            OsStr::new("json"),
+            missing_dir.as_os_str(),
+            OsStr::new("query"),
+        ],
+        None,
+        &cache,
+    );
+    assert_eq!(missing_bundle.code, Some(2));
+    assert!(missing_bundle.stdout.is_empty());
+    let bundle_err: serde_json::Value =
+        serde_json::from_str(&missing_bundle.stderr).expect("valid missing bundle JSON error");
+    assert_eq!(bundle_err["error"]["kind"], "bundle_not_found");
+    assert_eq!(
+        bundle_err["error"]["path"],
+        missing_dir.to_string_lossy().as_ref()
+    );
+
+    let bad_fmt = run_okfq(
+        [
+            OsStr::new("search"),
+            bundle_dir.as_os_str(),
+            OsStr::new("detail"),
+            OsStr::new("--format"),
+            OsStr::new("yaml"),
+        ],
+        None,
+        &cache,
+    );
+    assert_operational_error(&bad_fmt, &["invalid --format value 'yaml'", "okfq help"]);
+    assert_eq!(bad_fmt.stderr.lines().count(), 2);
 }

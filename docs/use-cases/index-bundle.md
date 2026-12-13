@@ -26,7 +26,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`build-index`](
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`build-index`](../behaviors/build-index.md) with `index options` = `default`.
+  1. `alice` runs [`build-index`](../behaviors/build-index.md) with `index options` = `default`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `mixed-language concepts (index up to date)`
@@ -44,7 +44,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`build-index`](
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`build-index`](../behaviors/build-index.md) with `index options` = `default`.
+  1. `alice` runs [`build-index`](../behaviors/build-index.md) with `index options` = `default`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `mixed-language concepts (index up to date)`
@@ -62,8 +62,8 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`build-index`](
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`build-index`](../behaviors/build-index.md) with `index options` = `default`.
-  2. `bob` ([`Developer`](../actors/developer.md)) runs [`build-index`](../behaviors/build-index.md) with `index options` = `default`.
+  1. `alice` runs [`build-index`](../behaviors/build-index.md) with `index options` = `default`, `--format` = `text`.
+  2. `bob` ([`Developer`](../actors/developer.md)) runs [`build-index`](../behaviors/build-index.md) with `index options` = `default`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `mixed-language concepts (index up to date)`
@@ -81,7 +81,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`build-index`](
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`build-index`](../behaviors/build-index.md) with `index options` = `default`.
+  1. `alice` runs [`build-index`](../behaviors/build-index.md) with `index options` = `default`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `mixed-language concepts (index up to date)`
@@ -99,7 +99,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`build-index`](
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`build-index`](../behaviors/build-index.md) with `index options` = `--force`.
+  1. `alice` runs [`build-index`](../behaviors/build-index.md) with `index options` = `--force`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `mixed-language concepts (index up to date)`
@@ -117,13 +117,31 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`build-index`](
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`build-index`](../behaviors/build-index.md) with `index options` = `--quiet`.
+  1. `alice` runs [`build-index`](../behaviors/build-index.md) with `index options` = `--quiet`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `mixed-language concepts (index up to date)`
   - `exit status` = `0`
   - `standard output` = `index built summary`
   - `standard error` = `empty`
+
+### Build an index and emit a JSON report with `--format json`
+
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `mixed-language concepts (index absent)`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`build-index`](../behaviors/build-index.md) with `index options` = `default`, `--format` = `json`.
+- **Expected ending state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `mixed-language concepts (index up to date)`
+  - `exit status` = `0`
+  - `standard output` = `JSON report`
+  - `standard error` = `summary line`
 
 ### Build an index for an empty bundle
 
@@ -135,7 +153,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`build-index`](
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`build-index`](../behaviors/build-index.md) with `index options` = `default`.
+  1. `alice` runs [`build-index`](../behaviors/build-index.md) with `index options` = `default`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `empty bundle (index up to date)`
@@ -153,7 +171,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`build-index`](
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`build-index`](../behaviors/build-index.md) with `index options` = `default`.
+  1. `alice` runs [`build-index`](../behaviors/build-index.md) with `index options` = `default`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `concepts with dot-path and .schema/ (index up to date)`
@@ -171,7 +189,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`build-index`](
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`build-index`](../behaviors/build-index.md) with `index options` = `default`.
+  1. `alice` runs [`build-index`](../behaviors/build-index.md) with `index options` = `default`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `positional existing directory`
   - `bundle content` = `mixed-language concepts (index up to date)`
@@ -189,7 +207,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`build-index`](
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`build-index`](../behaviors/build-index.md) with `index options` = `default`.
+  1. `alice` runs [`build-index`](../behaviors/build-index.md) with `index options` = `default`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `omitted`
   - `bundle content` = `mixed-language concepts (index up to date)`
@@ -207,7 +225,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`build-index`](
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`build-index`](../behaviors/build-index.md) with `index options` = `default`.
+  1. `alice` runs [`build-index`](../behaviors/build-index.md) with `index options` = `default`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `mixed-language concepts (index inaccessible)`
@@ -225,7 +243,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`build-index`](
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`build-index`](../behaviors/build-index.md) with `index options` = `default`.
+  1. `alice` runs [`build-index`](../behaviors/build-index.md) with `index options` = `default`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `unreadable bundle or file (index up to date)`
@@ -243,7 +261,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`build-index`](
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`build-index`](../behaviors/build-index.md) with `index options` = `invalid usage`.
+  1. `alice` runs [`build-index`](../behaviors/build-index.md) with `index options` = `invalid usage`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `not applicable`
@@ -261,7 +279,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`build-index`](
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`build-index`](../behaviors/build-index.md) with `index options` = `not applicable`.
+  1. `alice` runs [`build-index`](../behaviors/build-index.md) with `index options` = `not applicable`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `missing path`
   - `bundle content` = `not applicable`

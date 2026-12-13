@@ -1980,3 +1980,126 @@ fn quiet_suppresses_summary_and_absent_filter_notes_while_preserving_results_and
         assert_eq!(out.stderr.lines().count(), 2);
     }
 }
+
+#[test]
+fn format_json_fixture_round_trips_paths_and_list_types_and_emits_structured_errors() {
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let docs_canonical = std::fs::canonicalize(repo_root.join("docs")).expect("docs canonicalizes");
+
+    // 1. Path mode: text↔json count round-trip + exact keys.
+    let text_out = run_okfq(["find", "docs", "--type", "Behavior"], Some(&repo_root));
+    let json_out = run_okfq(
+        ["find", "docs", "--type", "Behavior", "--format", "json"],
+        Some(&repo_root),
+    );
+    assert_eq!(text_out.code, Some(0));
+    assert_eq!(json_out.code, Some(0));
+    assert_eq!(json_out.stderr, text_out.stderr);
+    assert!(json_out.stdout.ends_with('\n') && !json_out.stdout.contains('\r'));
+    assert_eq!(json_out.stdout.lines().count(), 1);
+    let val: serde_json::Value = serde_json::from_str(&json_out.stdout).expect("valid find JSON");
+    assert_eq!(val.as_object().expect("object").len(), 5);
+    assert_eq!(val["schema"], 1);
+    assert_eq!(val["command"], "find");
+    assert_eq!(val["bundle"], docs_canonical.to_string_lossy().as_ref());
+    assert_eq!(val["status"], "ok");
+    let results = val["results"].as_array().expect("results array");
+    let text_lines: Vec<&str> = text_out.stdout.lines().collect();
+    assert_eq!(results.len(), text_lines.len());
+    for (item, expected_path) in results.iter().zip(text_lines.iter()) {
+        let obj = item.as_object().expect("result object");
+        assert_eq!(obj.len(), 1);
+        assert_eq!(obj["path"], *expected_path);
+    }
+
+    // 2. `--list-types --format json`: {"type", "count"} items matching text lines.
+    let types_text = run_okfq(["find", "docs", "--list-types"], Some(&repo_root));
+    let types_json = run_okfq(
+        ["find", "docs", "--list-types", "--format=json"],
+        Some(&repo_root),
+    );
+    assert_eq!(types_text.code, Some(0));
+    assert_eq!(types_json.code, Some(0));
+    assert_eq!(types_json.stderr, types_text.stderr);
+    let types_val: serde_json::Value =
+        serde_json::from_str(&types_json.stdout).expect("valid find --list-types JSON");
+    let type_results = types_val["results"].as_array().expect("type results");
+    assert_eq!(type_results.len(), types_text.stdout.lines().count());
+    for item in type_results {
+        let obj = item.as_object().expect("type count object");
+        assert_eq!(obj.len(), 2);
+        assert!(obj["type"].is_string());
+        assert!(obj["count"].as_u64().expect("integer count") >= 1);
+    }
+
+    // 3. Absent filter value emits note + summary on stderr in JSON mode, suppressed by `--quiet`.
+    let absent_json = run_okfq(
+        ["find", "docs", "--type", "NoSuchType", "--format", "json"],
+        Some(&repo_root),
+    );
+    assert_eq!(absent_json.code, Some(0));
+    let absent_val: serde_json::Value =
+        serde_json::from_str(&absent_json.stdout).expect("valid zero-match JSON");
+    assert_eq!(absent_val["results"], serde_json::json!([]));
+    assert!(
+        absent_json
+            .stderr
+            .contains("note: no concept has type 'NoSuchType'")
+    );
+    assert!(absent_json.stderr.ends_with("okfq find: 0 results\n"));
+
+    let absent_quiet = run_okfq(
+        [
+            "find",
+            "docs",
+            "--type",
+            "NoSuchType",
+            "--format",
+            "json",
+            "--quiet",
+        ],
+        Some(&repo_root),
+    );
+    assert_eq!(absent_quiet.code, Some(0));
+    assert_eq!(absent_quiet.stdout, absent_json.stdout);
+    assert!(absent_quiet.stderr.is_empty());
+
+    // 4. Structured stderr JSON errors for query, usage, and missing path.
+    let bad_trust = run_okfq(
+        ["find", "docs", "--trust", "invalid", "--format", "json"],
+        Some(&repo_root),
+    );
+    assert_eq!(bad_trust.code, Some(2));
+    assert!(bad_trust.stdout.is_empty());
+    let err_val: serde_json::Value =
+        serde_json::from_str(&bad_trust.stderr).expect("valid find query JSON error");
+    assert_eq!(err_val["schema"], 1);
+    assert_eq!(err_val["command"], "find");
+    assert_eq!(err_val["status"], "error");
+    assert_eq!(err_val["error"]["kind"], "invalid_query");
+
+    let temp = TempDir::new("find-json-missing");
+    let missing = temp.child("missing");
+    let missing_json = run_okfq(
+        [
+            OsStr::new("find"),
+            OsStr::new("--format"),
+            OsStr::new("json"),
+            missing.as_os_str(),
+        ],
+        None,
+    );
+    assert_eq!(missing_json.code, Some(2));
+    assert!(missing_json.stdout.is_empty());
+    let missing_val: serde_json::Value =
+        serde_json::from_str(&missing_json.stderr).expect("valid missing bundle JSON error");
+    assert_eq!(missing_val["error"]["kind"], "bundle_not_found");
+    assert_eq!(
+        missing_val["error"]["path"],
+        missing.to_string_lossy().as_ref()
+    );
+
+    let bad_fmt = run_okfq(["find", "docs", "--format", "yaml"], Some(&repo_root));
+    assert_operational_error(&bad_fmt, &["invalid --format value 'yaml'", "okfq help"]);
+    assert_eq!(bad_fmt.stderr.lines().count(), 2);
+}

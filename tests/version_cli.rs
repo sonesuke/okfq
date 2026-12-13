@@ -737,3 +737,29 @@ fn other_subcommands_do_not_regress_and_preserve_version_tokens_in_flag_values()
     assert_eq!(match_out.stdout, "cli.md\n");
     assert_eq!(match_out.stderr, "okfq find: 1 results\n");
 }
+
+#[test]
+fn version_rejects_format_flag_with_two_line_diagnostic() {
+    for argv in [
+        vec!["version", "--format", "json"],
+        vec!["version", "--format=json"],
+        vec!["version", "--format", "text"],
+        vec!["--version", "--format", "json"],
+        vec!["-V", "--format", "json"],
+        vec!["version", "--help", "--format", "json"],
+    ] {
+        let out = run_okfq(argv.clone(), None);
+        assert_eq!(out.code, Some(2), "{argv:?} must exit 2");
+        assert!(out.stdout.is_empty(), "{argv:?} must leave stdout empty");
+        assert_eq!(
+            out.stderr.lines().count(),
+            2,
+            "{argv:?} must emit two-line diagnostic on stderr: {:?}",
+            out.stderr
+        );
+        assert!(out.stderr.contains("error: unexpected argument '--format"));
+        assert!(out.stderr.contains(
+            "Run 'okfq help' for the full synopsis, or 'okfq help <subcommand>' for details."
+        ));
+    }
+}

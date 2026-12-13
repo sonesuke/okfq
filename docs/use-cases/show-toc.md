@@ -24,7 +24,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`toc`](../behav
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`toc`](../behaviors/toc.md) with `toc options` = `default`, `<subdir>` = `omitted`.
+  1. `alice` runs [`toc`](../behaviors/toc.md) with `toc options` = `default`, `<subdir>` = `omitted`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `nested hierarchy`
@@ -42,7 +42,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`toc`](../behav
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`toc`](../behaviors/toc.md) with `toc options` = `default`, `<subdir>` = `omitted`.
+  1. `alice` runs [`toc`](../behaviors/toc.md) with `toc options` = `default`, `<subdir>` = `omitted`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `concepts without title or description`
@@ -60,7 +60,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`toc`](../behav
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`toc`](../behaviors/toc.md) with `toc options` = `default`, `<subdir>` = `omitted`.
+  1. `alice` runs [`toc`](../behaviors/toc.md) with `toc options` = `default`, `<subdir>` = `omitted`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `concept-free subdirectories only`
@@ -78,7 +78,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`toc`](../behav
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`toc`](../behaviors/toc.md) with `toc options` = `default`, `<subdir>` = `existing subdirectory`.
+  1. `alice` runs [`toc`](../behaviors/toc.md) with `toc options` = `default`, `<subdir>` = `existing subdirectory`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `nested hierarchy`
@@ -96,7 +96,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`toc`](../behav
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`toc`](../behaviors/toc.md) with `toc options` = `--depth 0`, `<subdir>` = `omitted`.
+  1. `alice` runs [`toc`](../behaviors/toc.md) with `toc options` = `--depth 0`, `<subdir>` = `omitted`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `nested hierarchy`
@@ -114,7 +114,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`toc`](../behav
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`toc`](../behaviors/toc.md) with `toc options` = `--depth 1`, `<subdir>` = `existing subdirectory`.
+  1. `alice` runs [`toc`](../behaviors/toc.md) with `toc options` = `--depth 1`, `<subdir>` = `existing subdirectory`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `nested hierarchy`
@@ -132,7 +132,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`toc`](../behav
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`toc`](../behaviors/toc.md) with `toc options` = `default`, `<subdir>` = `host path inside bundle`.
+  1. `alice` runs [`toc`](../behaviors/toc.md) with `toc options` = `default`, `<subdir>` = `host path inside bundle`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `nested hierarchy`
@@ -150,13 +150,31 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`toc`](../behav
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`toc`](../behaviors/toc.md) with `toc options` = `--quiet`, `<subdir>` = `omitted`.
+  1. `alice` runs [`toc`](../behaviors/toc.md) with `toc options` = `--quiet`, `<subdir>` = `omitted`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `nested hierarchy`
   - `exit status` = `0`
   - `standard output` = `nested table of contents`
   - `standard error` = `empty`
+
+### Display the table of contents as a nested JSON tree with `--format json`
+
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `nested hierarchy`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`toc`](../behaviors/toc.md) with `toc options` = `default`, `<subdir>` = `omitted`, `--format` = `json`.
+- **Expected ending state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `nested hierarchy`
+  - `exit status` = `0`
+  - `standard output` = `JSON report`
+  - `standard error` = `summary line`
 
 ### Display the table of contents for the current working directory when `--bundle` is omitted
 
@@ -168,7 +186,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`toc`](../behav
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`toc`](../behaviors/toc.md) with `toc options` = `--depth 1`, `<subdir>` = `omitted`.
+  1. `alice` runs [`toc`](../behaviors/toc.md) with `toc options` = `--depth 1`, `<subdir>` = `omitted`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `omitted`
   - `bundle content` = `nested hierarchy`
@@ -186,7 +204,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`toc`](../behav
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`toc`](../behaviors/toc.md) with `toc options` = `default`, `<subdir>` = `missing subdirectory`.
+  1. `alice` runs [`toc`](../behaviors/toc.md) with `toc options` = `default`, `<subdir>` = `missing subdirectory`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `not applicable`
@@ -204,7 +222,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`toc`](../behav
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`toc`](../behaviors/toc.md) with `toc options` = `invalid --depth`, `<subdir>` = `not applicable`.
+  1. `alice` runs [`toc`](../behaviors/toc.md) with `toc options` = `invalid --depth`, `<subdir>` = `not applicable`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `not applicable`
@@ -222,7 +240,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`toc`](../behav
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`toc`](../behaviors/toc.md) with `toc options` = `not applicable`, `<subdir>` = `not applicable`.
+  1. `alice` runs [`toc`](../behaviors/toc.md) with `toc options` = `not applicable`, `<subdir>` = `not applicable`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `missing path`
   - `bundle content` = `not applicable`
@@ -240,7 +258,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`toc`](../behav
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`toc`](../behaviors/toc.md) with `toc options` = `--depth 0`, `<subdir>` = `omitted`.
+  1. `alice` runs [`toc`](../behaviors/toc.md) with `toc options` = `--depth 0`, `<subdir>` = `omitted`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `unreadable file`
@@ -258,8 +276,8 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`toc`](../behav
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`toc`](../behaviors/toc.md) with `toc options` = `--depth 1`, `<subdir>` = `existing subdirectory`.
-  2. `bob` ([`Developer`](../actors/developer.md)) runs [`toc`](../behaviors/toc.md) with `toc options` = `--depth 1`, `<subdir>` = `existing subdirectory`.
+  1. `alice` runs [`toc`](../behaviors/toc.md) with `toc options` = `--depth 1`, `<subdir>` = `existing subdirectory`, `--format` = `text`.
+  2. `bob` ([`Developer`](../actors/developer.md)) runs [`toc`](../behaviors/toc.md) with `toc options` = `--depth 1`, `<subdir>` = `existing subdirectory`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `nested hierarchy`

@@ -620,6 +620,7 @@ dependencies = [
  "pulldown-cmark",
  "regex",
  "saphyr",
+ "serde",
  "serde_json",
  "tantivy",
  "unicode-width",

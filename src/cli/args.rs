@@ -1,11 +1,11 @@
-//! Command-line argument parsing for `okfq deadlinks [--bundle <path> | <bundle>] [--quiet]`,
-//! `okfq validate [--bundle <path> | <bundle>] [--strict] [--quiet]`,
-//! `okfq format [--bundle <path> | <bundle>] [--check] [--quiet]`,
-//! `okfq find [--bundle <path> | <bundle>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale] [--list-types] [--quiet]`,
-//! `okfq links [--bundle <path>] <concept> [--depth <n>] [--direction <dir>] [--edge <kind>] [--quiet]`,
-//! `okfq toc [--bundle <path>] [<subdir>] [--depth <n>] [--quiet]`,
-//! `okfq index [--bundle <path> | <bundle>] [--force] [--quiet]`,
-//! `okfq search [--bundle <path> | <bundle>] <query> [--limit <n>] [--quiet]`,
+//! Command-line argument parsing for `okfq deadlinks [--bundle <path> | <bundle>] [--quiet] [--format <fmt>]`,
+//! `okfq validate [--bundle <path> | <bundle>] [--strict] [--quiet] [--format <fmt>]`,
+//! `okfq format [--bundle <path> | <bundle>] [--check] [--quiet] [--format <fmt>]`,
+//! `okfq find [--bundle <path> | <bundle>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale] [--list-types] [--quiet] [--format <fmt>]`,
+//! `okfq links [--bundle <path>] <concept> [--depth <n>] [--direction <dir>] [--edge <kind>] [--quiet] [--format <fmt>]`,
+//! `okfq toc [--bundle <path>] [<subdir>] [--depth <n>] [--quiet] [--format <fmt>]`,
+//! `okfq index [--bundle <path> | <bundle>] [--force] [--quiet] [--format <fmt>]`,
+//! `okfq search [--bundle <path> | <bundle>] <query> [--limit <n>] [--quiet] [--format <fmt>]`,
 //! `okfq help [<subcommand>]` / `--help` / `-h`,
 //! and `okfq version` / `--version` / `-V`.
 
@@ -27,6 +27,16 @@ pub const DEFAULT_SEARCH_LIMIT: NonZeroUsize = NonZeroUsize::MIN.saturating_add(
 pub const USAGE_HINT: &str =
     "Run 'okfq help' for the full synopsis, or 'okfq help <subcommand>' for details.";
 
+/// Output format selected by `--format <fmt>` (`text` default or `json`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum OutputFormat {
+    /// Default human-readable text output and plain-text diagnostics.
+    #[default]
+    Text,
+    /// Single compact JSON object (`"schema": 1`) on stdout and structured JSON errors on stderr.
+    Json,
+}
+
 /// Parsed `okfq` CLI command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
@@ -35,6 +45,7 @@ pub enum Command {
     Deadlinks {
         bundle: Option<PathBuf>,
         quiet: bool,
+        format: OutputFormat,
     },
     /// Check OKF v0.3 bundle conformance and report errors and warnings under `bundle` (or the
     /// current working directory `.` when `None`), failing with exit status `1` on warnings when
@@ -43,6 +54,7 @@ pub enum Command {
         bundle: Option<PathBuf>,
         strict: bool,
         quiet: bool,
+        format: OutputFormat,
     },
     /// Format all in-bundle `.md` files under `bundle` (or the current working directory `.` when
     /// `None`) in place (`check == false`) or check formatting read-only (`check == true`),
@@ -51,6 +63,7 @@ pub enum Command {
         bundle: Option<PathBuf>,
         check: bool,
         quiet: bool,
+        format: OutputFormat,
     },
     /// List concepts under `bundle` (or the current working directory `.` when `None`) that
     /// satisfy every filter in `query` (or list distinct concept `type` counts among matched
@@ -61,6 +74,7 @@ pub enum Command {
         query: RawFindQuery,
         list_types: bool,
         quiet: bool,
+        format: OutputFormat,
     },
     /// Traverse concept-to-concept edges under `bundle` (or the current working directory `.` when
     /// `None`) starting from `query.concept`, strictly read-only, suppressing the stderr summary
@@ -69,6 +83,7 @@ pub enum Command {
         bundle: Option<PathBuf>,
         query: RawLinksQuery,
         quiet: bool,
+        format: OutputFormat,
     },
     /// Display a deterministic nested Markdown table of contents under `bundle` (or the current
     /// working directory `.` when `None`), optionally scoped to `query.subdir` and expanded to
@@ -78,6 +93,7 @@ pub enum Command {
         bundle: Option<PathBuf>,
         query: RawTocQuery,
         quiet: bool,
+        format: OutputFormat,
     },
     /// Build or update the per-bundle Japanese/English BM25 search index under the platform cache
     /// directory for `bundle` (or the current working directory `.` when `None`), optionally
@@ -87,6 +103,7 @@ pub enum Command {
         bundle: Option<PathBuf>,
         force: bool,
         quiet: bool,
+        format: OutputFormat,
     },
     /// Run a strictly read-only weighted Japanese/English BM25 full-text query against the
     /// per-bundle search index for `bundle` (or the current working directory `.` when `None`),
@@ -97,6 +114,7 @@ pub enum Command {
         query: String,
         limit: NonZeroUsize,
         quiet: bool,
+        format: OutputFormat,
     },
     /// Display global CLI usage (`topic == None`) or subcommand-specific help
     /// (`topic == Some(...)`) without accessing the filesystem or resolving the current working
@@ -105,6 +123,54 @@ pub enum Command {
     /// Display the installed `okfq` semantic version (`okfq <version>`) without accessing the
     /// filesystem or resolving the current working directory.
     Version,
+}
+
+impl Command {
+    /// Returns the canonical lowercase subcommand name for diagnostics and JSON output envelopes.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::Deadlinks { .. } => "deadlinks",
+            Self::Validate { .. } => "validate",
+            Self::Format { .. } => "format",
+            Self::Find { .. } => "find",
+            Self::Links { .. } => "links",
+            Self::Toc { .. } => "toc",
+            Self::Index { .. } => "index",
+            Self::Search { .. } => "search",
+            Self::Help { .. } => "help",
+            Self::Version => "version",
+        }
+    }
+
+    /// Returns the selected [`OutputFormat`] (`Text` for `help` and `version`).
+    #[must_use]
+    pub const fn output_format(&self) -> OutputFormat {
+        match self {
+            Self::Deadlinks { format, .. }
+            | Self::Validate { format, .. }
+            | Self::Format { format, .. }
+            | Self::Find { format, .. }
+            | Self::Links { format, .. }
+            | Self::Toc { format, .. }
+            | Self::Index { format, .. }
+            | Self::Search { format, .. } => *format,
+            Self::Help { .. } | Self::Version => OutputFormat::Text,
+        }
+    }
+}
+
+/// Error context returned by [`parse_args_with_context`] so the CLI adapter can emit a structured
+/// JSON error object on stderr when `--format json` was requested on a domain subcommand.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParseUsageError {
+    /// Recognized domain subcommand name if one was provided before parsing failed.
+    pub command: Option<&'static str>,
+    /// Output format active for error rendering (`Json` only when a domain subcommand was invoked
+    /// with `--format json` or `--format=json`).
+    pub format: OutputFormat,
+    /// Underlying typed usage error.
+    pub error: UsageError,
 }
 
 /// Specific reason a `search --limit <n>` value is invalid (`docs/behaviors/search.md`).
@@ -157,6 +223,8 @@ pub enum UsageError {
     DuplicateFlag { flag: &'static str },
     /// A UTF-8 text flag received a non-UTF-8 argument value.
     NonUtf8FlagValue { flag: &'static str, value: String },
+    /// `--format <fmt>` was neither `text` nor `json`.
+    InvalidFormat { value: String },
     /// `--limit <n>` on `search` was not a positive base-10 integer within `usize` range.
     InvalidLimit { value: String, kind: LimitErrorKind },
     /// The required `<concept>` positional argument for `links` was omitted.
@@ -205,6 +273,12 @@ impl fmt::Display for UsageError {
             Self::NonUtf8FlagValue { flag, value } => {
                 write!(f, "non-UTF-8 value '{value}' for {flag}")
             }
+            Self::InvalidFormat { value } => {
+                write!(
+                    f,
+                    "invalid --format value '{value}': expected 'text' or 'json'"
+                )
+            }
             Self::InvalidLimit { value, kind } => write!(
                 f,
                 "invalid --limit value '{value}': expected a positive base-10 integer >= 1 ({kind})"
@@ -230,27 +304,38 @@ impl fmt::Display for UsageError {
 
 impl Error for UsageError {}
 
-/// Parses process arguments (`argv`, including `argv[0]`) for
-/// `okfq deadlinks [--bundle <path> | <bundle>] [--quiet]`,
-/// `okfq validate [--bundle <path> | <bundle>] [--strict] [--quiet]`,
-/// `okfq format [--bundle <path> | <bundle>] [--check] [--quiet]`,
-/// `okfq find [--bundle <path> | <bundle>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale] [--list-types] [--quiet]`,
-/// `okfq links [--bundle <path>] <concept> [--depth <n>] [--direction <dir>] [--edge <kind>] [--quiet]`,
-/// `okfq toc [--bundle <path>] [<subdir>] [--depth <n>] [--quiet]`,
-/// `okfq index [--bundle <path> | <bundle>] [--force] [--quiet]`,
-/// `okfq search [--bundle <path> | <bundle>] <query> [--limit <n>] [--quiet]`,
-/// `okfq help [<subcommand>]` / `--help` / `-h`,
-/// and `okfq version` / `--version` / `-V`.
-///
-/// Supports both `--flag <value>` and `--flag=<value>` forms for value-taking options, accepts
-/// options and positional arguments (optional `<bundle>` for `deadlinks`, `validate`, `format`,
-/// `find`, `index`, and `<bundle> <query>` in that order for `search`; `<concept>` for `links`;
-/// `<subdir>` for `toc`; and `--` option termination for `search`) in any order with flags after
-/// the subcommand, rejects combining `--bundle` with positional `<bundle>`, preserves raw OS path
-/// bytes for `--bundle` and positional `<bundle>`, handles `help`, `--help`, `-h`, `version`,
-/// `--version`, and `-V` without accessing the filesystem, and reports non-UTF-8 text values and
-/// invalid usage as typed [`UsageError`] values without panicking.
+/// Parses process arguments (`argv`, including `argv[0]`) and returns either a parsed [`Command`]
+/// or a [`ParseUsageError`] retaining the domain subcommand name and whether `--format json` was
+/// requested so error rendering can emit a structured JSON error object on stderr.
+pub fn parse_args_with_context<I>(args: I) -> Result<Command, ParseUsageError>
+where
+    I: IntoIterator<Item = OsString>,
+{
+    let argv: Vec<OsString> = args.into_iter().collect();
+    match parse_args_inner(argv.iter().cloned()) {
+        Ok(command) => Ok(command),
+        Err(error) => {
+            let (command, format) = detect_error_context(&argv);
+            Err(ParseUsageError {
+                command,
+                format,
+                error,
+            })
+        }
+    }
+}
+
+/// Parses process arguments (`argv`, including `argv[0]`) into a [`Command`], returning the raw
+/// [`UsageError`] on invalid invocations (used by unit tests).
+#[cfg(test)]
 pub fn parse_args<I>(args: I) -> Result<Command, UsageError>
+where
+    I: IntoIterator<Item = OsString>,
+{
+    parse_args_with_context(args).map_err(|err| err.error)
+}
+
+fn parse_args_inner<I>(args: I) -> Result<Command, UsageError>
 where
     I: IntoIterator<Item = OsString>,
 {
@@ -329,6 +414,77 @@ where
             command: subcommand.to_string_lossy().into_owned(),
         })
     }
+}
+
+fn domain_subcommand_name(arg: &OsStr) -> Option<&'static str> {
+    match arg.to_str()? {
+        "deadlinks" => Some("deadlinks"),
+        "validate" => Some("validate"),
+        "format" => Some("format"),
+        "find" => Some("find"),
+        "links" => Some("links"),
+        "toc" => Some("toc"),
+        "index" => Some("index"),
+        "search" => Some("search"),
+        _ => None,
+    }
+}
+
+fn is_value_flag_for(command: &str, arg: &OsStr) -> bool {
+    if arg == OsStr::new("--bundle") {
+        return true;
+    }
+    match command {
+        "find" => matches!(
+            arg.to_str(),
+            Some("--tag" | "--type" | "--where" | "--match" | "--status" | "--trust")
+        ),
+        "links" => matches!(arg.to_str(), Some("--depth" | "--direction" | "--edge")),
+        "toc" => arg == OsStr::new("--depth"),
+        "search" => arg == OsStr::new("--limit"),
+        _ => false,
+    }
+}
+
+fn detect_error_context(argv: &[OsString]) -> (Option<&'static str>, OutputFormat) {
+    let Some(subcommand) = argv.get(1).and_then(|arg| domain_subcommand_name(arg)) else {
+        return (None, OutputFormat::Text);
+    };
+
+    let Some(rest) = argv.get(2..) else {
+        return (Some(subcommand), OutputFormat::Text);
+    };
+
+    if rest.first().is_some_and(|first| is_help_flag(first)) {
+        return (Some(subcommand), OutputFormat::Text);
+    }
+
+    let mut iter = rest.iter();
+    while let Some(arg) = iter.next() {
+        if subcommand == "search" && arg == OsStr::new("--") {
+            break;
+        }
+        if arg == OsStr::new("--format") {
+            let format = match iter.next() {
+                Some(value) if value == OsStr::new("json") => OutputFormat::Json,
+                _ => OutputFormat::Text,
+            };
+            return (Some(subcommand), format);
+        }
+        if let Some(value) = strip_flag_equals_prefix(arg, "--format=") {
+            let format = if value == OsStr::new("json") {
+                OutputFormat::Json
+            } else {
+                OutputFormat::Text
+            };
+            return (Some(subcommand), format);
+        }
+        if is_value_flag_for(subcommand, arg) {
+            let _flag_value = iter.next();
+        }
+    }
+
+    (Some(subcommand), OutputFormat::Text)
 }
 
 fn is_help_flag(arg: &OsStr) -> bool {
@@ -489,15 +645,55 @@ fn try_parse_bool_flag(
     Ok(false)
 }
 
+fn try_parse_format_arg<I>(
+    slot: &mut Option<OutputFormat>,
+    arg: &OsStr,
+    iter: &mut I,
+) -> Result<bool, UsageError>
+where
+    I: Iterator<Item = OsString>,
+{
+    let matches_separate = arg == OsStr::new("--format");
+    let equals_value = if matches_separate {
+        None
+    } else {
+        strip_flag_equals_prefix(arg, "--format=")
+    };
+    if !matches_separate && equals_value.is_none() {
+        return Ok(false);
+    }
+    if slot.is_some() {
+        return Err(UsageError::DuplicateFlag { flag: "--format" });
+    }
+    let raw = match equals_value {
+        Some(value) => value,
+        None => iter
+            .next()
+            .ok_or(UsageError::MissingFlagValue { flag: "--format" })?,
+    };
+    let text = os_string_to_utf8("--format", raw)?;
+    let parsed = match text.as_str() {
+        "text" => OutputFormat::Text,
+        "json" => OutputFormat::Json,
+        _ => return Err(UsageError::InvalidFormat { value: text }),
+    };
+    *slot = Some(parsed);
+    Ok(true)
+}
+
 fn parse_deadlinks_args<I>(iter: &mut I) -> Result<Command, UsageError>
 where
     I: Iterator<Item = OsString>,
 {
     let mut bundle = BundleSlot::None;
     let mut quiet = false;
+    let mut format: Option<OutputFormat> = None;
 
     while let Some(arg) = iter.next() {
-        if bundle.try_parse_flag(&arg, iter)? || try_parse_bool_flag(&mut quiet, &arg, "--quiet")? {
+        if bundle.try_parse_flag(&arg, iter)?
+            || try_parse_bool_flag(&mut quiet, &arg, "--quiet")?
+            || try_parse_format_arg(&mut format, &arg, iter)?
+        {
             continue;
         }
         bundle.assign_positional(arg)?;
@@ -506,6 +702,7 @@ where
     Ok(Command::Deadlinks {
         bundle: bundle.into_option(),
         quiet,
+        format: format.unwrap_or_default(),
     })
 }
 
@@ -516,11 +713,13 @@ where
     let mut bundle = BundleSlot::None;
     let mut strict = false;
     let mut quiet = false;
+    let mut format: Option<OutputFormat> = None;
 
     while let Some(arg) = iter.next() {
         if bundle.try_parse_flag(&arg, iter)?
             || try_parse_bool_flag(&mut strict, &arg, "--strict")?
             || try_parse_bool_flag(&mut quiet, &arg, "--quiet")?
+            || try_parse_format_arg(&mut format, &arg, iter)?
         {
             continue;
         }
@@ -531,6 +730,7 @@ where
         bundle: bundle.into_option(),
         strict,
         quiet,
+        format: format.unwrap_or_default(),
     })
 }
 
@@ -541,9 +741,13 @@ where
     let mut bundle = BundleSlot::None;
     let mut check = false;
     let mut quiet = false;
+    let mut format: Option<OutputFormat> = None;
 
     while let Some(arg) = iter.next() {
-        if bundle.try_parse_flag(&arg, iter)? || try_parse_bool_flag(&mut quiet, &arg, "--quiet")? {
+        if bundle.try_parse_flag(&arg, iter)?
+            || try_parse_bool_flag(&mut quiet, &arg, "--quiet")?
+            || try_parse_format_arg(&mut format, &arg, iter)?
+        {
             continue;
         }
         if arg == OsStr::new("--check") {
@@ -560,6 +764,7 @@ where
         bundle: bundle.into_option(),
         check,
         quiet,
+        format: format.unwrap_or_default(),
     })
 }
 
@@ -571,9 +776,13 @@ where
     let mut query = RawFindQuery::default();
     let mut list_types = false;
     let mut quiet = false;
+    let mut format: Option<OutputFormat> = None;
 
     while let Some(arg) = iter.next() {
-        if bundle.try_parse_flag(&arg, iter)? || try_parse_bool_flag(&mut quiet, &arg, "--quiet")? {
+        if bundle.try_parse_flag(&arg, iter)?
+            || try_parse_bool_flag(&mut quiet, &arg, "--quiet")?
+            || try_parse_format_arg(&mut format, &arg, iter)?
+        {
             continue;
         }
         if let Some(tag) = take_utf8_flag_value(&arg, iter, "--tag", "--tag=")? {
@@ -611,6 +820,7 @@ where
         query,
         list_types,
         quiet,
+        format: format.unwrap_or_default(),
     })
 }
 
@@ -624,10 +834,12 @@ where
     let mut direction: Option<String> = None;
     let mut edge: Option<String> = None;
     let mut quiet = false;
+    let mut format: Option<OutputFormat> = None;
 
     while let Some(arg) = iter.next() {
         if try_parse_bundle_arg(&mut bundle, &arg, iter)?
             || try_parse_bool_flag(&mut quiet, &arg, "--quiet")?
+            || try_parse_format_arg(&mut format, &arg, iter)?
         {
             continue;
         }
@@ -673,6 +885,7 @@ where
             edge,
         },
         quiet,
+        format: format.unwrap_or_default(),
     })
 }
 
@@ -684,10 +897,12 @@ where
     let mut subdir: Option<String> = None;
     let mut depth: Option<String> = None;
     let mut quiet = false;
+    let mut format: Option<OutputFormat> = None;
 
     while let Some(arg) = iter.next() {
         if try_parse_bundle_arg(&mut bundle, &arg, iter)?
             || try_parse_bool_flag(&mut quiet, &arg, "--quiet")?
+            || try_parse_format_arg(&mut format, &arg, iter)?
         {
             continue;
         }
@@ -718,6 +933,7 @@ where
         bundle,
         query: RawTocQuery { subdir, depth },
         quiet,
+        format: format.unwrap_or_default(),
     })
 }
 
@@ -728,11 +944,13 @@ where
     let mut bundle = BundleSlot::None;
     let mut force = false;
     let mut quiet = false;
+    let mut format: Option<OutputFormat> = None;
 
     while let Some(arg) = iter.next() {
         if bundle.try_parse_flag(&arg, iter)?
             || try_parse_bool_flag(&mut force, &arg, "--force")?
             || try_parse_bool_flag(&mut quiet, &arg, "--quiet")?
+            || try_parse_format_arg(&mut format, &arg, iter)?
         {
             continue;
         }
@@ -743,6 +961,7 @@ where
         bundle: bundle.into_option(),
         force,
         quiet,
+        format: format.unwrap_or_default(),
     })
 }
 
@@ -753,6 +972,7 @@ where
     let mut flag_bundle: Option<PathBuf> = None;
     let mut raw_limit: Option<String> = None;
     let mut quiet = false;
+    let mut format: Option<OutputFormat> = None;
     let mut positionals: Vec<OsString> = Vec::new();
     let mut end_of_options = false;
 
@@ -764,6 +984,7 @@ where
             }
             if try_parse_bundle_arg(&mut flag_bundle, &arg, iter)?
                 || try_parse_bool_flag(&mut quiet, &arg, "--quiet")?
+                || try_parse_format_arg(&mut format, &arg, iter)?
             {
                 continue;
             }
@@ -825,6 +1046,7 @@ where
         query,
         limit,
         quiet,
+        format: format.unwrap_or_default(),
     })
 }
 
@@ -969,7 +1191,8 @@ mod tests {
     use okfq::{RawFindQuery, RawLinksQuery, RawTocQuery};
 
     use super::{
-        Command, DEFAULT_SEARCH_LIMIT, LimitErrorKind, USAGE_HINT, UsageError, parse_args,
+        Command, DEFAULT_SEARCH_LIMIT, LimitErrorKind, OutputFormat, ParseUsageError, USAGE_HINT,
+        UsageError, parse_args, parse_args_with_context,
     };
     use crate::cli::help::HelpTopic;
 
@@ -984,6 +1207,7 @@ mod tests {
             Ok(Command::Deadlinks {
                 bundle: None,
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
         assert_eq!(
@@ -991,6 +1215,7 @@ mod tests {
             Ok(Command::Deadlinks {
                 bundle: Some(PathBuf::from("docs")),
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
         assert_eq!(
@@ -998,6 +1223,7 @@ mod tests {
             Ok(Command::Deadlinks {
                 bundle: Some(PathBuf::from("./docs")),
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
         assert_eq!(
@@ -1005,6 +1231,7 @@ mod tests {
             Ok(Command::Deadlinks {
                 bundle: Some(PathBuf::from("")),
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
         assert_eq!(
@@ -1012,6 +1239,7 @@ mod tests {
             Ok(Command::Deadlinks {
                 bundle: Some(PathBuf::from("")),
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
         assert_eq!(
@@ -1019,6 +1247,7 @@ mod tests {
             Ok(Command::Deadlinks {
                 bundle: Some(PathBuf::from("docs")),
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
         assert_eq!(
@@ -1026,6 +1255,7 @@ mod tests {
             Ok(Command::Deadlinks {
                 bundle: Some(PathBuf::from("")),
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
         assert_eq!(
@@ -1033,6 +1263,7 @@ mod tests {
             Ok(Command::Deadlinks {
                 bundle: None,
                 quiet: true,
+                format: OutputFormat::Text,
             })
         );
         assert_eq!(
@@ -1040,6 +1271,7 @@ mod tests {
             Ok(Command::Deadlinks {
                 bundle: Some(PathBuf::from("docs")),
                 quiet: true,
+                format: OutputFormat::Text,
             })
         );
         assert_eq!(
@@ -1047,6 +1279,7 @@ mod tests {
             Ok(Command::Deadlinks {
                 bundle: Some(PathBuf::from("docs")),
                 quiet: true,
+                format: OutputFormat::Text,
             })
         );
         assert_eq!(
@@ -1060,6 +1293,7 @@ mod tests {
             Ok(Command::Deadlinks {
                 bundle: Some(PathBuf::from("docs")),
                 quiet: true,
+                format: OutputFormat::Text,
             })
         );
     }
@@ -1072,6 +1306,7 @@ mod tests {
                 bundle: None,
                 strict: false,
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
         assert_eq!(
@@ -1080,6 +1315,7 @@ mod tests {
                 bundle: Some(PathBuf::from("docs")),
                 strict: false,
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
         assert_eq!(
@@ -1088,6 +1324,7 @@ mod tests {
                 bundle: Some(PathBuf::from("./docs")),
                 strict: false,
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
         assert_eq!(
@@ -1096,6 +1333,7 @@ mod tests {
                 bundle: Some(PathBuf::from("")),
                 strict: false,
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
         assert_eq!(
@@ -1104,6 +1342,7 @@ mod tests {
                 bundle: Some(PathBuf::from("")),
                 strict: false,
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
         assert_eq!(
@@ -1112,6 +1351,7 @@ mod tests {
                 bundle: Some(PathBuf::from("docs")),
                 strict: false,
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
         assert_eq!(
@@ -1120,6 +1360,7 @@ mod tests {
                 bundle: None,
                 strict: true,
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
         assert_eq!(
@@ -1128,6 +1369,7 @@ mod tests {
                 bundle: None,
                 strict: false,
                 quiet: true,
+                format: OutputFormat::Text,
             })
         );
         assert_eq!(
@@ -1138,6 +1380,7 @@ mod tests {
                 bundle: Some(PathBuf::from("docs")),
                 strict: true,
                 quiet: true,
+                format: OutputFormat::Text,
             })
         );
         assert_eq!(
@@ -1148,6 +1391,7 @@ mod tests {
                 bundle: Some(PathBuf::from("docs")),
                 strict: true,
                 quiet: true,
+                format: OutputFormat::Text,
             })
         );
     }
@@ -1160,6 +1404,7 @@ mod tests {
                 bundle: None,
                 check: false,
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
         assert_eq!(
@@ -1168,6 +1413,7 @@ mod tests {
                 bundle: None,
                 check: true,
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
         assert_eq!(
@@ -1176,6 +1422,7 @@ mod tests {
                 bundle: Some(PathBuf::from("docs")),
                 check: false,
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
         assert_eq!(
@@ -1184,6 +1431,7 @@ mod tests {
                 bundle: Some(PathBuf::from("./docs")),
                 check: false,
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
         assert_eq!(
@@ -1192,6 +1440,7 @@ mod tests {
                 bundle: Some(PathBuf::from("docs")),
                 check: true,
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
         assert_eq!(
@@ -1200,6 +1449,7 @@ mod tests {
                 bundle: Some(PathBuf::from("docs")),
                 check: true,
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
         assert_eq!(
@@ -1208,6 +1458,7 @@ mod tests {
                 bundle: Some(PathBuf::from("./docs")),
                 check: true,
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
         assert_eq!(
@@ -1216,6 +1467,7 @@ mod tests {
                 bundle: Some(PathBuf::from("./docs")),
                 check: true,
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
         assert_eq!(
@@ -1224,6 +1476,7 @@ mod tests {
                 bundle: Some(PathBuf::from("")),
                 check: false,
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
         assert_eq!(
@@ -1232,6 +1485,7 @@ mod tests {
                 bundle: Some(PathBuf::from("")),
                 check: false,
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
         assert_eq!(
@@ -1240,6 +1494,7 @@ mod tests {
                 bundle: Some(PathBuf::from("docs")),
                 check: false,
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
         assert_eq!(
@@ -1248,6 +1503,7 @@ mod tests {
                 bundle: Some(PathBuf::from("docs")),
                 check: true,
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
         assert_eq!(
@@ -1256,6 +1512,7 @@ mod tests {
                 bundle: Some(PathBuf::from("docs")),
                 check: true,
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
         assert_eq!(
@@ -1264,6 +1521,7 @@ mod tests {
                 bundle: Some(PathBuf::from("docs")),
                 check: true,
                 quiet: true,
+                format: OutputFormat::Text,
             })
         );
     }
@@ -1287,6 +1545,7 @@ mod tests {
             Ok(Command::Deadlinks {
                 bundle: Some(PathBuf::from(raw_path)),
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
         assert_eq!(
@@ -1298,6 +1557,7 @@ mod tests {
             Ok(Command::Deadlinks {
                 bundle: Some(PathBuf::from(raw_path)),
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
         assert_eq!(
@@ -1309,6 +1569,7 @@ mod tests {
             Ok(Command::Deadlinks {
                 bundle: Some(PathBuf::from(raw_path)),
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
         assert_eq!(
@@ -1322,6 +1583,7 @@ mod tests {
                 bundle: Some(PathBuf::from(raw_path)),
                 strict: false,
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
         assert_eq!(
@@ -1334,6 +1596,7 @@ mod tests {
                 bundle: Some(PathBuf::from(raw_path)),
                 strict: false,
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
         assert_eq!(
@@ -1346,6 +1609,7 @@ mod tests {
                 bundle: Some(PathBuf::from(raw_path)),
                 strict: false,
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
         assert_eq!(
@@ -1359,6 +1623,7 @@ mod tests {
                 bundle: Some(PathBuf::from(raw_path)),
                 check: false,
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
         assert_eq!(
@@ -1372,6 +1637,7 @@ mod tests {
                 bundle: Some(PathBuf::from(raw_path)),
                 check: true,
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
         assert_eq!(
@@ -1385,6 +1651,7 @@ mod tests {
                 bundle: Some(PathBuf::from(raw_path)),
                 check: true,
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
     }
@@ -1701,6 +1968,7 @@ mod tests {
                 query: RawFindQuery::default(),
                 list_types: false,
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
 
@@ -1742,6 +2010,7 @@ mod tests {
                 },
                 list_types: false,
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
 
@@ -1764,6 +2033,7 @@ mod tests {
                 },
                 list_types: false,
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
 
@@ -1778,6 +2048,7 @@ mod tests {
                 },
                 list_types: false,
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
         assert_eq!(
@@ -1793,6 +2064,7 @@ mod tests {
                 },
                 list_types: false,
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
 
@@ -1804,6 +2076,7 @@ mod tests {
                 query: RawFindQuery::default(),
                 list_types: true,
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
         assert_eq!(
@@ -1813,6 +2086,7 @@ mod tests {
                 query: RawFindQuery::default(),
                 list_types: true,
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
         assert_eq!(
@@ -1833,6 +2107,7 @@ mod tests {
                 },
                 list_types: true,
                 quiet: true,
+                format: OutputFormat::Text,
             })
         );
     }
@@ -1858,6 +2133,7 @@ mod tests {
                 query: RawFindQuery::default(),
                 list_types: false,
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
         assert_eq!(
@@ -1871,6 +2147,7 @@ mod tests {
                 query: RawFindQuery::default(),
                 list_types: false,
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
         assert_eq!(
@@ -1884,6 +2161,7 @@ mod tests {
                 query: RawFindQuery::default(),
                 list_types: false,
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
 
@@ -2052,6 +2330,7 @@ mod tests {
                     edge: None,
                 },
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
 
@@ -2079,6 +2358,7 @@ mod tests {
                     edge: Some("link".into()),
                 },
                 quiet: true,
+                format: OutputFormat::Text,
             })
         );
 
@@ -2101,6 +2381,7 @@ mod tests {
                     edge: Some("path-field".into()),
                 },
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
 
@@ -2118,6 +2399,7 @@ mod tests {
                     edge: Some(String::new()),
                 },
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
         assert_eq!(
@@ -2131,6 +2413,7 @@ mod tests {
                     edge: None,
                 },
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
     }
@@ -2159,6 +2442,7 @@ mod tests {
                     ..RawLinksQuery::default()
                 },
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
         assert_eq!(
@@ -2175,6 +2459,7 @@ mod tests {
                     ..RawLinksQuery::default()
                 },
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
 
@@ -2378,6 +2663,7 @@ mod tests {
                 bundle: None,
                 query: RawTocQuery::default(),
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
 
@@ -2387,6 +2673,7 @@ mod tests {
                 bundle: Some(PathBuf::from("docs")),
                 query: RawTocQuery::default(),
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
 
@@ -2399,6 +2686,7 @@ mod tests {
                     depth: Some("0".into()),
                 },
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
 
@@ -2420,6 +2708,7 @@ mod tests {
                     depth: Some("1".into()),
                 },
                 quiet: true,
+                format: OutputFormat::Text,
             })
         );
 
@@ -2439,6 +2728,7 @@ mod tests {
                     depth: Some("2".into()),
                 },
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
 
@@ -2451,6 +2741,7 @@ mod tests {
                     depth: Some("0".into()),
                 },
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
 
@@ -2465,6 +2756,7 @@ mod tests {
                     depth: Some("-1".into()),
                 },
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
         assert_eq!(
@@ -2476,6 +2768,7 @@ mod tests {
                     depth: Some(String::new()),
                 },
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
         assert_eq!(
@@ -2484,6 +2777,7 @@ mod tests {
                 bundle: Some(PathBuf::from("")),
                 query: RawTocQuery::default(),
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
     }
@@ -2508,6 +2802,7 @@ mod tests {
                 bundle: Some(PathBuf::from(raw_path)),
                 query: RawTocQuery::default(),
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
         assert_eq!(
@@ -2524,6 +2819,7 @@ mod tests {
                     depth: None,
                 },
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
 
@@ -2733,6 +3029,7 @@ mod tests {
                 },
                 list_types: false,
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
     }
@@ -2892,6 +3189,7 @@ mod tests {
                 },
                 list_types: false,
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
         assert_eq!(
@@ -2899,6 +3197,7 @@ mod tests {
             Ok(Command::Deadlinks {
                 bundle: Some(PathBuf::from("--version")),
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
     }
@@ -3097,6 +3396,7 @@ mod tests {
                 bundle: None,
                 force: false,
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
         assert_eq!(
@@ -3105,6 +3405,7 @@ mod tests {
                 bundle: None,
                 force: true,
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
         assert_eq!(
@@ -3113,6 +3414,7 @@ mod tests {
                 bundle: Some(PathBuf::from("docs")),
                 force: false,
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
         assert_eq!(
@@ -3121,6 +3423,7 @@ mod tests {
                 bundle: Some(PathBuf::from("./docs")),
                 force: false,
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
         assert_eq!(
@@ -3129,6 +3432,7 @@ mod tests {
                 bundle: Some(PathBuf::from("docs")),
                 force: true,
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
         assert_eq!(
@@ -3137,6 +3441,7 @@ mod tests {
                 bundle: Some(PathBuf::from("docs")),
                 force: true,
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
         assert_eq!(
@@ -3145,6 +3450,7 @@ mod tests {
                 bundle: Some(PathBuf::from("./docs")),
                 force: true,
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
         assert_eq!(
@@ -3153,6 +3459,7 @@ mod tests {
                 bundle: Some(PathBuf::from("")),
                 force: false,
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
         assert_eq!(
@@ -3161,6 +3468,7 @@ mod tests {
                 bundle: Some(PathBuf::from("docs")),
                 force: false,
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
         assert_eq!(
@@ -3169,6 +3477,7 @@ mod tests {
                 bundle: Some(PathBuf::from("docs")),
                 force: true,
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
         assert_eq!(
@@ -3177,6 +3486,7 @@ mod tests {
                 bundle: Some(PathBuf::from("docs")),
                 force: true,
                 quiet: true,
+                format: OutputFormat::Text,
             })
         );
     }
@@ -3288,6 +3598,7 @@ mod tests {
                 bundle: Some(PathBuf::from(raw_path)),
                 force: false,
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
         assert_eq!(
@@ -3301,6 +3612,7 @@ mod tests {
                 bundle: Some(PathBuf::from(raw_path)),
                 force: true,
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
         assert_eq!(
@@ -3313,6 +3625,7 @@ mod tests {
                 bundle: Some(PathBuf::from(raw_path)),
                 force: false,
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
 
@@ -3348,6 +3661,7 @@ mod tests {
                 query: "validation".into(),
                 limit: DEFAULT_SEARCH_LIMIT,
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
         assert_eq!(
@@ -3366,6 +3680,7 @@ mod tests {
                 query: "検索 engine".into(),
                 limit: NonZeroUsize::new(5).expect("5 is non-zero"),
                 quiet: true,
+                format: OutputFormat::Text,
             })
         );
         assert_eq!(
@@ -3381,6 +3696,7 @@ mod tests {
                 query: "検索 engine bm25".into(),
                 limit: NonZeroUsize::MIN,
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
         // Positional `<bundle> <query>` in exact order with flags in any position.
@@ -3391,6 +3707,7 @@ mod tests {
                 query: "validation".into(),
                 limit: DEFAULT_SEARCH_LIMIT,
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
         assert_eq!(
@@ -3407,6 +3724,7 @@ mod tests {
                 query: "検索 engine".into(),
                 limit: NonZeroUsize::new(5).expect("5 is non-zero"),
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
         assert_eq!(
@@ -3422,6 +3740,7 @@ mod tests {
                 query: "validation".into(),
                 limit: NonZeroUsize::new(3).expect("3 is non-zero"),
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
         assert_eq!(
@@ -3440,6 +3759,7 @@ mod tests {
                 query: "--help -flag --limit 0".into(),
                 limit: DEFAULT_SEARCH_LIMIT,
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
         assert_eq!(
@@ -3449,6 +3769,7 @@ mod tests {
                 query: "--".into(),
                 limit: DEFAULT_SEARCH_LIMIT,
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
         assert_eq!(
@@ -3458,6 +3779,7 @@ mod tests {
                 query: "-bar".into(),
                 limit: DEFAULT_SEARCH_LIMIT,
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
         // After `--`, `--quiet` is parsed as `<query>` rather than as a flag.
@@ -3468,6 +3790,7 @@ mod tests {
                 query: "--quiet".into(),
                 limit: DEFAULT_SEARCH_LIMIT,
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
         assert_eq!(
@@ -3477,6 +3800,7 @@ mod tests {
                 query: "--quiet".into(),
                 limit: DEFAULT_SEARCH_LIMIT,
                 quiet: true,
+                format: OutputFormat::Text,
             })
         );
         // Punctuation and special characters are preserved verbatim as plain-text query.
@@ -3487,6 +3811,7 @@ mod tests {
                 query: "title:foo (a OR b) !!!".into(),
                 limit: DEFAULT_SEARCH_LIMIT,
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
     }
@@ -3707,6 +4032,7 @@ mod tests {
                 query: "term".into(),
                 limit: DEFAULT_SEARCH_LIMIT,
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
         // Positional `<bundle> <query>` preserves non-UTF-8 `<bundle>` bytes.
@@ -3722,6 +4048,7 @@ mod tests {
                 query: "term".into(),
                 limit: DEFAULT_SEARCH_LIMIT,
                 quiet: false,
+                format: OutputFormat::Text,
             })
         );
         // Non-UTF-8 `<query>` in 2-positional form still fails.
@@ -3881,5 +4208,347 @@ mod tests {
                 command: "--quiet".into(),
             })
         );
+    }
+
+    #[test]
+    fn parses_format_flag_on_all_eight_domain_commands_and_rejects_invalid_and_help_version() {
+        // Every domain subcommand accepts `--format text`, `--format=text`, `--format json`,
+        // `--format=json` in any flag position.
+        assert_eq!(
+            parse_args(os_args(&["okfq", "deadlinks", "--format", "json", "docs"])),
+            Ok(Command::Deadlinks {
+                bundle: Some(PathBuf::from("docs")),
+                quiet: false,
+                format: OutputFormat::Json,
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "deadlinks", "docs", "--format=text"])),
+            Ok(Command::Deadlinks {
+                bundle: Some(PathBuf::from("docs")),
+                quiet: false,
+                format: OutputFormat::Text,
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&[
+                "okfq", "validate", "--strict", "--format", "json", "--quiet", "docs",
+            ])),
+            Ok(Command::Validate {
+                bundle: Some(PathBuf::from("docs")),
+                strict: true,
+                quiet: true,
+                format: OutputFormat::Json,
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&[
+                "okfq",
+                "format",
+                "--check",
+                "--format=json",
+                "docs",
+            ])),
+            Ok(Command::Format {
+                bundle: Some(PathBuf::from("docs")),
+                check: true,
+                quiet: false,
+                format: OutputFormat::Json,
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&[
+                "okfq",
+                "find",
+                "--format",
+                "json",
+                "--list-types",
+                "docs",
+            ])),
+            Ok(Command::Find {
+                bundle: Some(PathBuf::from("docs")),
+                query: RawFindQuery::default(),
+                list_types: true,
+                quiet: false,
+                format: OutputFormat::Json,
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&[
+                "okfq", "links", "--bundle", "docs", "a/b", "--format", "json",
+            ])),
+            Ok(Command::Links {
+                bundle: Some(PathBuf::from("docs")),
+                query: RawLinksQuery {
+                    concept: "a/b".into(),
+                    depth: None,
+                    direction: None,
+                    edge: None,
+                },
+                quiet: false,
+                format: OutputFormat::Json,
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&[
+                "okfq",
+                "toc",
+                "--bundle",
+                "docs",
+                "--depth",
+                "0",
+                "--format=json",
+            ])),
+            Ok(Command::Toc {
+                bundle: Some(PathBuf::from("docs")),
+                query: RawTocQuery {
+                    subdir: None,
+                    depth: Some("0".into()),
+                },
+                quiet: false,
+                format: OutputFormat::Json,
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "index", "--force", "--format", "json"])),
+            Ok(Command::Index {
+                bundle: None,
+                force: true,
+                quiet: false,
+                format: OutputFormat::Json,
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&[
+                "okfq", "search", "--format", "json", "docs", "query",
+            ])),
+            Ok(Command::Search {
+                bundle: Some(PathBuf::from("docs")),
+                query: "query".into(),
+                limit: DEFAULT_SEARCH_LIMIT,
+                quiet: false,
+                format: OutputFormat::Json,
+            })
+        );
+        // After `--`, `--format` is treated as positional query text, not an option.
+        assert_eq!(
+            parse_args(os_args(&["okfq", "search", "--", "--format"])),
+            Ok(Command::Search {
+                bundle: None,
+                query: "--format".into(),
+                limit: DEFAULT_SEARCH_LIMIT,
+                quiet: false,
+                format: OutputFormat::Text,
+            })
+        );
+
+        // Invalid values, missing values, and duplicate `--format` flags are rejected on all 8.
+        for subcommand in [
+            "deadlinks",
+            "validate",
+            "format",
+            "find",
+            "links",
+            "toc",
+            "index",
+            "search",
+        ] {
+            for bad in ["yaml", "JSON", "Text", ""] {
+                let mut argv = vec!["okfq", subcommand, "--format", bad];
+                if subcommand == "links" {
+                    argv.push("a/b");
+                } else if subcommand == "search" {
+                    argv.push("term");
+                }
+                assert_eq!(
+                    parse_args(os_args(&argv)),
+                    Err(UsageError::InvalidFormat { value: bad.into() }),
+                    "{subcommand} must reject --format {bad:?}"
+                );
+            }
+
+            assert_eq!(
+                parse_args(os_args(&["okfq", subcommand, "--format"])),
+                Err(UsageError::MissingFlagValue { flag: "--format" }),
+                "{subcommand} must reject missing --format value"
+            );
+
+            let mut dup_argv = vec!["okfq", subcommand, "--format", "json", "--format", "text"];
+            if subcommand == "links" {
+                dup_argv.push("a/b");
+            } else if subcommand == "search" {
+                dup_argv.push("term");
+            }
+            assert_eq!(
+                parse_args(os_args(&dup_argv)),
+                Err(UsageError::DuplicateFlag { flag: "--format" }),
+                "{subcommand} must reject duplicate --format"
+            );
+        }
+
+        // `help` and `version` reject `--format` with `UnexpectedArgument`.
+        for argv in [
+            vec!["okfq", "help", "--format", "json"],
+            vec!["okfq", "help", "--format=json"],
+            vec!["okfq", "help", "validate", "--format", "json"],
+            vec!["okfq", "--help", "--format", "json"],
+            vec!["okfq", "-h", "--format", "json"],
+            vec!["okfq", "validate", "--help", "--format", "json"],
+            vec!["okfq", "version", "--format", "json"],
+            vec!["okfq", "version", "--format=json"],
+            vec!["okfq", "--version", "--format", "json"],
+            vec!["okfq", "-V", "--format", "json"],
+        ] {
+            assert!(
+                matches!(
+                    parse_args(os_args(&argv)),
+                    Err(UsageError::UnexpectedArgument { .. })
+                ),
+                "help/version must reject --format for {argv:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_args_with_context_detects_json_error_mode_precisely() {
+        // Usage error with `--format json` before or after the bad token yields Json context.
+        assert_eq!(
+            parse_args_with_context(os_args(&[
+                "okfq",
+                "validate",
+                "--format",
+                "json",
+                "--unknown",
+            ])),
+            Err(ParseUsageError {
+                command: Some("validate"),
+                format: OutputFormat::Json,
+                error: UsageError::UnexpectedArgument {
+                    argument: "--unknown".into(),
+                },
+            })
+        );
+        assert_eq!(
+            parse_args_with_context(os_args(
+                &["okfq", "validate", "--unknown", "--format=json",]
+            )),
+            Err(ParseUsageError {
+                command: Some("validate"),
+                format: OutputFormat::Json,
+                error: UsageError::UnexpectedArgument {
+                    argument: "--unknown".into(),
+                },
+            })
+        );
+        assert_eq!(
+            parse_args_with_context(os_args(&["okfq", "search", "--format", "json"])),
+            Err(ParseUsageError {
+                command: Some("search"),
+                format: OutputFormat::Json,
+                error: UsageError::MissingQuery,
+            })
+        );
+        assert_eq!(
+            parse_args_with_context(os_args(&[
+                "okfq", "validate", "--format", "json", "--format", "yaml",
+            ])),
+            Err(ParseUsageError {
+                command: Some("validate"),
+                format: OutputFormat::Json,
+                error: UsageError::DuplicateFlag { flag: "--format" },
+            })
+        );
+
+        // Invalid `--format yaml` (never entered JSON mode) stays Text.
+        assert_eq!(
+            parse_args_with_context(os_args(&["okfq", "validate", "docs", "--format", "yaml"])),
+            Err(ParseUsageError {
+                command: Some("validate"),
+                format: OutputFormat::Text,
+                error: UsageError::InvalidFormat {
+                    value: "yaml".into(),
+                },
+            })
+        );
+
+        // `help` / `version` with `--format json` stay Text.
+        assert_eq!(
+            parse_args_with_context(os_args(&["okfq", "help", "--format", "json"])),
+            Err(ParseUsageError {
+                command: None,
+                format: OutputFormat::Text,
+                error: UsageError::UnexpectedArgument {
+                    argument: "--format".into(),
+                },
+            })
+        );
+        assert_eq!(
+            parse_args_with_context(os_args(
+                &["okfq", "validate", "--help", "--format", "json",]
+            )),
+            Err(ParseUsageError {
+                command: Some("validate"),
+                format: OutputFormat::Text,
+                error: UsageError::UnexpectedArgument {
+                    argument: "--format".into(),
+                },
+            })
+        );
+
+        // `--format json` after `--` on `search` is positional, not JSON mode.
+        assert_eq!(
+            parse_args_with_context(os_args(&[
+                "okfq", "search", "--bundle", "docs", "--", "--format", "json",
+            ])),
+            Err(ParseUsageError {
+                command: Some("search"),
+                format: OutputFormat::Text,
+                error: UsageError::ConflictingBundle {
+                    positional: "--format".into(),
+                },
+            })
+        );
+
+        // Value of `--match` literally equal to `--format` does not trigger JSON mode.
+        assert_eq!(
+            parse_args_with_context(os_args(&[
+                "okfq",
+                "find",
+                "--match",
+                "--format",
+                "json",
+                "--unknown",
+            ])),
+            Err(ParseUsageError {
+                command: Some("find"),
+                format: OutputFormat::Text,
+                error: UsageError::UnexpectedArgument {
+                    argument: "--unknown".into(),
+                },
+            })
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_utf8_format_value_returns_typed_error_without_panicking() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let raw = OsStr::from_bytes(b"json-\xff");
+        let err = parse_args(vec![
+            OsString::from("okfq"),
+            OsString::from("validate"),
+            OsString::from("--format"),
+            raw.to_os_string(),
+        ])
+        .expect_err("non-UTF-8 --format value must fail");
+        assert!(matches!(
+            err,
+            UsageError::NonUtf8FlagValue {
+                flag: "--format",
+                ..
+            }
+        ));
     }
 }

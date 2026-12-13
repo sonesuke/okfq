@@ -25,7 +25,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`deadlinks`](..
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`deadlinks`](../behaviors/deadlinks.md) with `deadlinks options` = `default`.
+  1. `alice` runs [`deadlinks`](../behaviors/deadlinks.md) with `deadlinks options` = `default`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `valid file-relative targets`
@@ -43,7 +43,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`deadlinks`](..
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`deadlinks`](../behaviors/deadlinks.md) with `deadlinks options` = `default`.
+  1. `alice` runs [`deadlinks`](../behaviors/deadlinks.md) with `deadlinks options` = `default`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `valid root-relative targets`
@@ -61,7 +61,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`deadlinks`](..
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`deadlinks`](../behaviors/deadlinks.md) with `deadlinks options` = `default`.
+  1. `alice` runs [`deadlinks`](../behaviors/deadlinks.md) with `deadlinks options` = `default`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `external URLs`
@@ -79,7 +79,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`deadlinks`](..
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`deadlinks`](../behaviors/deadlinks.md) with `deadlinks options` = `default`.
+  1. `alice` runs [`deadlinks`](../behaviors/deadlinks.md) with `deadlinks options` = `default`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `excluded dot-path with broken reference`
@@ -97,7 +97,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`deadlinks`](..
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`deadlinks`](../behaviors/deadlinks.md) with `deadlinks options` = `default`.
+  1. `alice` runs [`deadlinks`](../behaviors/deadlinks.md) with `deadlinks options` = `default`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `broken Markdown link target`
@@ -115,7 +115,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`deadlinks`](..
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`deadlinks`](../behaviors/deadlinks.md) with `deadlinks options` = `default`.
+  1. `alice` runs [`deadlinks`](../behaviors/deadlinks.md) with `deadlinks options` = `default`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `broken OKF path field target`
@@ -133,7 +133,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`deadlinks`](..
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`deadlinks`](../behaviors/deadlinks.md) with `deadlinks options` = `default`.
+  1. `alice` runs [`deadlinks`](../behaviors/deadlinks.md) with `deadlinks options` = `default`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `case-mismatched target`
@@ -151,7 +151,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`deadlinks`](..
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`deadlinks`](../behaviors/deadlinks.md) with `deadlinks options` = `default`.
+  1. `alice` runs [`deadlinks`](../behaviors/deadlinks.md) with `deadlinks options` = `default`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `mixed valid, external, and broken targets`
@@ -169,7 +169,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`deadlinks`](..
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`deadlinks`](../behaviors/deadlinks.md) with `deadlinks options` = `default`.
+  1. `alice` runs [`deadlinks`](../behaviors/deadlinks.md) with `deadlinks options` = `default`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `positional existing directory`
   - `bundle content` = `valid file-relative targets`
@@ -187,13 +187,31 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`deadlinks`](..
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`deadlinks`](../behaviors/deadlinks.md) with `deadlinks options` = `--quiet`.
+  1. `alice` runs [`deadlinks`](../behaviors/deadlinks.md) with `deadlinks options` = `--quiet`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `broken Markdown link target`
   - `exit status` = `1`
   - `standard output` = `dead-link findings`
   - `standard error` = `empty`
+
+### Check a bundle and emit a JSON report with `--format json`
+
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `broken Markdown link target`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`deadlinks`](../behaviors/deadlinks.md) with `deadlinks options` = `default`, `--format` = `json`.
+- **Expected ending state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `broken Markdown link target`
+  - `exit status` = `1`
+  - `standard output` = `JSON report`
+  - `standard error` = `summary line`
 
 ### Check the current working directory when `--bundle` is omitted
 
@@ -205,7 +223,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`deadlinks`](..
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`deadlinks`](../behaviors/deadlinks.md) with `deadlinks options` = `default`.
+  1. `alice` runs [`deadlinks`](../behaviors/deadlinks.md) with `deadlinks options` = `default`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `omitted`
   - `bundle content` = `valid file-relative targets`
@@ -223,7 +241,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`deadlinks`](..
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`deadlinks`](../behaviors/deadlinks.md) with `deadlinks options` = `not applicable`.
+  1. `alice` runs [`deadlinks`](../behaviors/deadlinks.md) with `deadlinks options` = `not applicable`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `missing path`
   - `bundle content` = `not applicable`
@@ -241,7 +259,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`deadlinks`](..
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`deadlinks`](../behaviors/deadlinks.md) with `deadlinks options` = `not applicable`.
+  1. `alice` runs [`deadlinks`](../behaviors/deadlinks.md) with `deadlinks options` = `not applicable`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `omitted (unresolvable current working directory)`
   - `bundle content` = `not applicable`
@@ -259,8 +277,8 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`deadlinks`](..
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`deadlinks`](../behaviors/deadlinks.md) with `deadlinks options` = `default`.
-  2. `bob` ([`Developer`](../actors/developer.md)) runs [`deadlinks`](../behaviors/deadlinks.md) with `deadlinks options` = `default`.
+  1. `alice` runs [`deadlinks`](../behaviors/deadlinks.md) with `deadlinks options` = `default`, `--format` = `text`.
+  2. `bob` ([`Developer`](../actors/developer.md)) runs [`deadlinks`](../behaviors/deadlinks.md) with `deadlinks options` = `default`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `valid file-relative targets`
