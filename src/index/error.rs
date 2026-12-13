@@ -5,10 +5,54 @@ use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use etcetera::HomeDirError;
 use tantivy::TantivyError;
 
-/// Operational or data-integrity failure while initializing tokenizers, reading or writing index
-/// metadata, building a Tantivy index, opening an index read-only, or running BM25 search
+/// Reason a platform cache directory, cache index parent, per-bundle index directory, or an
+/// entry inside it was rejected by the index-directory isolation boundary
+/// (`docs/designs/bundle-root-path-isolation.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum IndexPathRejection {
+    /// The supplied cache root path is empty, relative, or contains `..` traversal components.
+    InvalidCacheRoot,
+    /// The cache index parent, per-bundle index directory, or an entry inside it resolves outside
+    /// the resolved cache index root.
+    EscapesCacheRoot,
+    /// The cache index parent, per-bundle index directory, or an entry inside it is a symbolic
+    /// link (disallowed so index operations cannot escape or alias outside the per-bundle index
+    /// directory).
+    SymlinkNotAllowed,
+    /// A symbolic link encountered while validating the cache or index directory could not be
+    /// canonicalized (such as a dangling link or symbolic link loop).
+    UnresolvableSymlink,
+    /// The resolved cache index parent or per-bundle index directory overlaps the canonical
+    /// bundle root.
+    OverlapsBundleRoot,
+}
+
+impl fmt::Display for IndexPathRejection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidCacheRoot => {
+                f.write_str("cache root path must be a normalized absolute directory path")
+            }
+            Self::EscapesCacheRoot => {
+                f.write_str("path resolves outside the resolved cache index root")
+            }
+            Self::SymlinkNotAllowed => {
+                f.write_str("symbolic links are not permitted in the index directory hierarchy")
+            }
+            Self::UnresolvableSymlink => f.write_str("symbolic link could not be canonicalized"),
+            Self::OverlapsBundleRoot => {
+                f.write_str("index directory overlaps the canonical bundle root")
+            }
+        }
+    }
+}
+
+/// Operational or data-integrity failure while resolving the platform cache directory, verifying
+/// index-directory path containment, initializing tokenizers, reading or writing index metadata,
+/// building a Tantivy index, opening an index read-only, or running BM25 search
 /// (`docs/behaviors/build-index.md`, `docs/behaviors/search.md`,
 /// `docs/designs/explicit-error-handling.md`).
 ///
@@ -16,6 +60,23 @@ use tantivy::TantivyError;
 /// underlying cause exists, exposes it through [`Error::source`].
 #[derive(Debug)]
 pub enum IndexError {
+    /// The platform cache directory could not be determined via `etcetera` (for example, the
+    /// user's home directory is unavailable).
+    CacheDirUnavailable {
+        /// Underlying home-directory resolution error reported by `etcetera`.
+        source: HomeDirError,
+    },
+    /// The cache root, cache index parent, per-bundle index directory, or an entry inside it
+    /// violated the index-directory isolation boundary
+    /// (`docs/designs/bundle-root-path-isolation.md`).
+    BoundaryViolation {
+        /// Failing cache or index directory (or entry) path.
+        path: PathBuf,
+        /// Specific boundary rule that rejected the path.
+        reason: IndexPathRejection,
+        /// Underlying I/O error when canonicalizing a symbolic link failed.
+        source: Option<io::Error>,
+    },
     /// Initializing the embedded Japanese (`vaporetto`) or English (`en_stem`) tokenizer failed.
     TokenizerInit {
         /// Registered tokenizer identifier that failed to initialize (`"vaporetto"` or
@@ -89,12 +150,13 @@ pub enum IndexError {
 
 impl IndexError {
     /// Returns the failing filesystem path retained by this error, or `None` for path-independent
-    /// tokenizer initialization errors.
+    /// cache-resolution or tokenizer initialization errors.
     #[must_use]
     pub fn path(&self) -> Option<&Path> {
         match self {
-            Self::TokenizerInit { .. } => None,
-            Self::NotADirectory { path }
+            Self::CacheDirUnavailable { .. } | Self::TokenizerInit { .. } => None,
+            Self::BoundaryViolation { path, .. }
+            | Self::NotADirectory { path }
             | Self::DirectoryNotFound { path }
             | Self::IndexAlreadyExists { path }
             | Self::Io { path, .. }
@@ -107,7 +169,7 @@ impl IndexError {
 
     /// Returns `true` when this error indicates incompatible or corrupt on-disk index data that
     /// `okfq index` should treat as stale and rebuild from scratch (rather than an inaccessible
-    /// filesystem/permission error).
+    /// filesystem/permission or path-boundary error).
     #[must_use]
     pub const fn is_rebuildable(&self) -> bool {
         match self {
@@ -121,7 +183,9 @@ impl IndexError {
                     | TantivyError::SchemaError(_)
                     | TantivyError::InvalidArgument(_)
             ),
-            Self::TokenizerInit { .. }
+            Self::CacheDirUnavailable { .. }
+            | Self::BoundaryViolation { .. }
+            | Self::TokenizerInit { .. }
             | Self::NotADirectory { .. }
             | Self::DirectoryNotFound { .. }
             | Self::IndexAlreadyExists { .. }
@@ -133,6 +197,30 @@ impl IndexError {
 impl fmt::Display for IndexError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::CacheDirUnavailable { source } => {
+                write!(
+                    f,
+                    "cannot determine platform cache directory for search index: {source}"
+                )
+            }
+            Self::BoundaryViolation {
+                path,
+                reason,
+                source: Some(source),
+            } => write!(
+                f,
+                "refused to access index path '{}': {reason}: {source}",
+                path.display()
+            ),
+            Self::BoundaryViolation {
+                path,
+                reason,
+                source: None,
+            } => write!(
+                f,
+                "refused to access index path '{}': {reason}",
+                path.display()
+            ),
             Self::TokenizerInit { tokenizer, message } => {
                 write!(f, "failed to initialize '{tokenizer}' tokenizer: {message}")
             }
@@ -196,6 +284,10 @@ impl fmt::Display for IndexError {
 impl Error for IndexError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
+            Self::CacheDirUnavailable { source } => Some(source),
+            Self::BoundaryViolation { source, .. } => {
+                source.as_ref().map(|err| err as &(dyn Error + 'static))
+            }
             Self::Io { source, .. } => Some(source),
             Self::Tantivy { source, .. } => Some(source),
             Self::TokenizerInit { .. }
