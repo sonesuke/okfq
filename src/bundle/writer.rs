@@ -1,13 +1,16 @@
 //! Bundle-confined writer for overwriting validated existing in-bundle `.md` files in `format`
 //! write mode (`docs/designs/pure-core-and-io-separation.md`,
-//! `docs/designs/bundle-root-path-isolation.md`, `REQ-FMT-04`, `REQ-FMT-07`).
+//! `docs/designs/bundle-root-path-isolation.md`, `REQ-FMT-04`, `REQ-FMT-07`, `REQ-FMT-11`).
 //!
 //! This module is the only place in `okfq` permitted to write to the bundle filesystem and is
-//! invoked exclusively by `okfq format` in `write` mode (`--check` absent). It never creates new
-//! files or directories, never deletes or renames entries, never modifies permissions, never
-//! writes to dot-paths, non-`.md` assets, or external-target symbolic links, and never touches
-//! files whose existing bytes already match the formatted content.
+//! invoked exclusively by `okfq format` in `write` mode (`--check` absent). Writes occur only as a
+//! final phase after all pure formatting succeeded (`formatted.errors.is_empty()`) and all changed
+//! targets pass bundle-root path and containment validation. It never creates new files or
+//! directories, never deletes or renames entries, never modifies permissions, never writes to
+//! dot-paths, non-`.md` assets, or external-target symbolic links, and never touches files whose
+//! existing bytes already match the formatted content.
 
+use std::error::Error;
 use std::fmt;
 use std::fs;
 use std::io::{self, Write};
@@ -89,6 +92,63 @@ pub enum WriteOutcome {
     Unchanged,
 }
 
+/// Operational error reported by [`write_formatted_bundle`] when pre-write target validation or
+/// the final write phase fails (`REQ-FMT-01`, `REQ-FMT-04`, `REQ-FMT-06`, `REQ-FMT-07`,
+/// `REQ-FMT-11`).
+///
+/// Retains the underlying [`OperationalError`] together with the deterministic sorted list of
+/// bundle-relative paths already overwritten on disk before the failure occurred (empty when the
+/// failure occurred during pre-write validation or on the first file).
+#[derive(Debug)]
+pub struct BundleWriteError {
+    /// Underlying boundary rejection or filesystem I/O failure on the failing file.
+    pub error: OperationalError,
+    /// Bundle-relative paths of in-bundle `.md` files already overwritten on disk before the
+    /// failure occurred.
+    pub already_written: Vec<String>,
+}
+
+impl BundleWriteError {
+    /// Returns the failing filesystem path retained by the underlying [`OperationalError`].
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        self.error.path()
+    }
+
+    /// Returns the underlying [`OperationalError`].
+    #[must_use]
+    pub const fn error(&self) -> &OperationalError {
+        &self.error
+    }
+
+    /// Returns the bundle-relative paths already overwritten on disk before the failure.
+    #[must_use]
+    pub fn already_written(&self) -> &[String] {
+        &self.already_written
+    }
+}
+
+impl fmt::Display for BundleWriteError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.already_written.is_empty() {
+            write!(f, "{}", self.error)
+        } else {
+            write!(
+                f,
+                "{} (already written: {})",
+                self.error,
+                self.already_written.join(", ")
+            )
+        }
+    }
+}
+
+impl Error for BundleWriteError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        Some(&self.error)
+    }
+}
+
 /// Overwrites an existing validated in-bundle `.md` file under `root` when its current bytes
 /// differ from `content` (`docs/designs/bundle-root-path-isolation.md`, `REQ-FMT-04`,
 /// `REQ-FMT-07`).
@@ -150,25 +210,71 @@ pub fn write_markdown_file(
     Ok(WriteOutcome::Written)
 }
 
-/// Writes every changed file in `formatted` under `root` in deterministic sorted bundle-relative
-/// path order, leaving unchanged files and files with [`crate::FormatError`] untouched
-/// (`REQ-FMT-04`, `REQ-FMT-07`).
+/// Writes every changed file in `formatted` under `root` as a final phase only after all pure
+/// formatting succeeded (`!formatted.has_errors()`), in deterministic sorted bundle-relative path
+/// order, leaving unchanged files untouched (`REQ-FMT-04`, `REQ-FMT-07`, `REQ-FMT-11`).
+///
+/// If `formatted` contains any [`crate::FormatError`], this function performs zero filesystem
+/// writes and returns `Ok(Vec::new())` (all-or-nothing write semantics). Otherwise it first
+/// validates every changed target's bundle-relative path and canonical in-bundle `.md`
+/// regular-file containment before writing any file on disk, and then performs the writes in a
+/// final phase.
 ///
 /// Returns the bundle-relative paths of files actually overwritten on disk.
 ///
 /// # Errors
 ///
-/// Returns a typed [`OperationalError`] retaining the failing path and underlying cause on any
-/// boundary rejection or filesystem I/O failure.
+/// Returns a typed [`BundleWriteError`] retaining the failing [`OperationalError`] (path and
+/// underlying cause) together with the bundle-relative paths already overwritten on disk before
+/// the failure occurred (empty if pre-write validation or the first file failed).
 pub fn write_formatted_bundle(
     root: &BundleRoot,
     formatted: &FormattedBundle,
-) -> Result<Vec<String>, OperationalError> {
-    let mut written = Vec::new();
+) -> Result<Vec<String>, BundleWriteError> {
+    write_formatted_bundle_with(root, formatted, write_markdown_file)
+}
+
+fn write_formatted_bundle_with<F>(
+    root: &BundleRoot,
+    formatted: &FormattedBundle,
+    mut write_one: F,
+) -> Result<Vec<String>, BundleWriteError>
+where
+    F: FnMut(&BundleRoot, &BundleMarkdownPath, &str) -> Result<WriteOutcome, OperationalError>,
+{
+    if formatted.has_errors() {
+        return Ok(Vec::new());
+    }
+
+    let mut targets = Vec::new();
     for file in formatted.changed_files() {
-        let path = BundleMarkdownPath::parse_under_root(root, &file.path)?;
-        if write_markdown_file(root, &path, &file.content)? == WriteOutcome::Written {
-            written.push(file.path.clone());
+        let path = BundleMarkdownPath::parse_under_root(root, &file.path).map_err(|error| {
+            BundleWriteError {
+                error,
+                already_written: Vec::new(),
+            }
+        })?;
+        let diagnostic_path = root.diagnostic_path(Some(path.as_str()));
+        resolve_writable_target(root, &path, &diagnostic_path).map_err(|error| {
+            BundleWriteError {
+                error,
+                already_written: Vec::new(),
+            }
+        })?;
+        targets.push((path, file.content.as_str()));
+    }
+
+    let mut written = Vec::new();
+    for (path, content) in targets {
+        match write_one(root, &path, content) {
+            Ok(WriteOutcome::Written) => written.push(path.as_str().to_owned()),
+            Ok(WriteOutcome::Unchanged) => {}
+            Err(error) => {
+                return Err(BundleWriteError {
+                    error,
+                    already_written: written,
+                });
+            }
         }
     }
     Ok(written)
@@ -429,10 +535,38 @@ fn verify_canonical_containment_and_no_dots<'a>(
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use std::error::Error;
+    use std::fs;
+    use std::io;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
 
-    use super::BundleMarkdownPath;
+    use super::{BundleMarkdownPath, BundleWriteError, WriteOutcome, write_formatted_bundle_with};
     use crate::bundle::error::{OperationalError, WritePathRejection};
+    use crate::bundle::root::BundleRoot;
+    use crate::core::bundle_format::{FormattedBundle, FormattedFile};
+    use crate::core::frontmatter_format::{FormatError, FormatErrorCause};
+
+    struct TempDirGuard(PathBuf);
+
+    impl TempDirGuard {
+        fn new(label: &str) -> Self {
+            static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+            let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "okfq-writer-unit-{label}-{}-{id}",
+                std::process::id()
+            ));
+            fs::create_dir_all(&path).expect("temp dir creatable");
+            Self(path)
+        }
+    }
+
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
 
     #[test]
     fn accepts_valid_normalized_bundle_relative_markdown_paths() {
@@ -488,5 +622,98 @@ mod tests {
                 other => panic!("expected WriteTargetRejected for {raw:?}, got {other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn write_formatted_bundle_with_skips_writes_when_errors_present_and_reports_already_written_on_failure()
+     {
+        let temp = TempDirGuard::new("partial-write");
+        fs::write(temp.0.join("a.md"), "#   A\n").expect("a.md writable");
+        fs::write(temp.0.join("b.md"), "#   B\n").expect("b.md writable");
+        fs::write(temp.0.join("c.md"), "#   C\n").expect("c.md writable");
+        let root = BundleRoot::new(&temp.0).expect("root must validate");
+
+        // 1. Any FormatError short-circuits before calling the writer closure at all.
+        let with_error = FormattedBundle {
+            files: vec![FormattedFile {
+                path: "a.md".to_owned(),
+                content: "# A\n".to_owned(),
+                changed: true,
+                first_difference: None,
+            }],
+            errors: vec![FormatError::new(
+                "broken.md",
+                FormatErrorCause::UnclosedDelimiter,
+            )],
+        };
+        let mut called = 0usize;
+        let written = write_formatted_bundle_with(&root, &with_error, |_, _, _| {
+            called += 1;
+            Ok(WriteOutcome::Written)
+        })
+        .expect("errors must short-circuit without failing");
+        assert!(written.is_empty());
+        assert_eq!(called, 0);
+
+        // 2. Injected write failure after first file aborts remaining writes and names already-written files.
+        let all_valid = FormattedBundle {
+            files: vec![
+                FormattedFile {
+                    path: "a.md".to_owned(),
+                    content: "# A\n".to_owned(),
+                    changed: true,
+                    first_difference: None,
+                },
+                FormattedFile {
+                    path: "b.md".to_owned(),
+                    content: "# B\n".to_owned(),
+                    changed: true,
+                    first_difference: None,
+                },
+                FormattedFile {
+                    path: "c.md".to_owned(),
+                    content: "# C\n".to_owned(),
+                    changed: true,
+                    first_difference: None,
+                },
+            ],
+            errors: Vec::new(),
+        };
+        let mut visited = Vec::new();
+        let err: BundleWriteError = write_formatted_bundle_with(&root, &all_valid, |r, p, _| {
+            visited.push(p.as_str().to_owned());
+            if p.as_str() == "b.md" {
+                Err(OperationalError::FileUnwritable {
+                    path: r.diagnostic_path(Some(p.as_str())),
+                    source: io::Error::new(io::ErrorKind::PermissionDenied, "injected failure"),
+                })
+            } else {
+                Ok(WriteOutcome::Written)
+            }
+        })
+        .expect_err("second file failure must return BundleWriteError");
+
+        assert_eq!(visited, vec!["a.md".to_owned(), "b.md".to_owned()]);
+        assert_eq!(err.already_written(), &["a.md".to_owned()]);
+        assert_eq!(err.path(), temp.0.join("b.md").as_path());
+        assert!(matches!(
+            err.error(),
+            OperationalError::FileUnwritable { .. }
+        ));
+        assert!(err.source().is_some());
+        let rendered = err.to_string();
+        assert!(rendered.contains(&temp.0.join("b.md").display().to_string()));
+        assert!(rendered.contains("(already written: a.md)"));
+
+        // 3. Failure on the very first file has empty already_written and omits the parenthetical.
+        let first_err = write_formatted_bundle_with(&root, &all_valid, |r, p, _| {
+            Err(OperationalError::FileUnwritable {
+                path: r.diagnostic_path(Some(p.as_str())),
+                source: io::Error::new(io::ErrorKind::PermissionDenied, "first failed"),
+            })
+        })
+        .expect_err("first file failure must return BundleWriteError");
+        assert!(first_err.already_written().is_empty());
+        assert!(!first_err.to_string().contains("already written"));
     }
 }

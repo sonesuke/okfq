@@ -38,11 +38,11 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use okfq::bundle::{HostPathResolution, write_formatted_bundle};
+use okfq::bundle::{BundleWriteError, HostPathResolution, write_formatted_bundle};
 use okfq::{
     AbsentFilterValue, BundleRoot, BundleSnapshot, ConceptGraph, DeadLinkFinding, FindQuery,
-    FindQueryError, FormatCheckFinding, FormatError, IndexDirectory, IndexError, LinksQuery,
-    LinksQueryError, OperationalError, SearchHit, TocNode, TocQuery, TocQueryError,
+    FindQueryError, FormatCheckFinding, FormatError, FormattedBundle, IndexDirectory, IndexError,
+    LinksQuery, LinksQueryError, OperationalError, SearchHit, TocNode, TocQuery, TocQueryError,
     TocSubdirErrorKind, TypeCount, UnknownConceptReason, UtcTimestamp, ValidationFinding,
     build_toc, check_deadlinks, compare_freshness, evaluate_find, extract_search_documents,
     format_bundle, load_bundle, render_toc, resolve_starting_concept, resolve_toc_subdir,
@@ -103,8 +103,19 @@ impl fmt::Display for FormatFinding {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Unformatted(finding) => write!(f, "{finding}"),
-            Self::Error(error) => write!(f, "{error}"),
+            Self::Error(error) => write!(f, "invalid: {error}"),
         }
+    }
+}
+
+/// Single `formatted: <path>` line emitted to standard output by `okfq format` in write mode
+/// when every file is valid and `<path>` was overwritten (`docs/behaviors/format.md`,
+/// `REQ-FMT-06`, `REQ-FMT-11`).
+struct FormattedPathLine<'a>(&'a str);
+
+impl fmt::Display for FormattedPathLine<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "formatted: {}", self.0)
     }
 }
 
@@ -370,6 +381,9 @@ pub(crate) enum CliError {
     },
     /// Operational failure reported by the bundle filesystem adapter.
     Bundle(OperationalError),
+    /// Operational failure reported by the bundle-confined Markdown writer during the final write
+    /// phase (retaining any files already written before the failure).
+    BundleWrite(BundleWriteError),
     /// Operational or data-integrity failure reported by the search index adapter.
     Index(IndexError),
     /// No search index exists yet for the bundle when running `okfq search`
@@ -423,6 +437,7 @@ impl fmt::Display for CliError {
                 path.display()
             ),
             Self::Bundle(error) => write!(f, "error: {error}"),
+            Self::BundleWrite(error) => write!(f, "error: {error}"),
             Self::Index(error) => write!(f, "error: {error}"),
             Self::IndexAbsent {
                 bundle_path,
@@ -449,6 +464,7 @@ impl Error for CliError {
             Self::SystemClock(error) => Some(error),
             Self::CurrentDirUnresolvable { source, .. } => Some(source),
             Self::Bundle(error) => Some(error),
+            Self::BundleWrite(error) => Some(error),
             Self::Index(error) => Some(error),
             Self::IndexAbsent { .. } => None,
         }
@@ -508,7 +524,36 @@ where
     WOut: Write,
     WErr: Write,
 {
-    let outcome = match execute(args, get_cwd, get_now, resolve_index_dir) {
+    run_with_all_deps(
+        args,
+        get_cwd,
+        get_now,
+        resolve_index_dir,
+        write_formatted_bundle,
+        stdout,
+        stderr,
+    )
+}
+
+fn run_with_all_deps<I, FCwd, FNow, FIndexDir, FWriteBundle, WOut, WErr>(
+    args: I,
+    get_cwd: FCwd,
+    get_now: FNow,
+    resolve_index_dir: FIndexDir,
+    write_bundle: FWriteBundle,
+    stdout: &mut WOut,
+    stderr: &mut WErr,
+) -> Result<ExitCode, io::Error>
+where
+    I: IntoIterator<Item = OsString>,
+    FCwd: FnOnce() -> io::Result<PathBuf>,
+    FNow: FnOnce() -> Result<UtcTimestamp, SystemClockError>,
+    FIndexDir: FnOnce(&BundleRoot) -> Result<IndexDirectory, IndexError>,
+    FWriteBundle: FnOnce(&BundleRoot, &FormattedBundle) -> Result<Vec<String>, BundleWriteError>,
+    WOut: Write,
+    WErr: Write,
+{
+    let outcome = match execute(args, get_cwd, get_now, resolve_index_dir, write_bundle) {
         Ok(outcome) => outcome,
         Err(failure) => {
             match (failure.format, failure.command) {
@@ -619,15 +664,36 @@ where
         } => {
             let summary_line = summary.to_string();
             match format {
-                OutputFormat::Text => emit_lines_with_summary(
-                    &findings,
-                    EXIT_FINDINGS,
-                    "findings",
-                    &summary_line,
-                    quiet,
-                    stdout,
-                    stderr,
-                ),
+                OutputFormat::Text => {
+                    if findings.is_empty() {
+                        if matches!(summary, FormatSummary::Write { .. }) {
+                            let lines: Vec<FormattedPathLine<'_>> =
+                                changed.iter().map(|path| FormattedPathLine(path)).collect();
+                            emit_lines_with_summary(
+                                &lines,
+                                EXIT_OK,
+                                "formatted files",
+                                &summary_line,
+                                quiet,
+                                stdout,
+                                stderr,
+                            )
+                        } else {
+                            emit_summary(stderr, &summary_line, quiet)?;
+                            Ok(ExitCode::from(EXIT_OK))
+                        }
+                    } else {
+                        emit_lines_with_summary(
+                            &findings,
+                            EXIT_FINDINGS,
+                            "findings",
+                            &summary_line,
+                            quiet,
+                            stdout,
+                            stderr,
+                        )
+                    }
+                }
                 OutputFormat::Json => {
                     let exit_code = if findings.is_empty() {
                         EXIT_OK
@@ -753,17 +819,19 @@ where
     }
 }
 
-fn execute<I, FCwd, FNow, FIndexDir>(
+fn execute<I, FCwd, FNow, FIndexDir, FWriteBundle>(
     args: I,
     get_cwd: FCwd,
     get_now: FNow,
     resolve_index_dir: FIndexDir,
+    write_bundle: FWriteBundle,
 ) -> Result<CommandOutcome, CliFailure>
 where
     I: IntoIterator<Item = OsString>,
     FCwd: FnOnce() -> io::Result<PathBuf>,
     FNow: FnOnce() -> Result<UtcTimestamp, SystemClockError>,
     FIndexDir: FnOnce(&BundleRoot) -> Result<IndexDirectory, IndexError>,
+    FWriteBundle: FnOnce(&BundleRoot, &FormattedBundle) -> Result<Vec<String>, BundleWriteError>,
 {
     let command = parse_args_with_context(args).map_err(|parse_err| CliFailure {
         command: parse_err.command,
@@ -772,23 +840,27 @@ where
     })?;
     let command_name = command.name();
     let output_format = command.output_format();
-    execute_command(command, get_cwd, get_now, resolve_index_dir).map_err(|error| CliFailure {
-        command: Some(command_name),
-        format: output_format,
-        error,
+    execute_command(command, get_cwd, get_now, resolve_index_dir, write_bundle).map_err(|error| {
+        CliFailure {
+            command: Some(command_name),
+            format: output_format,
+            error,
+        }
     })
 }
 
-fn execute_command<FCwd, FNow, FIndexDir>(
+fn execute_command<FCwd, FNow, FIndexDir, FWriteBundle>(
     command: Command,
     get_cwd: FCwd,
     get_now: FNow,
     resolve_index_dir: FIndexDir,
+    write_bundle: FWriteBundle,
 ) -> Result<CommandOutcome, CliError>
 where
     FCwd: FnOnce() -> io::Result<PathBuf>,
     FNow: FnOnce() -> Result<UtcTimestamp, SystemClockError>,
     FIndexDir: FnOnce(&BundleRoot) -> Result<IndexDirectory, IndexError>,
+    FWriteBundle: FnOnce(&BundleRoot, &FormattedBundle) -> Result<Vec<String>, BundleWriteError>,
 {
     match command {
         Command::Deadlinks {
@@ -873,8 +945,11 @@ where
                     format,
                 })
             } else {
-                let written = write_formatted_bundle(&loaded.root, &formatted)
-                    .map_err(|error| map_bundle_error(error, loaded.used_default_cwd))?;
+                let written = if formatted.has_errors() {
+                    Vec::new()
+                } else {
+                    write_bundle(&loaded.root, &formatted).map_err(CliError::BundleWrite)?
+                };
                 let written_set: BTreeSet<&str> = written.iter().map(String::as_str).collect();
                 let unchanged: Vec<String> = formatted
                     .files
@@ -1684,15 +1759,17 @@ mod tests {
     use std::process::ExitCode;
     use std::time::{Duration, UNIX_EPOCH};
 
+    use okfq::bundle::BundleWriteError;
     use okfq::{
-        DepthErrorKind, FindQueryError, FrontmatterError, INDEX_METADATA_FILENAME, IndexDirectory,
-        IndexError, LinksQueryError, TocDepthErrorKind, TocQueryError, TocSubdirErrorKind,
-        UnknownConceptReason, UtcTimestamp,
+        BundleRoot, DepthErrorKind, FindQueryError, FormattedBundle, FrontmatterError,
+        INDEX_METADATA_FILENAME, IndexDirectory, IndexError, LinksQueryError, OperationalError,
+        TocDepthErrorKind, TocQueryError, TocSubdirErrorKind, UnknownConceptReason, UtcTimestamp,
     };
 
     use super::{
         CliError, EXIT_FINDINGS, EXIT_OK, EXIT_OPERATIONAL_ERROR, STALE_INDEX_NOTICE,
-        SystemClockError, current_utc_timestamp, run_with_deps, system_time_to_utc,
+        SystemClockError, current_utc_timestamp, run_with_all_deps, run_with_deps,
+        system_time_to_utc,
     };
 
     fn os_args(values: &[&str]) -> Vec<OsString> {
@@ -2097,7 +2174,7 @@ mod tests {
                 &["format"],
                 &errors_dir,
                 EXIT_FINDINGS,
-                "bad.md:3: invalid YAML 1.2 frontmatter:",
+                "invalid: bad.md:3: invalid YAML 1.2 frontmatter:",
                 "okfq format: 0 formatted, 0 unchanged, 1 invalid\n",
             ),
             (
@@ -2377,8 +2454,7 @@ mod tests {
     }
 
     #[test]
-    fn format_check_reports_sorted_unformatted_and_errors_without_writing_and_write_updates_valid_only()
-     {
+    fn format_check_separates_invalid_from_unformatted_and_write_mode_is_all_or_nothing() {
         let temp = TempTestDir(
             std::env::temp_dir().join(format!("okfq-cli-format-modes-{}", std::process::id())),
         );
@@ -2391,7 +2467,8 @@ mod tests {
         std::fs::write(&invalid_path, "---\ntype: A\ntype: B\n---\n")
             .expect("invalid fixture writable");
 
-        // Check mode reports both in sorted path order without modifying either file.
+        // Check mode reports both in sorted path order, prefixing invalid entries with `invalid: `,
+        // without modifying either file.
         let mut check_out = Vec::new();
         let mut check_err = Vec::new();
         let check_code = run_with_cwd(
@@ -2409,7 +2486,10 @@ mod tests {
         let check_text = String::from_utf8(check_out).expect("UTF-8 stdout");
         let check_lines: Vec<&str> = check_text.lines().collect();
         assert_eq!(check_lines.len(), 2);
-        assert!(check_lines[0].starts_with("a_invalid.md:3: duplicate key in YAML frontmatter:"));
+        assert!(
+            check_lines[0]
+                .starts_with("invalid: a_invalid.md:3: duplicate key in YAML frontmatter:")
+        );
         assert!(check_lines[0].contains("line 2"));
         assert_eq!(check_lines[1], "z_valid.md:1: trailing whitespace");
         assert_eq!(
@@ -2421,7 +2501,8 @@ mod tests {
             "---\ntype: A\ntype: B\n---\n"
         );
 
-        // Write mode formats only valid files, leaves invalid files untouched, and reports errors.
+        // Write mode is all-or-nothing: when any file is invalid, zero files are modified and
+        // only `invalid:` lines are emitted on stdout.
         let mut write_out = Vec::new();
         let mut write_err = Vec::new();
         let write_code = run_with_cwd(
@@ -2434,20 +2515,144 @@ mod tests {
         assert_eq!(write_code, ExitCode::from(EXIT_FINDINGS));
         assert_eq!(
             String::from_utf8(write_err).expect("UTF-8 stderr"),
-            "okfq format: 1 formatted, 0 unchanged, 1 invalid\n"
+            "okfq format: 0 formatted, 1 unchanged, 1 invalid\n"
         );
         let write_text = String::from_utf8(write_out).expect("UTF-8 stdout");
         let write_lines: Vec<&str> = write_text.lines().collect();
         assert_eq!(write_lines.len(), 1);
-        assert!(write_lines[0].starts_with("a_invalid.md:3: duplicate key in YAML frontmatter:"));
+        assert!(
+            write_lines[0]
+                .starts_with("invalid: a_invalid.md:3: duplicate key in YAML frontmatter:")
+        );
         assert!(write_lines[0].contains("line 2"));
         assert_eq!(
             std::fs::read_to_string(&valid_path).expect("valid readable"),
-            "# Heading\n"
+            "#   Heading\n"
         );
         assert_eq!(
             std::fs::read_to_string(&invalid_path).expect("invalid readable"),
             "---\ntype: A\ntype: B\n---\n"
+        );
+
+        // Once the invalid file is removed, write mode formats changed files and prints
+        // `formatted: <path>` lines on stdout with exit 0; broken stdout reports exit 2.
+        std::fs::remove_file(&invalid_path).expect("invalid removable");
+        let mut broken_err = Vec::new();
+        let broken_code = run_with_cwd(
+            os_args(&["okfq", "format"]),
+            || Ok(bundle_dir.clone()),
+            &mut FailingWriter,
+            &mut broken_err,
+        )
+        .expect("broken stdout diagnostic writable");
+        assert_eq!(broken_code, ExitCode::from(EXIT_OPERATIONAL_ERROR));
+        assert!(String::from_utf8_lossy(&broken_err).contains("broken pipe"));
+        // File was formatted in the write phase before stdout broke; restore and test clean run.
+        std::fs::write(&valid_path, "#   Heading\n").expect("valid fixture re-writable");
+        std::fs::write(bundle_dir.join("clean.md"), "# Clean\n").expect("clean fixture writable");
+
+        let mut ok_out = Vec::new();
+        let mut ok_err = Vec::new();
+        let ok_code = run_with_cwd(
+            os_args(&["okfq", "format"]),
+            || Ok(bundle_dir.clone()),
+            &mut ok_out,
+            &mut ok_err,
+        )
+        .expect("ok output writable");
+        assert_eq!(ok_code, ExitCode::from(EXIT_OK));
+        assert_eq!(
+            String::from_utf8(ok_out).expect("UTF-8 stdout"),
+            "formatted: z_valid.md\n"
+        );
+        assert_eq!(
+            String::from_utf8(ok_err).expect("UTF-8 stderr"),
+            "okfq format: 1 formatted, 1 unchanged, 0 invalid\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&valid_path).expect("valid readable"),
+            "# Heading\n"
+        );
+    }
+
+    #[test]
+    fn format_injected_partial_write_failure_reports_already_written_in_text_and_json_modes() {
+        let temp = TempTestDir(
+            std::env::temp_dir().join(format!("okfq-cli-format-partial-{}", std::process::id())),
+        );
+        let bundle_dir = temp.0.join("bundle");
+        std::fs::create_dir_all(&bundle_dir).expect("bundle dir creatable");
+        std::fs::write(bundle_dir.join("a.md"), "#   A\n").expect("a.md writable");
+        std::fs::write(bundle_dir.join("b.md"), "#   B\n").expect("b.md writable");
+
+        let failing_writer = |root: &BundleRoot, _formatted: &FormattedBundle| {
+            Err(BundleWriteError {
+                error: OperationalError::FileUnwritable {
+                    path: root.input_path().join("b.md"),
+                    source: io::Error::new(io::ErrorKind::PermissionDenied, "injected EACCES"),
+                },
+                already_written: vec!["a.md".to_owned()],
+            })
+        };
+
+        // Text mode (with `--quiet` to verify operational errors are never suppressed).
+        let mut text_out = Vec::new();
+        let mut text_err = Vec::new();
+        let text_code = run_with_all_deps(
+            os_args(&["okfq", "format", "--quiet"]),
+            || Ok(bundle_dir.clone()),
+            || Ok(UtcTimestamp::parse("2026-06-30T00:00:00Z").expect("valid")),
+            IndexDirectory::for_bundle,
+            failing_writer,
+            &mut text_out,
+            &mut text_err,
+        )
+        .expect("stderr writable");
+        assert_eq!(text_code, ExitCode::from(EXIT_OPERATIONAL_ERROR));
+        assert!(text_out.is_empty());
+        let text_stderr = String::from_utf8(text_err).expect("UTF-8 stderr");
+        assert!(text_stderr.contains("error:"));
+        assert!(text_stderr.contains("b.md"));
+        assert!(text_stderr.contains("(already written: a.md)"));
+        assert!(!text_stderr.contains("okfq format:"));
+
+        // JSON mode (with `--quiet`) emits structured JSON error object naming already_written.
+        let mut json_out = Vec::new();
+        let mut json_err = Vec::new();
+        let json_code = run_with_all_deps(
+            os_args(&["okfq", "format", "--format", "json", "--quiet"]),
+            || Ok(bundle_dir.clone()),
+            || Ok(UtcTimestamp::parse("2026-06-30T00:00:00Z").expect("valid")),
+            IndexDirectory::for_bundle,
+            failing_writer,
+            &mut json_out,
+            &mut json_err,
+        )
+        .expect("stderr writable");
+        assert_eq!(json_code, ExitCode::from(EXIT_OPERATIONAL_ERROR));
+        assert!(json_out.is_empty());
+        let json_stderr = String::from_utf8(json_err).expect("UTF-8 stderr");
+        assert!(json_stderr.ends_with('\n') && !json_stderr.contains('\r'));
+        assert_eq!(json_stderr.lines().count(), 1);
+        let parsed: serde_json::Value =
+            serde_json::from_str(&json_stderr).expect("valid JSON error object");
+        assert_eq!(parsed["schema"], 1);
+        assert_eq!(parsed["command"], "format");
+        assert_eq!(parsed["status"], "error");
+        assert_eq!(parsed["error"]["kind"], "file_unwritable");
+        assert_eq!(
+            parsed["error"]["path"],
+            bundle_dir.join("b.md").to_string_lossy().as_ref()
+        );
+        assert_eq!(
+            parsed["error"]["already_written"],
+            serde_json::json!(["a.md"])
+        );
+        assert!(
+            parsed["error"]["message"]
+                .as_str()
+                .expect("message string")
+                .contains("(already written: a.md)")
         );
     }
 
