@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "x-okf-type": "Constraint",
+  "title": "Constraint Frontmatter Schema",
+  "description": "Draft 2020-12 JSON Schema for Constraint concept frontmatter in the okfq specification bundle.",
+  "type": "object",
+  "required": [
+    "type",
+    "title",
+    "description",
+    "tags"
+  ],
+  "properties": {
+    "type": {
+      "const": "Constraint",
+      "description": "OKF concept type identifying a Constraint specification document."
+    },
+    "title": {
+      "$ref": "#/$defs/nonEmptyString",
+      "description": "Non-empty Constraint document title."
+    },
+    "description": {
+      "$ref": "#/$defs/nonEmptyString",
+      "description": "Non-empty summary of the Constraint specification document."
+    },
+    "tags": {
+      "type": "array",
+      "description": "Non-empty unique tags starting with the bundle's conventional leading tag \"constraint\".",
+      "prefixItems": [
+        {
+          "const": "constraint"
+        }
+      ],
+      "items": {
+        "$ref": "#/$defs/nonEmptyString"
+      },
+      "minItems": 1,
+      "uniqueItems": true
+    }
+  },
+  "additionalProperties": true,
+  "$defs": {
+    "nonEmptyString": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S"
+    }
+  }
+}
