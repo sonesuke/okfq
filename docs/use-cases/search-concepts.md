@@ -31,7 +31,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`search`](../be
   - `bundle content` = `index up to date, matching body or heading passage`
   - `exit status` = `0`
   - `standard output` = `ranked results`
-  - `standard error` = `empty`
+  - `standard error` = `summary line`
 
 ### Search an up-to-date index with an English query ranked across title, heading, and body
 
@@ -49,7 +49,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`search`](../be
   - `bundle content` = `index up to date, ranked across title, heading, and body`
   - `exit status` = `0`
   - `standard output` = `ranked results`
-  - `standard error` = `empty`
+  - `standard error` = `summary line`
 
 ### Search an up-to-date index with a title-only match
 
@@ -67,7 +67,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`search`](../be
   - `bundle content` = `index up to date, title-only match`
   - `exit status` = `0`
   - `standard output` = `ranked results`
-  - `standard error` = `empty`
+  - `standard error` = `summary line`
 
 ### Limit search results with `--limit <n>`
 
@@ -85,7 +85,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`search`](../be
   - `bundle content` = `index up to date, matches exceeding limit`
   - `exit status` = `0`
   - `standard output` = `ranked results`
-  - `standard error` = `empty`
+  - `standard error` = `summary line`
 
 ### Search an up-to-date index with zero matching concepts
 
@@ -103,7 +103,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`search`](../be
   - `bundle content` = `index up to date, no matching concepts`
   - `exit status` = `0`
   - `standard output` = `empty`
-  - `standard error` = `empty`
+  - `standard error` = `summary line`
 
 ### Search a stale index with matching concepts
 
@@ -121,7 +121,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`search`](../be
   - `bundle content` = `index stale, matching body or heading passage`
   - `exit status` = `0`
   - `standard output` = `ranked results`
-  - `standard error` = `stale index notice`
+  - `standard error` = `stale index notice and summary line`
 
 ### Search a stale index with zero matching concepts
 
@@ -139,7 +139,25 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`search`](../be
   - `bundle content` = `index stale, no matching concepts`
   - `exit status` = `0`
   - `standard output` = `empty`
-  - `standard error` = `stale index notice`
+  - `standard error` = `stale index notice and summary line`
+
+### Search a stale index quietly with `--quiet`
+
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `index stale, matching body or heading passage`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`search`](../behaviors/search.md) with `search options` = `--quiet`, `<query>` = `English query`.
+- **Expected ending state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `index stale, matching body or heading passage`
+  - `exit status` = `0`
+  - `standard output` = `ranked results`
+  - `standard error` = `empty`
 
 ### Search an up-to-date index using a positional `<bundle>`
 
@@ -157,7 +175,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`search`](../be
   - `bundle content` = `index up to date, matching body or heading passage`
   - `exit status` = `0`
   - `standard output` = `ranked results`
-  - `standard error` = `empty`
+  - `standard error` = `summary line`
 
 ### Search the current working directory with a mixed-language query when `--bundle` is omitted
 
@@ -175,7 +193,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`search`](../be
   - `bundle content` = `index up to date, matching body or heading passage`
   - `exit status` = `0`
   - `standard output` = `ranked results`
-  - `standard error` = `empty`
+  - `standard error` = `summary line`
 
 ### Fail with an operational error when the search index is absent
 
@@ -266,4 +284,4 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`search`](../be
   - `bundle content` = `index stale, matching body or heading passage`
   - `exit status` = `0`
   - `standard output` = `ranked results`
-  - `standard error` = `stale index notice`
+  - `standard error` = `stale index notice and summary line`

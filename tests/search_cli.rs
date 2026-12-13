@@ -145,7 +145,11 @@ fn build_bundle_index(bundle_dir: &Path, cache: &IsolatedCache) {
         out.stdout,
         out.stderr
     );
-    assert!(out.stderr.is_empty());
+    assert!(
+        out.stderr.starts_with("okfq index: ") && out.stderr.ends_with(" concepts\n"),
+        "expected index stderr summary, got {:?}",
+        out.stderr
+    );
 }
 
 fn assert_operational_error(output: &CliOutput, expected_needles: &[&str]) {
@@ -186,27 +190,33 @@ fn assert_operational_error(output: &CliOutput, expected_needles: &[&str]) {
     }
 }
 
-fn assert_stale_notice(stderr: &str) {
+fn assert_stale_stderr(stderr: &str, expected_results: usize) {
     assert!(
         stderr.ends_with('\n'),
-        "stale notice must be LF-terminated: {stderr:?}"
+        "stale stderr must be LF-terminated: {stderr:?}"
     );
     assert!(
         !stderr.contains('\r'),
-        "stale notice must use LF only: {stderr:?}"
+        "stale stderr must use LF only: {stderr:?}"
     );
+    let lines: Vec<&str> = stderr.lines().collect();
     assert_eq!(
-        stderr.lines().count(),
-        1,
-        "stale notice must be strictly a single line: {stderr:?}"
+        lines.len(),
+        2,
+        "stale stderr must contain the stale notice followed by the summary line: {stderr:?}"
     );
     assert!(
-        stderr.contains("stale"),
+        lines[0].contains("stale"),
         "stale notice must mention staleness: {stderr:?}"
     );
     assert!(
-        stderr.contains("okfq index"),
+        lines[0].contains("okfq index"),
         "stale notice must recommend running `okfq index`: {stderr:?}"
+    );
+    assert_eq!(
+        lines[1],
+        format!("okfq search: {expected_results} results (index: stale)"),
+        "second stderr line must be the exact stale summary: {stderr:?}"
     );
 }
 
@@ -919,9 +929,15 @@ fn japanese_english_stemming_mixed_language_option_ordering_and_double_dash_quer
         &cache,
     );
     assert_eq!(ja_out.code, Some(0));
-    assert!(ja_out.stderr.is_empty());
     let ja_lines = parse_result_lines(&ja_out.stdout);
     assert!(!ja_lines.is_empty());
+    assert_eq!(
+        ja_out.stderr,
+        format!(
+            "okfq search: {} results (index: up to date)\n",
+            ja_lines.len()
+        )
+    );
     assert_eq!(ja_lines[0].0, "ja/concept.md");
 
     // 2. English stemming query (`tables` matches `table`).
@@ -936,7 +952,10 @@ fn japanese_english_stemming_mixed_language_option_ordering_and_double_dash_quer
         &cache,
     );
     assert_eq!(en_out.code, Some(0));
-    assert!(en_out.stderr.is_empty());
+    assert_eq!(
+        en_out.stderr,
+        "okfq search: 1 results (index: up to date)\n"
+    );
     let en_lines = parse_result_lines(&en_out.stdout);
     assert_eq!(en_lines.len(), 1);
     assert_eq!(en_lines[0].0, "en/table-layout.md");
@@ -970,7 +989,10 @@ fn japanese_english_stemming_mixed_language_option_ordering_and_double_dash_quer
         &cache,
     );
     assert_eq!(mixed_explicit.code, Some(0));
-    assert!(mixed_explicit.stderr.is_empty());
+    assert_eq!(
+        mixed_explicit.stderr,
+        "okfq search: 2 results (index: up to date)\n"
+    );
     assert_eq!(mixed_explicit, mixed_positional);
     assert_eq!(mixed_explicit, mixed_omitted);
     let mixed_lines = parse_result_lines(&mixed_explicit.stdout);
@@ -1012,7 +1034,10 @@ fn japanese_english_stemming_mixed_language_option_ordering_and_double_dash_quer
         &cache,
     );
     assert_eq!(dd_out.code, Some(0));
-    assert!(dd_out.stderr.is_empty());
+    assert_eq!(
+        dd_out.stderr,
+        "okfq search: 1 results (index: up to date)\n"
+    );
     assert_eq!(dd_out, dd_positional);
     let dd_lines = parse_result_lines(&dd_out.stdout);
     assert_eq!(dd_lines.len(), 1);
@@ -1043,7 +1068,10 @@ fn japanese_english_stemming_mixed_language_option_ordering_and_double_dash_quer
             "expected empty stdout for {zero_query:?}, got {:?}",
             zero_out.stdout
         );
-        assert!(zero_out.stderr.is_empty());
+        assert_eq!(
+            zero_out.stderr,
+            "okfq search: 0 results (index: up to date)\n"
+        );
     }
 
     // 6. Empty-bundle index always returns exit 0 with empty stdout.
@@ -1053,7 +1081,10 @@ fn japanese_english_stemming_mixed_language_option_ordering_and_double_dash_quer
     let empty_search = run_okfq(["search", "anything"], Some(&empty_bundle), &cache);
     assert_eq!(empty_search.code, Some(0));
     assert!(empty_search.stdout.is_empty());
-    assert!(empty_search.stderr.is_empty());
+    assert_eq!(
+        empty_search.stderr,
+        "okfq search: 0 results (index: up to date)\n"
+    );
 }
 
 // -----------------------------------------------------------------------------
@@ -1095,7 +1126,10 @@ fn bm25_field_weight_ranking_title_above_headings_above_body_and_path_tie_breaki
         &cache,
     );
     assert_eq!(en_out.code, Some(0));
-    assert!(en_out.stderr.is_empty());
+    assert_eq!(
+        en_out.stderr,
+        "okfq search: 3 results (index: up to date)\n"
+    );
     let en_paths: Vec<&str> = parse_result_lines(&en_out.stdout)
         .into_iter()
         .map(|(p, _)| p)
@@ -1129,7 +1163,10 @@ fn bm25_field_weight_ranking_title_above_headings_above_body_and_path_tie_breaki
         &cache,
     );
     assert_eq!(ja_out.code, Some(0));
-    assert!(ja_out.stderr.is_empty());
+    assert_eq!(
+        ja_out.stderr,
+        "okfq search: 3 results (index: up to date)\n"
+    );
     let ja_paths: Vec<&str> = parse_result_lines(&ja_out.stdout)
         .into_iter()
         .map(|(p, _)| p)
@@ -1163,7 +1200,10 @@ fn bm25_field_weight_ranking_title_above_headings_above_body_and_path_tie_breaki
         &cache,
     );
     assert_eq!(mix_out.code, Some(0));
-    assert!(mix_out.stderr.is_empty());
+    assert_eq!(
+        mix_out.stderr,
+        "okfq search: 3 results (index: up to date)\n"
+    );
     let mix_paths: Vec<&str> = parse_result_lines(&mix_out.stdout)
         .into_iter()
         .map(|(p, _)| p)
@@ -1189,7 +1229,10 @@ fn bm25_field_weight_ranking_title_above_headings_above_body_and_path_tie_breaki
         &cache,
     );
     assert_eq!(tie_out.code, Some(0));
-    assert!(tie_out.stderr.is_empty());
+    assert_eq!(
+        tie_out.stderr,
+        "okfq search: 5 results (index: up to date)\n"
+    );
     let tie_paths: Vec<&str> = parse_result_lines(&tie_out.stdout)
         .into_iter()
         .map(|(p, _)| p)
@@ -1391,7 +1434,10 @@ fn default_limit_20_and_explicit_limit_truncation_with_deterministic_tie_breakin
         &cache,
     );
     assert_eq!(default_out.code, Some(0));
-    assert!(default_out.stderr.is_empty());
+    assert_eq!(
+        default_out.stderr,
+        "okfq search: 20 results (index: up to date)\n"
+    );
     assert_eq!(default_out, explicit_20);
 
     let default_paths: Vec<&str> = parse_result_lines(&default_out.stdout)
@@ -1415,7 +1461,10 @@ fn default_limit_20_and_explicit_limit_truncation_with_deterministic_tie_breakin
         &cache,
     );
     assert_eq!(limit_3.code, Some(0));
-    assert!(limit_3.stderr.is_empty());
+    assert_eq!(
+        limit_3.stderr,
+        "okfq search: 3 results (index: up to date)\n"
+    );
     let limit_3_paths: Vec<&str> = parse_result_lines(&limit_3.stdout)
         .into_iter()
         .map(|(p, _)| p)
@@ -1429,7 +1478,10 @@ fn default_limit_20_and_explicit_limit_truncation_with_deterministic_tie_breakin
         &cache,
     );
     assert_eq!(omitted_5.code, Some(0));
-    assert!(omitted_5.stderr.is_empty());
+    assert_eq!(
+        omitted_5.stderr,
+        "okfq search: 5 results (index: up to date)\n"
+    );
     let omitted_5_paths: Vec<&str> = parse_result_lines(&omitted_5.stdout)
         .into_iter()
         .map(|(p, _)| p)
@@ -1480,8 +1532,8 @@ fn stale_index_reports_one_line_stderr_notice_reflects_existing_index_and_never_
         &cache,
     );
     assert_eq!(still_fresh.code, Some(0));
-    assert!(
-        still_fresh.stderr.is_empty(),
+    assert_eq!(
+        still_fresh.stderr, "okfq search: 2 results (index: up to date)\n",
         "excluded non-concept changes must not trigger staleness: {:?}",
         still_fresh.stderr
     );
@@ -1499,7 +1551,7 @@ fn stale_index_reports_one_line_stderr_notice_reflects_existing_index_and_never_
     let bundle_before = fingerprint_tree(&bundle_dir);
     let idx_before = fingerprint_tree(&idx_dir);
 
-    // 1. Stale search for old term still returns existing index hits + 1-line stale notice + exit 0.
+    // 1. Stale search for old term still returns existing index hits + stale notice + stale summary + exit 0.
     let stale_hit_1 = run_okfq(
         [
             OsStr::new("search"),
@@ -1511,7 +1563,7 @@ fn stale_index_reports_one_line_stderr_notice_reflects_existing_index_and_never_
         &cache,
     );
     assert_eq!(stale_hit_1.code, Some(0));
-    assert_stale_notice(&stale_hit_1.stderr);
+    assert_stale_stderr(&stale_hit_1.stderr, 2);
     let stale_paths: Vec<&str> = parse_result_lines(&stale_hit_1.stdout)
         .into_iter()
         .map(|(p, _)| p)
@@ -1531,7 +1583,7 @@ fn stale_index_reports_one_line_stderr_notice_reflects_existing_index_and_never_
     );
     assert_eq!(stale_hit_1, stale_hit_2);
 
-    // 3. Stale search with `--limit 1` truncates to 1 result and emits stale notice.
+    // 3. Stale search with `--limit 1` truncates to 1 result and emits stale notice + stale summary.
     let stale_limited = run_okfq(
         [
             OsStr::new("search"),
@@ -1545,14 +1597,14 @@ fn stale_index_reports_one_line_stderr_notice_reflects_existing_index_and_never_
         &cache,
     );
     assert_eq!(stale_limited.code, Some(0));
-    assert_stale_notice(&stale_limited.stderr);
+    assert_stale_stderr(&stale_limited.stderr, 1);
     assert_eq!(parse_result_lines(&stale_limited.stdout).len(), 1);
 
     // 4. Stale search with omitted `--bundle`.
     let stale_omitted = run_okfq(["search", "jasper"], Some(&bundle_dir), &cache);
     assert_eq!(stale_omitted, stale_hit_1);
 
-    // 5. Stale search for newly added unindexed term (`no matching concepts`): empty stdout + stale notice + exit 0.
+    // 5. Stale search for newly added unindexed term (`no matching concepts`): empty stdout + stale notice + stale summary + exit 0.
     let stale_empty = run_okfq(
         [
             OsStr::new("search"),
@@ -1565,13 +1617,28 @@ fn stale_index_reports_one_line_stderr_notice_reflects_existing_index_and_never_
     );
     assert_eq!(stale_empty.code, Some(0));
     assert!(stale_empty.stdout.is_empty());
-    assert_stale_notice(&stale_empty.stderr);
+    assert_stale_stderr(&stale_empty.stderr, 0);
+
+    // 6. `--quiet` suppresses BOTH the stale notice and the stderr summary while keeping stdout hits.
+    let stale_quiet = run_okfq(
+        [
+            OsStr::new("search"),
+            OsStr::new("--quiet"),
+            bundle_dir.as_os_str(),
+            OsStr::new("jasper"),
+        ],
+        None,
+        &cache,
+    );
+    assert_eq!(stale_quiet.code, Some(0));
+    assert_eq!(stale_quiet.stdout, stale_hit_1.stdout);
+    assert!(stale_quiet.stderr.is_empty());
 
     // Neither bundle nor cache index was modified by any stale search.
     assert_eq!(fingerprint_tree(&bundle_dir), bundle_before);
     assert_eq!(fingerprint_tree(&idx_dir), idx_before);
 
-    // 6. Rebuilding with `okfq index` restores up-to-date state and reflects updated concepts.
+    // 7. Rebuilding with `okfq index` restores up-to-date state and reflects updated concepts.
     build_bundle_index(&bundle_dir, &cache);
     let fresh_after_rebuild = run_okfq(
         [
@@ -1584,7 +1651,10 @@ fn stale_index_reports_one_line_stderr_notice_reflects_existing_index_and_never_
         &cache,
     );
     assert_eq!(fresh_after_rebuild.code, Some(0));
-    assert!(fresh_after_rebuild.stderr.is_empty());
+    assert_eq!(
+        fresh_after_rebuild.stderr,
+        "okfq search: 2 results (index: up to date)\n"
+    );
     let fresh_paths: Vec<&str> = parse_result_lines(&fresh_after_rebuild.stdout)
         .into_iter()
         .map(|(p, _)| p)
@@ -1646,7 +1716,7 @@ fn strictly_read_only_on_readonly_index_dir_byte_repeatable_broken_stdout_and_do
         &cache,
     );
     assert_eq!(run_1.code, Some(0));
-    assert!(run_1.stderr.is_empty());
+    assert_eq!(run_1.stderr, "okfq search: 1 results (index: up to date)\n");
     assert_eq!(run_1, run_2);
     assert_eq!(parse_result_lines(&run_1.stdout).len(), 1);
 
@@ -1698,7 +1768,10 @@ fn strictly_read_only_on_readonly_index_dir_byte_repeatable_broken_stdout_and_do
             .expect("okfq executes with broken stdout on zero matches");
         assert_eq!(raw.status.code(), Some(0));
         assert!(raw.stdout.is_empty());
-        assert!(raw.stderr.is_empty());
+        assert_eq!(
+            String::from_utf8(raw.stderr).expect("stderr UTF-8"),
+            "okfq search: 0 results (index: up to date)\n"
+        );
     }
 
     // Dogfood end-to-end against repository `docs/` bundle (strictly read-only on `docs/`).
@@ -1719,14 +1792,78 @@ fn strictly_read_only_on_readonly_index_dir_byte_repeatable_broken_stdout_and_do
         &cache,
     );
     assert_eq!(docs_search.code, Some(0));
-    assert!(docs_search.stderr.is_empty());
     let docs_hits = parse_result_lines(&docs_search.stdout);
     assert!(!docs_hits.is_empty() && docs_hits.len() <= 5);
+    assert_eq!(
+        docs_search.stderr,
+        format!(
+            "okfq search: {} results (index: up to date)\n",
+            docs_hits.len()
+        )
+    );
     assert!(
         docs_hits
             .iter()
             .any(|(path, _)| *path == "behaviors/search.md" || *path == "behaviors/build-index.md")
     );
+
+    // `--quiet` suppresses the summary on up-to-date search while preserving stdout results,
+    // and never suppresses exit-2 errors; invalid `--quiet` / `--strict` usage exits 2.
+    let docs_search_quiet = run_okfq(
+        [
+            OsStr::new("search"),
+            OsStr::new("--quiet"),
+            OsStr::new("--bundle"),
+            docs_dir.as_os_str(),
+            OsStr::new("BM25"),
+            OsStr::new("--limit"),
+            OsStr::new("5"),
+        ],
+        None,
+        &cache,
+    );
+    assert_eq!(docs_search_quiet.code, Some(0));
+    assert_eq!(docs_search_quiet.stdout, docs_search.stdout);
+    assert!(docs_search_quiet.stderr.is_empty());
+
+    let absent_dir = temp.child("unindexed-bundle");
+    write_file(
+        &absent_dir.join("a.md"),
+        "---\ntype: Concept\n---\nHello.\n",
+    );
+    let absent_quiet = run_okfq(
+        [
+            OsStr::new("search"),
+            OsStr::new("--quiet"),
+            absent_dir.as_os_str(),
+            OsStr::new("Hello"),
+        ],
+        None,
+        &cache,
+    );
+    assert_operational_error(&absent_quiet, &["error:", "no search index", "okfq index"]);
+    assert!(!absent_quiet.stderr.contains("okfq search:"));
+
+    for (args, needle) in [
+        (
+            vec!["search", "--quiet", "BM25", "--quiet"],
+            "duplicate --quiet",
+        ),
+        (vec!["search", "--quiet=true", "BM25"], "--quiet=true"),
+        (vec!["search", "-q", "BM25"], "-q"),
+        (vec!["search", "--strict", "BM25"], "--strict"),
+    ] {
+        let out = run_okfq(args, None, &cache);
+        assert_operational_error(
+            &out,
+            &[
+                needle,
+                "Run 'okfq help' for the full synopsis, or 'okfq help <subcommand>' for details.",
+            ],
+        );
+        assert_eq!(out.stderr.lines().count(), 2);
+    }
+
     assert_eq!(fingerprint_tree(&docs_dir), docs_before);
 }
 
@@ -1769,7 +1906,10 @@ fn linux_search_honors_xdg_cache_home_and_home_cache_fallback() {
         .output()
         .expect("okfq search runs under XDG_CACHE_HOME");
     assert_eq!(search_xdg.status.code(), Some(0));
-    assert!(search_xdg.stderr.is_empty());
+    assert_eq!(
+        String::from_utf8(search_xdg.stderr).expect("stderr UTF-8"),
+        "okfq search: 1 results (index: up to date)\n"
+    );
     let xdg_stdout = String::from_utf8(search_xdg.stdout).expect("stdout UTF-8");
     let xdg_hits = parse_result_lines(&xdg_stdout);
     assert_eq!(xdg_hits.len(), 1);
@@ -1819,7 +1959,10 @@ fn linux_search_honors_xdg_cache_home_and_home_cache_fallback() {
         .output()
         .expect("okfq search runs with relative XDG_CACHE_HOME");
     assert_eq!(search_rel.status.code(), Some(0));
-    assert!(search_rel.stderr.is_empty());
+    assert_eq!(
+        String::from_utf8(search_rel.stderr).expect("stderr UTF-8"),
+        "okfq search: 1 results (index: up to date)\n"
+    );
     let rel_stdout = String::from_utf8(search_rel.stdout).expect("stdout UTF-8");
     assert_eq!(rel_stdout, xdg_stdout);
 }

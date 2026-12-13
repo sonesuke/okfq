@@ -55,7 +55,7 @@ fn run_deadlinks_omitted(cwd: &Path) -> CliOutput {
     run_okfq(["deadlinks"], Some(cwd))
 }
 
-fn assert_no_findings(output: &CliOutput) {
+fn assert_no_findings(output: &CliOutput, expected_concepts: usize) {
     assert_eq!(
         output.code,
         Some(0),
@@ -68,14 +68,19 @@ fn assert_no_findings(output: &CliOutput) {
         "expected empty stdout, got {:?}",
         output.stdout
     );
-    assert!(
-        output.stderr.is_empty(),
-        "expected empty stderr, got {:?}",
+    assert_eq!(
+        output.stderr,
+        format!("okfq deadlinks: {expected_concepts} concepts, 0 dead links\n"),
+        "expected exact stderr summary, got {:?}",
         output.stderr
     );
 }
 
-fn assert_dead_link_findings(output: &CliOutput, expected_lines: &[&str]) {
+fn assert_dead_link_findings(
+    output: &CliOutput,
+    expected_concepts: usize,
+    expected_lines: &[&str],
+) {
     assert_eq!(
         output.code,
         Some(1),
@@ -83,9 +88,13 @@ fn assert_dead_link_findings(output: &CliOutput, expected_lines: &[&str]) {
         output.stdout,
         output.stderr
     );
-    assert!(
-        output.stderr.is_empty(),
-        "expected empty stderr on dead-link findings, got {:?}",
+    assert_eq!(
+        output.stderr,
+        format!(
+            "okfq deadlinks: {expected_concepts} concepts, {} dead links\n",
+            expected_lines.len()
+        ),
+        "expected exact stderr summary on dead-link findings, got {:?}",
         output.stderr
     );
     let actual_lines: Vec<&str> = output.stdout.lines().collect();
@@ -294,8 +303,8 @@ fn invalid_cli_usage_exits_2_without_panicking() {
 #[test]
 fn no_references_empty_and_plain_markdown_exit_0_with_no_findings() {
     let empty_temp = TempDir::new("cli-no-refs-empty");
-    assert_no_findings(&run_deadlinks_bundle(empty_temp.path()));
-    assert_no_findings(&run_deadlinks_omitted(empty_temp.path()));
+    assert_no_findings(&run_deadlinks_bundle(empty_temp.path()), 0);
+    assert_no_findings(&run_deadlinks_omitted(empty_temp.path()), 0);
 
     let temp = TempDir::new("cli-no-refs-plain");
     let plain_dir = temp.child("plain");
@@ -306,8 +315,8 @@ fn no_references_empty_and_plain_markdown_exit_0_with_no_findings() {
     );
     write_file(&plain_dir.join("notes.md"), "Non-concept without links.\n");
 
-    assert_no_findings(&run_deadlinks_bundle(&plain_dir));
-    assert_no_findings(&run_deadlinks_omitted(&plain_dir));
+    assert_no_findings(&run_deadlinks_bundle(&plain_dir), 1);
+    assert_no_findings(&run_deadlinks_omitted(&plain_dir), 1);
 }
 
 #[test]
@@ -343,17 +352,20 @@ See [root](/), [dev](/actors/developer.md#actor), [readme](/README.md),
 ",
     );
 
-    assert_no_findings(&run_deadlinks_bundle(&bundle_dir));
-    assert_no_findings(&run_deadlinks_omitted(&bundle_dir));
+    assert_no_findings(&run_deadlinks_bundle(&bundle_dir), 2);
+    assert_no_findings(&run_deadlinks_omitted(&bundle_dir), 2);
 
     // Confirm `--bundle=<path>` and `--bundle .` produce identical results.
     let mut eq_arg = std::ffi::OsString::from("--bundle=");
     eq_arg.push(&bundle_dir);
-    assert_no_findings(&run_okfq(
-        [OsStr::new("deadlinks"), eq_arg.as_os_str()],
-        None,
-    ));
-    assert_no_findings(&run_okfq(["deadlinks", "--bundle", "."], Some(&bundle_dir)));
+    assert_no_findings(
+        &run_okfq([OsStr::new("deadlinks"), eq_arg.as_os_str()], None),
+        2,
+    );
+    assert_no_findings(
+        &run_okfq(["deadlinks", "--bundle", "."], Some(&bundle_dir)),
+        2,
+    );
 }
 
 #[test]
@@ -390,8 +402,8 @@ See [orders](../tables/orders.md), [self](#top), [here](./), [up](../),
 ",
     );
 
-    assert_no_findings(&run_deadlinks_bundle(&bundle_dir));
-    assert_no_findings(&run_deadlinks_omitted(&bundle_dir));
+    assert_no_findings(&run_deadlinks_bundle(&bundle_dir), 2);
+    assert_no_findings(&run_deadlinks_omitted(&bundle_dir), 2);
 }
 
 #[test]
@@ -417,8 +429,8 @@ See [concept](../my%20concept.md#top) and [report](/assets/report%202026.txt).
 ",
     );
 
-    assert_no_findings(&run_deadlinks_bundle(&bundle_dir));
-    assert_no_findings(&run_deadlinks_omitted(&bundle_dir));
+    assert_no_findings(&run_deadlinks_bundle(&bundle_dir), 2);
+    assert_no_findings(&run_deadlinks_omitted(&bundle_dir), 2);
 }
 
 #[test]
@@ -445,7 +457,7 @@ superseded_by: https://example.com/v2
 Read [spec](https://example.com/spec#links) or email [us](mailto:alice@example.com).
 ",
     );
-    assert_no_findings(&run_deadlinks_bundle(&urls_dir));
+    assert_no_findings(&run_deadlinks_bundle(&urls_dir), 1);
 
     let scope_dir = temp.child("scope");
     write_file(
@@ -473,7 +485,7 @@ sources:
 # Single
 ",
     );
-    assert_no_findings(&run_deadlinks_bundle(&scope_dir));
+    assert_no_findings(&run_deadlinks_bundle(&scope_dir), 2);
 }
 
 #[test]
@@ -543,8 +555,9 @@ See [ext-file](ext-file.md), [ext-dir](sub/ext%20dir/),
         );
     }
 
-    assert_no_findings(&run_deadlinks_bundle(&bundle_dir));
-    assert_no_findings(&run_deadlinks_omitted(&bundle_dir));
+    let expected_concepts = if cfg!(unix) { 2 } else { 1 };
+    assert_no_findings(&run_deadlinks_bundle(&bundle_dir), expected_concepts);
+    assert_no_findings(&run_deadlinks_omitted(&bundle_dir), expected_concepts);
 }
 
 #[test]
@@ -559,7 +572,7 @@ fn excluded_dot_path_and_excluded_external_symlink_with_broken_references_exit_0
         &dot_bundle.join(".hidden/broken.md"),
         "---\ntype: Concept\nresource: /missing.md\n---\n\n[broken](missing.md)\n",
     );
-    assert_no_findings(&run_deadlinks_bundle(&dot_bundle));
+    assert_no_findings(&run_deadlinks_bundle(&dot_bundle), 1);
 
     // 2. Excluded external-target symbolic link with broken reference (Unix).
     #[cfg(unix)]
@@ -577,7 +590,7 @@ fn excluded_dot_path_and_excluded_external_symlink_with_broken_references_exit_0
             &ext_bundle.join("ext-broken.md"),
         );
         symlink(&outside_dir, &ext_bundle.join("ext-dir"));
-        assert_no_findings(&run_deadlinks_bundle(&ext_bundle));
+        assert_no_findings(&run_deadlinks_bundle(&ext_bundle), 1);
     }
 }
 
@@ -614,8 +627,8 @@ See [rel](missing.md), [root](/sub/missing.md#sec), [ref][missing-ref],
         "log.md:5: markdown link: missing-from-log.md",
         "notes.md:1: markdown link: missing-note.md",
     ];
-    assert_dead_link_findings(&run_deadlinks_bundle(&bundle_dir), expected);
-    assert_dead_link_findings(&run_deadlinks_omitted(&bundle_dir), expected);
+    assert_dead_link_findings(&run_deadlinks_bundle(&bundle_dir), 0, expected);
+    assert_dead_link_findings(&run_deadlinks_omitted(&bundle_dir), 0, expected);
 }
 
 #[test]
@@ -663,8 +676,8 @@ sources:
         "concepts/calc.md:10: attester.resource: /missing/attester.md",
         "concepts/calc.md:11: superseded_by: ./missing-v2.md",
     ];
-    assert_dead_link_findings(&run_deadlinks_bundle(&bundle_dir), expected);
-    assert_dead_link_findings(&run_deadlinks_omitted(&bundle_dir), expected);
+    assert_dead_link_findings(&run_deadlinks_bundle(&bundle_dir), 2, expected);
+    assert_dead_link_findings(&run_deadlinks_omitted(&bundle_dir), 2, expected);
 }
 
 #[test]
@@ -710,7 +723,7 @@ See [wrong-case](../Actors/developer.md).
             "UseCases/Check.md:6: markdown link: ../Actors/developer.md",
         ]
     };
-    assert_dead_link_findings(&run_deadlinks_bundle(&bundle_dir), &expected);
+    assert_dead_link_findings(&run_deadlinks_bundle(&bundle_dir), 2, &expected);
 }
 
 #[test]
@@ -729,6 +742,7 @@ fn percent_decoded_missing_target_and_target_inside_dot_path_exit_1() {
     );
     assert_dead_link_findings(
         &run_deadlinks_bundle(&percent_dir),
+        1,
         &[
             "concept.md:3: resource: /assets/no%20such%20file.csv",
             "index.md:1: markdown link: my%20missing%20concept.md",
@@ -751,6 +765,7 @@ See [rel](.hidden/note.md) and [encoded](/%2Ehidden/note.md).
     );
     assert_dead_link_findings(
         &run_deadlinks_bundle(&dot_target_dir),
+        1,
         &[
             "doc.md:3: resource: /.hidden/note.md",
             "doc.md:6: markdown link: .hidden/note.md",
@@ -815,8 +830,8 @@ See [dev](../actors/developer.md), [url](https://example.com), [dotdot](../../ou
         "behaviors/deadlinks.md:12: markdown link: missing-link.md",
         "index.md:1: markdown link: /does-not-exist.md",
     ];
-    assert_dead_link_findings(&run_deadlinks_bundle(&bundle_dir), expected);
-    assert_dead_link_findings(&run_deadlinks_omitted(&bundle_dir), expected);
+    assert_dead_link_findings(&run_deadlinks_bundle(&bundle_dir), 2, expected);
+    assert_dead_link_findings(&run_deadlinks_omitted(&bundle_dir), 2, expected);
 }
 
 // -----------------------------------------------------------------------------
@@ -838,8 +853,8 @@ fn read_only_and_repeatable_execution_leaves_bundle_unchanged() {
     let second_clean = run_deadlinks_bundle(&clean_dir);
     let clean_after = fingerprint_tree(&clean_dir);
 
-    assert_no_findings(&first_clean);
-    assert_no_findings(&second_clean);
+    assert_no_findings(&first_clean, 1);
+    assert_no_findings(&second_clean, 1);
     assert_eq!(first_clean.code, second_clean.code);
     assert_eq!(first_clean.stdout, second_clean.stdout);
     assert_eq!(first_clean.stderr, second_clean.stderr);
@@ -862,8 +877,8 @@ fn read_only_and_repeatable_execution_leaves_bundle_unchanged() {
         "index.md:1: markdown link: missing.md",
         "index.md:1: markdown link: /nope.md",
     ];
-    assert_dead_link_findings(&first_broken, expected);
-    assert_dead_link_findings(&second_broken, expected);
+    assert_dead_link_findings(&first_broken, 0, expected);
+    assert_dead_link_findings(&second_broken, 0, expected);
     assert_eq!(first_broken.code, second_broken.code);
     assert_eq!(first_broken.stdout, second_broken.stdout);
     assert_eq!(first_broken.stderr, second_broken.stderr);
@@ -880,10 +895,10 @@ fn repository_docs_bundle_passes_with_explicit_bundle_and_omitted_cwd() {
     let before = fingerprint_tree(&docs_dir);
 
     let explicit = run_okfq(["deadlinks", "--bundle", "docs"], Some(&repo_root));
-    assert_no_findings(&explicit);
+    assert_no_findings(&explicit, 29);
 
     let omitted = run_deadlinks_omitted(&docs_dir);
-    assert_no_findings(&omitted);
+    assert_no_findings(&omitted, 29);
 
     let after = fingerprint_tree(&docs_dir);
     assert_eq!(after, before, "checking docs/ must not mutate docs/");
@@ -900,6 +915,7 @@ fn reports_path_line_format_without_column_for_crlf_frontmatter_and_fullwidth_li
 
     assert_dead_link_findings(
         &run_deadlinks_bundle(&bundle_dir),
+        1,
         &[
             "concepts/search.md:5: sources[].resource: ../missing-src.md",
             "concepts/search.md:8: markdown link: nope-a.md",
@@ -911,7 +927,7 @@ fn reports_path_line_format_without_column_for_crlf_frontmatter_and_fullwidth_li
 #[test]
 fn positional_bundle_matches_explicit_bundle_and_rejects_conflict_with_two_line_diagnostic() {
     let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    assert_no_findings(&run_okfq(["deadlinks", "docs"], Some(&repo_root)));
+    assert_no_findings(&run_okfq(["deadlinks", "docs"], Some(&repo_root)), 29);
 
     let temp = TempDir::new("cli-positional-bundle");
     let bundle_dir = temp.child("bundle");
@@ -949,4 +965,66 @@ fn positional_bundle_matches_explicit_bundle_and_rejects_conflict_with_two_line_
         ],
     );
     assert_eq!(conflict.stderr.lines().count(), 2);
+}
+
+#[test]
+fn quiet_suppresses_stderr_summary_preserves_findings_and_errors_and_rejects_invalid_flags() {
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let clean_quiet = run_okfq(["deadlinks", "--quiet", "docs"], Some(&repo_root));
+    assert_eq!(clean_quiet.code, Some(0));
+    assert!(clean_quiet.stdout.is_empty());
+    assert!(clean_quiet.stderr.is_empty());
+
+    let temp = TempDir::new("cli-deadlinks-quiet");
+    let bundle_dir = temp.child("bundle");
+    write_file(
+        &bundle_dir.join("a.md"),
+        "---\ntype: Concept\n---\n\nSee [broken](missing.md).\n",
+    );
+
+    let broken_quiet = run_okfq(
+        [
+            OsStr::new("deadlinks"),
+            bundle_dir.as_os_str(),
+            OsStr::new("--quiet"),
+        ],
+        None,
+    );
+    assert_eq!(broken_quiet.code, Some(1));
+    assert_eq!(broken_quiet.stdout, "a.md:5: markdown link: missing.md\n");
+    assert!(broken_quiet.stderr.is_empty());
+
+    // Operational error is never suppressed by `--quiet`.
+    let missing = temp.child("no-such");
+    let missing_quiet = run_okfq(
+        [
+            OsStr::new("deadlinks"),
+            OsStr::new("--quiet"),
+            missing.as_os_str(),
+        ],
+        None,
+    );
+    assert_operational_error(
+        &missing_quiet,
+        &["error:", "--bundle path", &missing.display().to_string()],
+    );
+    assert!(!missing_quiet.stderr.contains("okfq deadlinks:"));
+
+    // Duplicate `--quiet`, `--quiet=...`, `-q`, and `--strict` produce two-line usage diagnostics.
+    for (args, expected) in [
+        (vec!["deadlinks", "--quiet", "--quiet"], "duplicate --quiet"),
+        (vec!["deadlinks", "--quiet=true"], "--quiet=true"),
+        (vec!["deadlinks", "-q"], "-q"),
+        (vec!["deadlinks", "--strict"], "--strict"),
+    ] {
+        let out = run_okfq(args, None);
+        assert_operational_error(
+            &out,
+            &[
+                expected,
+                "Run 'okfq help' for the full synopsis, or 'okfq help <subcommand>' for details.",
+            ],
+        );
+        assert_eq!(out.stderr.lines().count(), 2);
+    }
 }

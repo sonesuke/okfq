@@ -31,7 +31,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`links`](../beh
   - `bundle content` = `adjacent concepts`
   - `exit status` = `0`
   - `standard output` = `sorted concept paths`
-  - `standard error` = `empty`
+  - `standard error` = `summary line`
 
 ### Traverse 1-hop links from a starting concept given as a concept ID
 
@@ -49,7 +49,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`links`](../beh
   - `bundle content` = `adjacent concepts`
   - `exit status` = `0`
   - `standard output` = `sorted concept paths`
-  - `standard error` = `empty`
+  - `standard error` = `summary line`
 
 ### Traverse links from an isolated concept
 
@@ -67,7 +67,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`links`](../beh
   - `bundle content` = `isolated concept`
   - `exit status` = `0`
   - `standard output` = `empty`
-  - `standard error` = `empty`
+  - `standard error` = `summary line`
 
 ### Traverse outgoing edges only when only incoming edges exist
 
@@ -85,7 +85,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`links`](../beh
   - `bundle content` = `incoming edges only`
   - `exit status` = `0`
   - `standard output` = `empty`
-  - `standard error` = `empty`
+  - `standard error` = `summary line`
 
 ### Traverse incoming backlinks to a concept
 
@@ -103,7 +103,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`links`](../beh
   - `bundle content` = `adjacent concepts`
   - `exit status` = `0`
   - `standard output` = `sorted concept paths`
-  - `standard error` = `empty`
+  - `standard error` = `summary line`
 
 ### Traverse a multi-hop chain up to depth 2
 
@@ -121,7 +121,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`links`](../beh
   - `bundle content` = `multi-hop chain`
   - `exit status` = `0`
   - `standard output` = `sorted concept paths`
-  - `standard error` = `empty`
+  - `standard error` = `summary line`
 
 ### Traverse a cyclic graph up to depth 2
 
@@ -139,7 +139,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`links`](../beh
   - `bundle content` = `cyclic graph`
   - `exit status` = `0`
   - `standard output` = `sorted concept paths`
-  - `standard error` = `empty`
+  - `standard error` = `summary line`
 
 ### Traverse with combined depth, direction, and edge-kind filters
 
@@ -157,7 +157,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`links`](../beh
   - `bundle content` = `multi-hop chain`
   - `exit status` = `0`
   - `standard output` = `sorted concept paths`
-  - `standard error` = `empty`
+  - `standard error` = `summary line`
 
 ### Traverse 1-hop links from a starting concept given as a host path inside the bundle
 
@@ -170,6 +170,24 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`links`](../beh
   - `standard error` = `not run`
 - **Steps:**
   1. `alice` runs [`links`](../behaviors/links.md) with `traversal options` = `default`, `<concept>` = `host path inside bundle`.
+- **Expected ending state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `adjacent concepts`
+  - `exit status` = `0`
+  - `standard output` = `sorted concept paths`
+  - `standard error` = `summary line`
+
+### Traverse 1-hop links quietly with `--quiet`
+
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `adjacent concepts`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`links`](../behaviors/links.md) with `traversal options` = `--quiet`, `<concept>` = `concept file path`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `adjacent concepts`
@@ -193,7 +211,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`links`](../beh
   - `bundle content` = `adjacent concepts`
   - `exit status` = `0`
   - `standard output` = `sorted concept paths`
-  - `standard error` = `empty`
+  - `standard error` = `summary line`
 
 ### Fail with an operational error when the starting concept is missing
 
@@ -266,4 +284,4 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`links`](../beh
   - `bundle content` = `multi-hop chain`
   - `exit status` = `0`
   - `standard output` = `sorted concept paths`
-  - `standard error` = `empty`
+  - `standard error` = `summary line`

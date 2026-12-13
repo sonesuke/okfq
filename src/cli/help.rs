@@ -81,7 +81,7 @@ const DEADLINKS_HELP: &str = "\
 okfq deadlinks - Check in-bundle Markdown links and OKF path fields
 
 Usage:
-  okfq deadlinks [--bundle <path> | <bundle>]
+  okfq deadlinks [--bundle <path> | <bundle>] [--quiet]
   okfq deadlinks <--help|-h>
 
 Summary:
@@ -90,18 +90,21 @@ Summary:
   attester.resource, and superseded_by) under the bundle root. External URLs,
   scope descriptors, paths resolving outside the bundle root, dot-paths, and
   external-target symbolic links are excluded. Broken targets are printed to
-  stdout as <path>:<line>: <kind>: <target>.
+  stdout as <path>:<line>: <kind>: <target>. Writes a one-line summary
+  (okfq deadlinks: <N> concepts, <D> dead links) to stderr unless --quiet is
+  set.
 
 Arguments:
   <bundle>  Optional bundle root directory, equivalent to --bundle <path> (default: .)
 
 Options:
   --bundle <path>  Bundle root directory, cannot combine with <bundle> (default: .)
+  --quiet          Suppress the stderr summary line (default: disabled)
   -h, --help       Display help for deadlinks and exit
 
 Exit Status:
-  0  No broken in-bundle links or OKF path fields found
-  1  One or more broken in-bundle links or OKF path fields reported on stdout
+  0  No broken in-bundle links or OKF path fields found (stderr summary unless --quiet)
+  1  One or more broken in-bundle links or OKF path fields reported on stdout (stderr summary unless --quiet)
   2  Operational or CLI usage error reported on stderr
 
 Examples:
@@ -116,7 +119,7 @@ const VALIDATE_HELP: &str = "\
 okfq validate - Check OKF v0.3 bundle conformance
 
 Usage:
-  okfq validate [--bundle <path> | <bundle>]
+  okfq validate [--bundle <path> | <bundle>] [--strict] [--quiet]
   okfq validate <--help|-h>
 
 Summary:
@@ -125,17 +128,22 @@ Summary:
   and log.md rules, non-concept .md files, required entry keys, timestamps,
   field shapes, and vocabulary values) under the bundle root. Findings are
   printed to stdout as <path>:<line>: <severity>: <rule>: <target>: <message>.
+  Writes a one-line summary (okfq validate: <N> concepts, <E> errors, <W>
+  warnings, plus (--strict: warnings fail) when --strict is set) to stderr
+  unless --quiet is set.
 
 Arguments:
   <bundle>  Optional bundle root directory, equivalent to --bundle <path> (default: .)
 
 Options:
   --bundle <path>  Bundle root directory, cannot combine with <bundle> (default: .)
+  --strict         Exit with status 1 when any warning is reported (default: disabled)
+  --quiet          Suppress the stderr summary line (default: disabled)
   -h, --help       Display help for validate and exit
 
 Exit Status:
-  0  Bundle is conformant (no conformance errors; warnings may be reported on stdout)
-  1  One or more conformance errors reported on stdout
+  0  Bundle is conformant (no conformance errors; warnings allowed unless --strict is set)
+  1  One or more conformance errors (or warnings with --strict) reported on stdout
   2  Operational or CLI usage error reported on stderr
 
 Examples:
@@ -144,13 +152,16 @@ Examples:
 
   # Validate the docs/ bundle using a positional bundle root
   okfq validate docs
+
+  # Fail on warnings as well as conformance errors (CI strict mode)
+  okfq validate --strict docs
 ";
 
 const FORMAT_HELP: &str = "\
 okfq format - Format YAML 1.2 frontmatter and Markdown bodies in an OKF bundle
 
 Usage:
-  okfq format [--bundle <path> | <bundle>] [--check]
+  okfq format [--bundle <path> | <bundle>] [--check] [--quiet]
   okfq format <--help|-h>
 
 Summary:
@@ -160,7 +171,9 @@ Summary:
   only valid in-bundle .md files whose formatted bytes differ; with --check
   (check mode), verifies formatting strictly read-only without modifying files
   and reports <path>:<line>: <reason> (or <path>:<line>: <cause> for invalid
-  files) on stdout.
+  files) on stdout. Writes a one-line summary to stderr (okfq format: <N>
+  formatted, <M> unchanged, <K> invalid in write mode; <N> formatted, <M> need
+  formatting, <K> invalid in check mode) unless --quiet is set.
 
 Arguments:
   <bundle>  Optional bundle root directory, equivalent to --bundle <path> (default: .)
@@ -168,6 +181,7 @@ Arguments:
 Options:
   --bundle <path>  Bundle root directory, cannot combine with <bundle> (default: .)
   --check          Check formatting read-only without modifying files (default: write mode)
+  --quiet          Suppress the stderr summary line (default: disabled)
   -h, --help       Display help for format and exit
 
 Exit Status:
@@ -187,7 +201,7 @@ const FIND_HELP: &str = "\
 okfq find - List concepts in an OKF v0.3 bundle matching filter predicates
 
 Usage:
-  okfq find [--bundle <path> | <bundle>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale] [--list-types]
+  okfq find [--bundle <path> | <bundle>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale] [--list-types] [--quiet]
   okfq find <--help|-h>
 
 Summary:
@@ -198,7 +212,9 @@ Summary:
   concepts instead of paths. When a --type, --status, or --trust filter value
   occurs on no concept in the bundle, writes a one-line note to stderr (for
   example, \"note: no concept has type '<value>'; see 'okfq find --list-types'.\")
-  while keeping exit status 0.
+  while keeping exit status 0. Writes a one-line summary (okfq find: <R>
+  results) to stderr unless --quiet is set (which suppresses both the summary
+  and note: hints).
 
 Arguments:
   <bundle>  Optional bundle root directory, equivalent to --bundle <path> (default: .)
@@ -214,10 +230,11 @@ Options:
   --trust <tier>         Match trust tier: unverified, machine-confirmed, or human-reviewed; writes a stderr note if absent from bundle (default: all tiers)
   --stale                Match concepts with past or malformed stale_after (default: disabled)
   --list-types           List distinct concept types and counts (<type>\\t<count>) among matched concepts instead of paths (default: disabled)
+  --quiet                Suppress the stderr summary line and note: hints (default: disabled)
   -h, --help             Display help for find and exit
 
 Exit Status:
-  0  Query succeeded (matching concept paths or type counts on stdout, or empty stdout if none; optional stderr note if a --type/--status/--trust value occurs on no concept)
+  0  Query succeeded (matching concept paths or type counts on stdout, or empty stdout if none; stderr summary and optional note: hints unless --quiet)
   2  Operational, filter query, or CLI usage error reported on stderr
 
 Examples:
@@ -238,7 +255,7 @@ const LINKS_HELP: &str = "\
 okfq links - Traverse concept-to-concept links in an OKF v0.3 bundle
 
 Usage:
-  okfq links [--bundle <path>] <concept> [--depth <n>] [--direction <dir>] [--edge <kind>]
+  okfq links [--bundle <path>] <concept> [--depth <n>] [--direction <dir>] [--edge <kind>] [--quiet]
   okfq links <--help|-h>
 
 Summary:
@@ -246,7 +263,8 @@ Summary:
   starting from <concept>, listing distinct reached concepts (excluding
   <concept> itself) sorted ascending by Unicode code point, one path per line
   on stdout. Pass the bundle root with --bundle only because the positional
-  slot is reserved for <concept>.
+  slot is reserved for <concept>. Writes a one-line summary (okfq links: <R>
+  results) to stderr unless --quiet is set.
 
 Arguments:
   <concept>  Starting concept file path (with .md), Concept ID (without .md), or host path inside the bundle root (required)
@@ -256,10 +274,11 @@ Options:
   --depth <n>        Maximum hop count >= 1 (default: 1)
   --direction <dir>  Traversal direction: out, in, or both (default: both)
   --edge <kind>      Edge kind: all, link, or path-field (default: all)
+  --quiet            Suppress the stderr summary line (default: disabled)
   -h, --help         Display help for links and exit
 
 Exit Status:
-  0  Traversal succeeded (reached concept paths printed on stdout, or empty stdout if none)
+  0  Traversal succeeded (reached concept paths printed on stdout, or empty stdout if none; stderr summary unless --quiet)
   2  Operational, query/concept resolution, or CLI usage error reported on stderr
 
 Examples:
@@ -277,7 +296,7 @@ const TOC_HELP: &str = "\
 okfq toc - Display a nested Markdown table of contents for an OKF v0.3 bundle
 
 Usage:
-  okfq toc [--bundle <path>] [<subdir>] [--depth <n>]
+  okfq toc [--bundle <path>] [<subdir>] [--depth <n>] [--quiet]
   okfq toc <--help|-h>
 
 Summary:
@@ -286,7 +305,8 @@ Summary:
   lexicographically by Unicode code point, written to stdout. With --depth 0,
   toc lists direct concepts and unexpanded concept-bearing child directory
   names without expanding child directories. Pass the bundle root with --bundle
-  only because the positional slot is reserved for <subdir>.
+  only because the positional slot is reserved for <subdir>. Writes a one-line
+  summary (okfq toc: <N> concepts) to stderr unless --quiet is set.
 
 Arguments:
   <subdir>  Optional in-bundle subdirectory (bundle-relative or host path inside the bundle root) to scope the listing (default: bundle root)
@@ -294,10 +314,11 @@ Arguments:
 Options:
   --bundle <path>  Bundle root directory (default: .)
   --depth <n>      Child-directory expansion depth >= 0, 0 = names only (default: unlimited)
+  --quiet          Suppress the stderr summary line (default: disabled)
   -h, --help       Display help for toc and exit
 
 Exit Status:
-  0  Table of contents rendered on stdout (or empty stdout if no concepts found)
+  0  Table of contents rendered on stdout (or empty stdout if no concepts found; stderr summary unless --quiet)
   2  Operational, query/subdirectory resolution, or CLI usage error reported on stderr
 
 Examples:
@@ -315,7 +336,7 @@ const INDEX_HELP: &str = "\
 okfq index - Build or update a per-bundle BM25 search index for an OKF v0.3 bundle
 
 Usage:
-  okfq index [--bundle <path> | <bundle>] [--force]
+  okfq index [--bundle <path> | <bundle>] [--force] [--quiet]
   okfq index <--help|-h>
 
 Summary:
@@ -324,7 +345,8 @@ Summary:
   index (title weight 3.0, ATX headings weight 2.0, Markdown body weight 1.0)
   under the platform cache directory without modifying any file under the
   bundle root. Skips rebuilding when an up-to-date index already exists unless
-  --force is passed.
+  --force is passed. Writes a one-line summary (okfq index: <N> concepts) to
+  stderr unless --quiet is set.
 
 Arguments:
   <bundle>  Optional bundle root directory, equivalent to --bundle <path> (default: .)
@@ -332,10 +354,11 @@ Arguments:
 Options:
   --bundle <path>  Bundle root directory, cannot combine with <bundle> (default: .)
   --force          Rebuild and rewrite the index from scratch regardless of freshness (default: disabled)
+  --quiet          Suppress the stderr summary line (default: disabled)
   -h, --help       Display help for index and exit
 
 Exit Status:
-  0  Index built/updated or already up to date (summary written to stdout)
+  0  Index built/updated or already up to date (summary written to stdout; stderr summary unless --quiet)
   2  Operational or CLI usage error reported on stderr
 
 Examples:
@@ -350,7 +373,7 @@ const SEARCH_HELP: &str = "\
 okfq search - Run ranked Japanese/English BM25 full-text queries against an OKF v0.3 bundle
 
 Usage:
-  okfq search [--bundle <path> | <bundle>] <query> [--limit <n>]
+  okfq search [--bundle <path> | <bundle>] <query> [--limit <n>] [--quiet]
   okfq search <--help|-h>
 
 Summary:
@@ -358,7 +381,9 @@ Summary:
   full-text search against the per-bundle search index built by okfq index.
   Prints matching concepts as <bundle-relative-path>: <snippet> lines ordered
   by descending score then ascending path on stdout without modifying any file.
-  Emits a one-line notice on stderr if the index is stale.
+  Emits a one-line notice on stderr if the index is stale and writes a one-line
+  summary (okfq search: <R> results (index: up to date|stale)) to stderr unless
+  --quiet is set (which suppresses both the summary and the stale-index notice).
 
 Arguments:
   <bundle>  Optional bundle root directory before <query>, equivalent to --bundle <path> (default: .)
@@ -367,10 +392,11 @@ Arguments:
 Options:
   --bundle <path>  Bundle root directory, cannot combine with <bundle> (default: .)
   --limit <n>      Maximum number of results >= 1 (default: 20)
+  --quiet          Suppress the stderr summary line and stale-index notice (default: disabled)
   -h, --help       Display help for search and exit
 
 Exit Status:
-  0  Query succeeded (ranked results or empty stdout; stale notice on stderr if outdated)
+  0  Query succeeded (ranked results or empty stdout; stderr summary and optional stale notice unless --quiet)
   2  Operational, absent/corrupt index, invalid --limit/query, or CLI usage error reported on stderr
 
 Examples:
@@ -591,10 +617,13 @@ mod tests {
             (
                 HelpTopic::Deadlinks,
                 &[
-                    "okfq deadlinks [--bundle <path> | <bundle>]",
+                    "okfq deadlinks [--bundle <path> | <bundle>] [--quiet]",
                     "<bundle>",
                     "--bundle <path>",
                     "default: .",
+                    "--quiet",
+                    "default: disabled",
+                    "okfq deadlinks: <N> concepts, <D> dead links",
                     "-h, --help",
                     "Read-only",
                     "<path>:<line>: <kind>: <target>",
@@ -610,10 +639,14 @@ mod tests {
             (
                 HelpTopic::Validate,
                 &[
-                    "okfq validate [--bundle <path> | <bundle>]",
+                    "okfq validate [--bundle <path> | <bundle>] [--strict] [--quiet]",
                     "<bundle>",
                     "--bundle <path>",
                     "default: .",
+                    "--strict",
+                    "--quiet",
+                    "default: disabled",
+                    "--strict: warnings fail",
                     "-h, --help",
                     "OKF v0.3",
                     "Read-only",
@@ -624,17 +657,20 @@ mod tests {
                     "Examples:",
                     "\n  okfq validate\n",
                     "okfq validate docs",
+                    "okfq validate --strict docs",
                 ],
                 true,
             ),
             (
                 HelpTopic::Format,
                 &[
-                    "okfq format [--bundle <path> | <bundle>] [--check]",
+                    "okfq format [--bundle <path> | <bundle>] [--check] [--quiet]",
                     "<bundle>",
                     "--bundle <path>",
                     "default: .",
                     "--check",
+                    "--quiet",
+                    "default: disabled",
                     "write mode",
                     "check mode",
                     "YAML 1.2",
@@ -653,7 +689,7 @@ mod tests {
             (
                 HelpTopic::Find,
                 &[
-                    "okfq find [--bundle <path> | <bundle>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale] [--list-types]",
+                    "okfq find [--bundle <path> | <bundle>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale] [--list-types] [--quiet]",
                     "<bundle>",
                     "--bundle <path>",
                     "default: .",
@@ -666,6 +702,7 @@ mod tests {
                     "--trust <tier>",
                     "--stale",
                     "--list-types",
+                    "--quiet",
                     "note: no concept has type '<value>'; see 'okfq find --list-types'.",
                     "-h, --help",
                     "Read-only",
@@ -682,7 +719,7 @@ mod tests {
             (
                 HelpTopic::Links,
                 &[
-                    "okfq links [--bundle <path>] <concept> [--depth <n>] [--direction <dir>] [--edge <kind>]",
+                    "okfq links [--bundle <path>] <concept> [--depth <n>] [--direction <dir>] [--edge <kind>] [--quiet]",
                     "Pass the bundle root with --bundle only because the positional\n  slot is reserved for <concept>.",
                     "<concept>",
                     "host path inside the bundle root",
@@ -695,6 +732,8 @@ mod tests {
                     "default: both",
                     "--edge <kind>",
                     "default: all",
+                    "--quiet",
+                    "default: disabled",
                     "-h, --help",
                     "Read-only",
                     "  0  ",
@@ -708,7 +747,7 @@ mod tests {
             (
                 HelpTopic::Toc,
                 &[
-                    "okfq toc [--bundle <path>] [<subdir>] [--depth <n>]",
+                    "okfq toc [--bundle <path>] [<subdir>] [--depth <n>] [--quiet]",
                     "Pass the bundle root with --bundle\n  only because the positional slot is reserved for <subdir>.",
                     "<subdir>",
                     "host path inside the bundle root",
@@ -717,6 +756,9 @@ mod tests {
                     "default: .",
                     "--depth <n>",
                     "0 = names only (default: unlimited)",
+                    "--quiet",
+                    "default: disabled",
+                    "okfq toc: <N> concepts",
                     "With --depth 0",
                     "-h, --help",
                     "Read-only",
@@ -731,12 +773,14 @@ mod tests {
             (
                 HelpTopic::Index,
                 &[
-                    "okfq index [--bundle <path> | <bundle>] [--force]",
+                    "okfq index [--bundle <path> | <bundle>] [--force] [--quiet]",
                     "<bundle>",
                     "--bundle <path>",
                     "default: .",
                     "--force",
+                    "--quiet",
                     "default: disabled",
+                    "okfq index: <N> concepts",
                     "vaporetto",
                     "en_stem",
                     "cache directory",
@@ -752,7 +796,7 @@ mod tests {
             (
                 HelpTopic::Search,
                 &[
-                    "okfq search [--bundle <path> | <bundle>] <query> [--limit <n>]",
+                    "okfq search [--bundle <path> | <bundle>] <query> [--limit <n>] [--quiet]",
                     "<bundle>",
                     "<query>",
                     "required",
@@ -760,6 +804,9 @@ mod tests {
                     "default: .",
                     "--limit <n>",
                     "default: 20",
+                    "--quiet",
+                    "default: disabled",
+                    "okfq search: <R> results (index: up to date|stale)",
                     "read-only",
                     "<bundle-relative-path>: <snippet>",
                     "stale",

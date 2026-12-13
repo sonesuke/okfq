@@ -32,7 +32,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`build-index`](
   - `bundle content` = `mixed-language concepts (index up to date)`
   - `exit status` = `0`
   - `standard output` = `index built summary`
-  - `standard error` = `empty`
+  - `standard error` = `summary line`
 
 ### Skip rewriting an already up-to-date index
 
@@ -50,7 +50,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`build-index`](
   - `bundle content` = `mixed-language concepts (index up to date)`
   - `exit status` = `0`
   - `standard output` = `already up to date summary`
-  - `standard error` = `empty`
+  - `standard error` = `summary line`
 
 ### Build an index and confirm a subsequent run reports already up to date
 
@@ -69,7 +69,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`build-index`](
   - `bundle content` = `mixed-language concepts (index up to date)`
   - `exit status` = `0`
   - `standard output` = `already up to date summary`
-  - `standard error` = `empty`
+  - `standard error` = `summary line`
 
 ### Rebuild a stale search index
 
@@ -87,7 +87,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`build-index`](
   - `bundle content` = `mixed-language concepts (index up to date)`
   - `exit status` = `0`
   - `standard output` = `index built summary`
-  - `standard error` = `empty`
+  - `standard error` = `summary line`
 
 ### Force-rebuild an up-to-date index with `--force`
 
@@ -100,6 +100,24 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`build-index`](
   - `standard error` = `not run`
 - **Steps:**
   1. `alice` runs [`build-index`](../behaviors/build-index.md) with `index options` = `--force`.
+- **Expected ending state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `mixed-language concepts (index up to date)`
+  - `exit status` = `0`
+  - `standard output` = `index built summary`
+  - `standard error` = `summary line`
+
+### Build an index quietly with `--quiet`
+
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `mixed-language concepts (index absent)`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`build-index`](../behaviors/build-index.md) with `index options` = `--quiet`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `mixed-language concepts (index up to date)`
@@ -123,7 +141,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`build-index`](
   - `bundle content` = `empty bundle (index up to date)`
   - `exit status` = `0`
   - `standard output` = `index built summary`
-  - `standard error` = `empty`
+  - `standard error` = `summary line`
 
 ### Build an index while excluding dot-paths and `.schema/`
 
@@ -141,7 +159,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`build-index`](
   - `bundle content` = `concepts with dot-path and .schema/ (index up to date)`
   - `exit status` = `0`
   - `standard output` = `index built summary`
-  - `standard error` = `empty`
+  - `standard error` = `summary line`
 
 ### Build an initial search index using a positional `<bundle>`
 
@@ -159,7 +177,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`build-index`](
   - `bundle content` = `mixed-language concepts (index up to date)`
   - `exit status` = `0`
   - `standard output` = `index built summary`
-  - `standard error` = `empty`
+  - `standard error` = `summary line`
 
 ### Build an index for the current working directory when `--bundle` is omitted
 
@@ -177,7 +195,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`build-index`](
   - `bundle content` = `mixed-language concepts (index up to date)`
   - `exit status` = `0`
   - `standard output` = `index built summary`
-  - `standard error` = `empty`
+  - `standard error` = `summary line`
 
 ### Fail with an operational error when the index directory is inaccessible
 

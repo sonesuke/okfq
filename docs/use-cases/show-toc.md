@@ -30,7 +30,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`toc`](../behav
   - `bundle content` = `nested hierarchy`
   - `exit status` = `0`
   - `standard output` = `nested table of contents`
-  - `standard error` = `empty`
+  - `standard error` = `summary line`
 
 ### Display the table of contents for concepts without title or description
 
@@ -48,7 +48,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`toc`](../behav
   - `bundle content` = `concepts without title or description`
   - `exit status` = `0`
   - `standard output` = `nested table of contents`
-  - `standard error` = `empty`
+  - `standard error` = `summary line`
 
 ### Display an empty table of contents for concept-free subdirectories only
 
@@ -66,7 +66,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`toc`](../behav
   - `bundle content` = `concept-free subdirectories only`
   - `exit status` = `0`
   - `standard output` = `empty`
-  - `standard error` = `empty`
+  - `standard error` = `summary line`
 
 ### Scope the table of contents to an existing subdirectory
 
@@ -84,7 +84,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`toc`](../behav
   - `bundle content` = `nested hierarchy`
   - `exit status` = `0`
   - `standard output` = `nested table of contents`
-  - `standard error` = `empty`
+  - `standard error` = `summary line`
 
 ### Limit expansion to top-level entries with `--depth 0`
 
@@ -102,7 +102,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`toc`](../behav
   - `bundle content` = `nested hierarchy`
   - `exit status` = `0`
   - `standard output` = `nested table of contents`
-  - `standard error` = `empty`
+  - `standard error` = `summary line`
 
 ### Expand one level beneath a target subdirectory with `--depth 1`
 
@@ -120,7 +120,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`toc`](../behav
   - `bundle content` = `nested hierarchy`
   - `exit status` = `0`
   - `standard output` = `nested table of contents`
-  - `standard error` = `empty`
+  - `standard error` = `summary line`
 
 ### Scope the table of contents to a subdirectory given as a host path inside the bundle
 
@@ -133,6 +133,24 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`toc`](../behav
   - `standard error` = `not run`
 - **Steps:**
   1. `alice` runs [`toc`](../behaviors/toc.md) with `toc options` = `default`, `<subdir>` = `host path inside bundle`.
+- **Expected ending state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `nested hierarchy`
+  - `exit status` = `0`
+  - `standard output` = `nested table of contents`
+  - `standard error` = `summary line`
+
+### Display the table of contents quietly with `--quiet`
+
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `nested hierarchy`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`toc`](../behaviors/toc.md) with `toc options` = `--quiet`, `<subdir>` = `omitted`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `nested hierarchy`
@@ -156,7 +174,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`toc`](../behav
   - `bundle content` = `nested hierarchy`
   - `exit status` = `0`
   - `standard output` = `nested table of contents`
-  - `standard error` = `empty`
+  - `standard error` = `summary line`
 
 ### Fail with an operational error when the target subdirectory is missing
 
@@ -247,4 +265,4 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`toc`](../behav
   - `bundle content` = `nested hierarchy`
   - `exit status` = `0`
   - `standard output` = `nested table of contents`
-  - `standard error` = `empty`
+  - `standard error` = `summary line`

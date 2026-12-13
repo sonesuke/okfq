@@ -73,9 +73,9 @@ fn assert_no_concept_paths(output: &CliOutput) {
         "expected empty stdout, got {:?}",
         output.stdout
     );
-    assert!(
-        output.stderr.is_empty(),
-        "expected empty stderr, got {:?}",
+    assert_eq!(
+        output.stderr, "okfq links: 0 results\n",
+        "expected exact zero-result stderr summary, got {:?}",
         output.stderr
     );
 }
@@ -88,9 +88,10 @@ fn assert_sorted_concept_paths(output: &CliOutput, expected_paths: &[&str]) {
         output.stdout,
         output.stderr
     );
-    assert!(
-        output.stderr.is_empty(),
-        "expected empty stderr on reached concepts, got {:?}",
+    assert_eq!(
+        output.stderr,
+        format!("okfq links: {} results\n", expected_paths.len()),
+        "expected exact stderr summary on reached concepts, got {:?}",
         output.stderr
     );
     let expected_stdout = if expected_paths.is_empty() {
@@ -1542,16 +1543,17 @@ fn repository_docs_bundle_traverses_check_deadlinks_with_all_directions_and_dept
             output.stderr
         );
         assert!(
-            output.stderr.is_empty(),
-            "expected empty stderr, got {:?}",
-            output.stderr
-        );
-        assert!(
             output.stdout.ends_with('\n'),
             "expected LF-terminated stdout, got {:?}",
             output.stdout
         );
         let paths: Vec<String> = output.stdout.lines().map(str::to_owned).collect();
+        assert_eq!(
+            output.stderr,
+            format!("okfq links: {} results\n", paths.len()),
+            "expected exact stderr summary, got {:?}",
+            output.stderr
+        );
         let mut sorted_copy = paths.clone();
         sorted_copy.sort();
         assert_eq!(paths, sorted_copy, "paths must be sorted ascending");
@@ -2089,7 +2091,10 @@ fn host_path_resolution_inside_and_outside_bundle_and_concept_hint_text() {
     );
     assert_eq!(dogfood.code, Some(0));
     assert!(dogfood.stdout.contains("behaviors/validate.md\n"));
-    assert!(dogfood.stderr.is_empty());
+    assert_eq!(
+        dogfood.stderr,
+        format!("okfq links: {} results\n", dogfood.stdout.lines().count())
+    );
 
     let dogfood_abs = run_okfq(
         [
@@ -2104,7 +2109,7 @@ fn host_path_resolution_inside_and_outside_bundle_and_concept_hint_text() {
     );
     assert_eq!(dogfood_abs.code, Some(0));
     assert_eq!(dogfood_abs.stdout, dogfood.stdout);
-    assert!(dogfood_abs.stderr.is_empty());
+    assert_eq!(dogfood_abs.stderr, dogfood.stderr);
 
     let dogfood_index = run_okfq(
         ["links", "--bundle", "docs", "docs/index.md"],
@@ -2117,4 +2122,84 @@ fn host_path_resolution_inside_and_outside_bundle_and_concept_hint_text() {
 
     assert_eq!(fingerprint_tree(&bundle_dir), before_bundle);
     assert_eq!(fingerprint_tree(&outside_dir), before_outside);
+}
+
+#[test]
+fn quiet_suppresses_stderr_summary_while_preserving_results_and_errors() {
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+
+    let normal = run_okfq(
+        ["links", "--bundle", "docs", "use-cases/validate-bundle"],
+        Some(&repo_root),
+    );
+    let quiet = run_okfq(
+        [
+            "links",
+            "--quiet",
+            "--bundle",
+            "docs",
+            "use-cases/validate-bundle",
+        ],
+        Some(&repo_root),
+    );
+    assert_eq!(normal.code, Some(0));
+    assert_eq!(quiet.code, Some(0));
+    assert_eq!(quiet.stdout, normal.stdout);
+    assert_eq!(normal.stderr, "okfq links: 3 results\n");
+    assert!(quiet.stderr.is_empty());
+
+    // Zero results with `--quiet` also leaves stderr empty.
+    let zero_quiet = run_okfq(
+        [
+            "links",
+            "--bundle",
+            "docs",
+            "actors/developer",
+            "--direction",
+            "out",
+            "--quiet",
+        ],
+        Some(&repo_root),
+    );
+    assert_eq!(zero_quiet.code, Some(0));
+    assert!(zero_quiet.stdout.is_empty());
+    assert!(zero_quiet.stderr.is_empty());
+
+    // Operational and usage errors are never suppressed by `--quiet`.
+    let missing_quiet = run_okfq(
+        ["links", "--quiet", "--bundle", "docs", "no-such-concept"],
+        Some(&repo_root),
+    );
+    assert_operational_error(
+        &missing_quiet,
+        &[
+            "error:",
+            "no-such-concept",
+            "Run 'okfq toc' to list concepts, or 'okfq find' to search by type or field.",
+        ],
+    );
+    assert!(!missing_quiet.stderr.contains("okfq links:"));
+
+    for (args, needle) in [
+        (
+            vec!["links", "--quiet", "actors/developer", "--quiet"],
+            "duplicate --quiet",
+        ),
+        (
+            vec!["links", "--quiet=true", "actors/developer"],
+            "--quiet=true",
+        ),
+        (vec!["links", "-q", "actors/developer"], "-q"),
+        (vec!["links", "--strict", "actors/developer"], "--strict"),
+    ] {
+        let out = run_okfq(args, Some(&repo_root));
+        assert_operational_error(
+            &out,
+            &[
+                needle,
+                "Run 'okfq help' for the full synopsis, or 'okfq help <subcommand>' for details.",
+            ],
+        );
+        assert_eq!(out.stderr.lines().count(), 2);
+    }
 }

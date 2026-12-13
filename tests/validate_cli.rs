@@ -73,7 +73,30 @@ fn run_validate_omitted(cwd: &Path) -> CliOutput {
     run_okfq(["validate"], Some(cwd))
 }
 
-fn assert_no_findings(output: &CliOutput) {
+fn parse_validate_summary_concepts(
+    stderr: &str,
+    expected_errors: usize,
+    expected_warnings: usize,
+    strict: bool,
+) -> usize {
+    let suffix = if strict {
+        format!(
+            " concepts, {expected_errors} errors, {expected_warnings} warnings (--strict: warnings fail)\n"
+        )
+    } else {
+        format!(" concepts, {expected_errors} errors, {expected_warnings} warnings\n")
+    };
+    let rest = stderr
+        .strip_prefix("okfq validate: ")
+        .and_then(|s| s.strip_suffix(&suffix))
+        .unwrap_or_else(|| {
+            panic!("expected validate summary ending with {suffix:?}, got {stderr:?}")
+        });
+    rest.parse::<usize>()
+        .unwrap_or_else(|err| panic!("expected decimal concept count in {stderr:?}: {err}"))
+}
+
+fn assert_no_findings(output: &CliOutput) -> usize {
     assert_eq!(
         output.code,
         Some(0),
@@ -86,11 +109,7 @@ fn assert_no_findings(output: &CliOutput) {
         "expected empty stdout, got {:?}",
         output.stdout
     );
-    assert!(
-        output.stderr.is_empty(),
-        "expected empty stderr, got {:?}",
-        output.stderr
-    );
+    parse_validate_summary_concepts(&output.stderr, 0, 0, false)
 }
 
 fn assert_finding_prefixes(output: &CliOutput, expected_code: i32, expected_prefixes: &[&str]) {
@@ -99,11 +118,6 @@ fn assert_finding_prefixes(output: &CliOutput, expected_code: i32, expected_pref
         Some(expected_code),
         "expected exit {expected_code}; stdout={:?}, stderr={:?}",
         output.stdout,
-        output.stderr
-    );
-    assert!(
-        output.stderr.is_empty(),
-        "expected empty stderr on bundle findings, got {:?}",
         output.stderr
     );
     let actual_lines: Vec<&str> = output.stdout.lines().collect();
@@ -118,6 +132,15 @@ fn assert_finding_prefixes(output: &CliOutput, expected_code: i32, expected_pref
             "expected finding line {line:?} to start with {prefix:?}"
         );
     }
+    let expected_errors = actual_lines
+        .iter()
+        .filter(|line| line.contains(": error:"))
+        .count();
+    let expected_warnings = actual_lines
+        .iter()
+        .filter(|line| line.contains(": warning:"))
+        .count();
+    parse_validate_summary_concepts(&output.stderr, expected_errors, expected_warnings, false);
 }
 
 fn assert_warnings_only(output: &CliOutput, expected_prefixes: &[&str]) {
@@ -339,9 +362,22 @@ fn invalid_cli_usage_exits_2_without_panicking() {
             &["duplicate", "--bundle"],
         ),
         (
-            &["validate", "--strict"],
-            &["unexpected argument", "--strict"],
+            &["validate", "--strict", "--strict"],
+            &["duplicate", "--strict"],
         ),
+        (
+            &["validate", "--strict=true"],
+            &["unexpected argument", "--strict=true"],
+        ),
+        (
+            &["validate", "--quiet", "--quiet"],
+            &["duplicate", "--quiet"],
+        ),
+        (
+            &["validate", "--quiet=true"],
+            &["unexpected argument", "--quiet=true"],
+        ),
+        (&["validate", "-q"], &["unexpected argument", "-q"]),
         (&["validate", "--json"], &["unexpected argument", "--json"]),
         (
             &["validate", "--now", "2026-12-12"],
@@ -1097,10 +1133,25 @@ fn repository_docs_bundle_passes_with_explicit_bundle_and_omitted_cwd() {
     let before = fingerprint_tree(&docs_dir);
 
     let explicit = run_okfq(["validate", "--bundle", "docs"], Some(&repo_root));
-    assert_no_findings(&explicit);
+    assert_eq!(assert_no_findings(&explicit), 29);
+    assert_eq!(
+        explicit.stderr,
+        "okfq validate: 29 concepts, 0 errors, 0 warnings\n"
+    );
 
     let omitted = run_validate_omitted(&docs_dir);
-    assert_no_findings(&omitted);
+    assert_eq!(assert_no_findings(&omitted), 29);
+
+    let strict = run_okfq(
+        ["validate", "--strict", "--bundle", "docs"],
+        Some(&repo_root),
+    );
+    assert_eq!(strict.code, Some(0));
+    assert!(strict.stdout.is_empty());
+    assert_eq!(
+        strict.stderr,
+        "okfq validate: 29 concepts, 0 errors, 0 warnings (--strict: warnings fail)\n"
+    );
 
     let after = fingerprint_tree(&docs_dir);
     assert_eq!(after, before, "validating docs/ must not mutate docs/");
@@ -2460,7 +2511,10 @@ fn reports_exact_path_line_text_without_column_for_key_paths_duplicates_crlf_and
 
     let output = assert_explicit_matches_omitted(&bundle_dir);
     assert_eq!(output.code, Some(1));
-    assert!(output.stderr.is_empty());
+    assert_eq!(
+        output.stderr,
+        "okfq validate: 1 concepts, 2 errors, 2 warnings\n"
+    );
     let actual: Vec<&str> = output.stdout.lines().collect();
     assert_eq!(
         actual,
@@ -2476,7 +2530,10 @@ fn reports_exact_path_line_text_without_column_for_key_paths_duplicates_crlf_and
 #[test]
 fn positional_bundle_matches_explicit_bundle_and_rejects_conflict_with_two_line_diagnostic() {
     let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    assert_no_findings(&run_okfq(["validate", "docs"], Some(&repo_root)));
+    assert_eq!(
+        assert_no_findings(&run_okfq(["validate", "docs"], Some(&repo_root))),
+        29
+    );
 
     let temp = TempDir::new("validate-positional-bundle");
     let bundle_dir = temp.child("bundle");
@@ -2514,4 +2571,152 @@ fn positional_bundle_matches_explicit_bundle_and_rejects_conflict_with_two_line_
         );
         assert_eq!(conflict.stderr.lines().count(), 2);
     }
+}
+
+#[test]
+fn strict_fails_on_warnings_only_passes_on_clean_and_quiet_suppresses_summary_only() {
+    let temp = TempDir::new("validate-strict-and-quiet");
+    let clean_dir = temp.child("clean");
+    let warn_dir = temp.child("warnings-only");
+    let err_dir = temp.child("errors-only");
+
+    write_file(
+        &clean_dir.join("concepts/ok.md"),
+        "---\ntype: Concept\ntitle: Clean\n---\n\n# Clean\n",
+    );
+    write_file(
+        &warn_dir.join("concepts/warn.md"),
+        "---\ntype: Concept\ntitle: Warn\nstatus: archived\n---\n\n# Warn\n",
+    );
+    write_file(&warn_dir.join("README.md"), "# Plain non-concept\n");
+    write_file(
+        &err_dir.join("concepts/bad.md"),
+        "---\ntype: [unclosed\n---\n",
+    );
+
+    // 1. Clean bundle with `--strict` exits 0 and includes `(--strict: warnings fail)`.
+    let clean_strict = run_okfq(
+        [
+            OsStr::new("validate"),
+            OsStr::new("--strict"),
+            clean_dir.as_os_str(),
+        ],
+        None,
+    );
+    assert_eq!(clean_strict.code, Some(0));
+    assert!(clean_strict.stdout.is_empty());
+    assert_eq!(
+        clean_strict.stderr,
+        "okfq validate: 1 concepts, 0 errors, 0 warnings (--strict: warnings fail)\n"
+    );
+
+    // 2. Warnings-only bundle exits 0 without `--strict`, exits 1 with `--strict`.
+    let warn_default = run_validate_bundle(&warn_dir);
+    assert_eq!(warn_default.code, Some(0));
+    assert_eq!(
+        warn_default.stderr,
+        "okfq validate: 1 concepts, 0 errors, 2 warnings\n"
+    );
+    assert!(
+        warn_default
+            .stdout
+            .contains("README.md:1: warning: non-concept .md file:")
+    );
+    assert!(
+        warn_default
+            .stdout
+            .contains("concepts/warn.md:4: warning: unknown vocabulary value: status:")
+    );
+
+    let warn_strict = run_okfq(
+        [
+            OsStr::new("validate"),
+            warn_dir.as_os_str(),
+            OsStr::new("--strict"),
+        ],
+        None,
+    );
+    assert_eq!(warn_strict.code, Some(1));
+    assert_eq!(warn_strict.stdout, warn_default.stdout);
+    assert_eq!(
+        warn_strict.stderr,
+        "okfq validate: 1 concepts, 0 errors, 2 warnings (--strict: warnings fail)\n"
+    );
+
+    // 3. `--strict` with errors still exits 1 and states `(--strict: warnings fail)`.
+    let err_strict = run_okfq(
+        [
+            OsStr::new("validate"),
+            OsStr::new("--strict"),
+            OsStr::new("--bundle"),
+            err_dir.as_os_str(),
+        ],
+        None,
+    );
+    assert_eq!(err_strict.code, Some(1));
+    assert!(
+        err_strict
+            .stdout
+            .contains("concepts/bad.md:3: error: invalid YAML frontmatter:")
+    );
+    assert_eq!(
+        err_strict.stderr,
+        "okfq validate: 0 concepts, 1 errors, 0 warnings (--strict: warnings fail)\n"
+    );
+
+    // 4. `--quiet` suppresses the summary on clean, warnings-only (both normal and `--strict`),
+    //    and error bundles while preserving stdout findings and never suppressing exit-2 errors.
+    let clean_quiet = run_okfq(
+        [
+            OsStr::new("validate"),
+            OsStr::new("--strict"),
+            OsStr::new("--quiet"),
+            clean_dir.as_os_str(),
+        ],
+        None,
+    );
+    assert_eq!(clean_quiet.code, Some(0));
+    assert!(clean_quiet.stdout.is_empty());
+    assert!(clean_quiet.stderr.is_empty());
+
+    let warn_strict_quiet = run_okfq(
+        [
+            OsStr::new("validate"),
+            OsStr::new("--quiet"),
+            OsStr::new("--strict"),
+            warn_dir.as_os_str(),
+        ],
+        None,
+    );
+    assert_eq!(warn_strict_quiet.code, Some(1));
+    assert_eq!(warn_strict_quiet.stdout, warn_default.stdout);
+    assert!(warn_strict_quiet.stderr.is_empty());
+
+    let err_quiet = run_okfq(
+        [
+            OsStr::new("validate"),
+            err_dir.as_os_str(),
+            OsStr::new("--quiet"),
+        ],
+        None,
+    );
+    assert_eq!(err_quiet.code, Some(1));
+    assert_eq!(err_quiet.stdout, err_strict.stdout);
+    assert!(err_quiet.stderr.is_empty());
+
+    let missing = temp.child("no-such");
+    let missing_quiet = run_okfq(
+        [
+            OsStr::new("validate"),
+            OsStr::new("--strict"),
+            OsStr::new("--quiet"),
+            missing.as_os_str(),
+        ],
+        None,
+    );
+    assert_operational_error(
+        &missing_quiet,
+        &["error:", "--bundle path", &missing.display().to_string()],
+    );
+    assert!(!missing_quiet.stderr.contains("okfq validate:"));
 }

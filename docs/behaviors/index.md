@@ -40,12 +40,12 @@ The tables below are the single source of truth for the shared state factors and
 
 ### State factor: `exit status`
 
-| Level     | Meaning                                                                                                                                                                                       |
-| --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `not run` | Initial state before command invocation.                                                                                                                                                      |
-| `0`       | Completed without blocking findings (including `validate` warnings only, zero-match `find`, `links`, `toc`, or `search` queries, stale-index `search`, `build-index`, `help`, and `version`). |
-| `1`       | Completed with blocking findings (`validate` conformance or schema errors, `deadlinks` broken targets, `format` formatting errors, or `format` in `check` mode with unformatted files).       |
-| `2`       | Operational error, invalid CLI invocation or argument, unreadable or unwritable file, or absent, corrupt, or inaccessible search index.                                                       |
+| Level     | Meaning                                                                                                                                                                                                                 |
+| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `not run` | Initial state before command invocation.                                                                                                                                                                                |
+| `0`       | Completed without blocking findings (including `validate` warnings only when `--strict` is absent, zero-match `find`, `links`, `toc`, or `search` queries, stale-index `search`, `build-index`, `help`, and `version`). |
+| `1`       | Completed with blocking findings (`validate` conformance or schema errors, or warnings with `--strict`, `deadlinks` broken targets, `format` formatting errors, or `format` in `check` mode with unformatted files).    |
+| `2`       | Operational error, invalid CLI invocation or argument, unreadable or unwritable file, or absent, corrupt, or inaccessible search index.                                                                                 |
 
 ### State factor: `standard output`
 
@@ -63,4 +63,4 @@ The tables below are the single source of truth for the shared state factors and
 | `not run` | Initial state before command invocation. |
 | `empty`   | Zero bytes written to standard error.    |
 
-- Each behavior document narrows `standard error` with the non-empty diagnostic or notice levels emitted by that operation.
+- Each behavior document narrows `standard error` with the non-empty summary, notice, note, or diagnostic levels emitted by that operation.

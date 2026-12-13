@@ -58,6 +58,17 @@ fn run_toc_omitted(cwd: &Path, extra_args: &[&str]) -> CliOutput {
     run_okfq(args, Some(cwd))
 }
 
+fn parse_toc_summary_concepts(stderr: &str) -> usize {
+    let rest = stderr
+        .strip_prefix("okfq toc: ")
+        .and_then(|s| s.strip_suffix(" concepts\n"))
+        .unwrap_or_else(|| {
+            panic!("expected exact toc stderr summary `okfq toc: <N> concepts\\n`, got {stderr:?}")
+        });
+    rest.parse::<usize>()
+        .unwrap_or_else(|err| panic!("expected decimal concept count in {stderr:?}: {err}"))
+}
+
 fn assert_empty_toc(output: &CliOutput) {
     assert_eq!(
         output.code,
@@ -71,14 +82,14 @@ fn assert_empty_toc(output: &CliOutput) {
         "expected empty stdout, got {:?}",
         output.stdout
     );
-    assert!(
-        output.stderr.is_empty(),
-        "expected empty stderr, got {:?}",
+    assert_eq!(
+        output.stderr, "okfq toc: 0 concepts\n",
+        "expected exact zero-concept stderr summary, got {:?}",
         output.stderr
     );
 }
 
-fn assert_nested_toc(output: &CliOutput, expected_stdout: &str) {
+fn assert_nested_toc(output: &CliOutput, expected_stdout: &str) -> usize {
     assert_eq!(
         output.code,
         Some(0),
@@ -86,15 +97,17 @@ fn assert_nested_toc(output: &CliOutput, expected_stdout: &str) {
         output.stdout,
         output.stderr
     );
+    let count = parse_toc_summary_concepts(&output.stderr);
     assert!(
-        output.stderr.is_empty(),
-        "expected empty stderr on nested TOC, got {:?}",
+        count >= 1,
+        "non-empty TOC must report at least 1 concept, got {:?}",
         output.stderr
     );
     assert_eq!(
         output.stdout, expected_stdout,
         "unexpected nested Markdown TOC output"
     );
+    count
 }
 
 fn assert_operational_error(output: &CliOutput, expected_substrings: &[&str]) {
@@ -1415,7 +1428,7 @@ fn repeated_invocations_are_deterministic_and_leave_bundle_and_outside_unchanged
     assert_eq!(first.code, second.code);
     assert_eq!(first.stdout, second.stdout);
     assert_eq!(first.stderr, second.stderr);
-    assert!(first.stderr.is_empty());
+    assert!(parse_toc_summary_concepts(&first.stderr) >= 1);
 
     // Repeated full-bundle omitted `--bundle` invocations also produce identical output.
     let first_omitted = run_toc_omitted(&bundle_dir, &[]);
@@ -1442,7 +1455,7 @@ fn repository_docs_bundle_produces_expected_toc_across_depths_and_subdirs() {
     let docs_dir = repo_root.join("docs");
     let before = fingerprint_tree(&docs_dir);
 
-    let assert_valid_toc_format = |output: &CliOutput| {
+    let assert_valid_toc_format = |output: &CliOutput| -> usize {
         assert_eq!(
             output.code,
             Some(0),
@@ -1450,9 +1463,10 @@ fn repository_docs_bundle_produces_expected_toc_across_depths_and_subdirs() {
             output.stdout,
             output.stderr
         );
+        let concepts = parse_toc_summary_concepts(&output.stderr);
         assert!(
-            output.stderr.is_empty(),
-            "expected empty stderr, got {:?}",
+            concepts >= 1,
+            "non-empty TOC must report >= 1 concept, got {:?}",
             output.stderr
         );
         assert!(
@@ -1484,6 +1498,7 @@ fn repository_docs_bundle_produces_expected_toc_across_depths_and_subdirs() {
                 "reserved files must never appear in TOC: {line:?}"
             );
         }
+        concepts
     };
 
     // 1. `--depth 0` (explicit `--bundle docs` and omitted `--bundle` with cwd `docs`).
@@ -1885,7 +1900,7 @@ fn host_path_resolution_inside_and_outside_bundle_preserves_containment_and_case
         ],
         Some(&repo_root),
     );
-    assert_nested_toc(&dogfood_rel, "- specifications/\n");
+    assert_eq!(assert_nested_toc(&dogfood_rel, "- specifications/\n"), 1);
 
     let dogfood_abs = run_okfq(
         [
@@ -1898,5 +1913,61 @@ fn host_path_resolution_inside_and_outside_bundle_preserves_containment_and_case
         ],
         Some(&repo_root),
     );
-    assert_nested_toc(&dogfood_abs, "- specifications/\n");
+    assert_eq!(assert_nested_toc(&dogfood_abs, "- specifications/\n"), 1);
+}
+
+#[test]
+fn quiet_suppresses_stderr_summary_and_counts_all_concepts_under_target_dir() {
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+
+    // Full docs/ bundle and `--depth 0` both count all 29 concepts in docs/.
+    let full = run_okfq(["toc", "--bundle", "docs"], Some(&repo_root));
+    assert_eq!(full.code, Some(0));
+    assert_eq!(full.stderr, "okfq toc: 29 concepts\n");
+
+    let depth0 = run_okfq(
+        ["toc", "--bundle", "docs", "--depth", "0"],
+        Some(&repo_root),
+    );
+    assert_eq!(depth0.code, Some(0));
+    assert_eq!(depth0.stderr, "okfq toc: 29 concepts\n");
+
+    // Scoped subdirectory counts concepts under that subdirectory.
+    let behaviors = run_okfq(["toc", "--bundle", "docs", "behaviors"], Some(&repo_root));
+    assert_eq!(behaviors.code, Some(0));
+    assert_eq!(behaviors.stderr, "okfq toc: 10 concepts\n");
+
+    // `--quiet` suppresses stderr while keeping stdout unchanged.
+    let quiet = run_okfq(
+        ["toc", "--quiet", "--bundle", "docs", "behaviors"],
+        Some(&repo_root),
+    );
+    assert_eq!(quiet.code, Some(0));
+    assert_eq!(quiet.stdout, behaviors.stdout);
+    assert!(quiet.stderr.is_empty());
+
+    // Operational and usage errors are never suppressed by `--quiet`.
+    let missing = run_okfq(
+        ["toc", "--bundle", "docs", "no-such-subdir", "--quiet"],
+        Some(&repo_root),
+    );
+    assert_operational_error(&missing, &["error:", "no-such-subdir"]);
+    assert!(!missing.stderr.contains("okfq toc:"));
+
+    for (args, needle) in [
+        (vec!["toc", "--quiet", "--quiet"], "duplicate --quiet"),
+        (vec!["toc", "--quiet=true"], "--quiet=true"),
+        (vec!["toc", "-q"], "-q"),
+        (vec!["toc", "--strict"], "--strict"),
+    ] {
+        let out = run_okfq(args, Some(&repo_root));
+        assert_operational_error(
+            &out,
+            &[
+                needle,
+                "Run 'okfq help' for the full synopsis, or 'okfq help <subcommand>' for details.",
+            ],
+        );
+        assert_eq!(out.stderr.lines().count(), 2);
+    }
 }

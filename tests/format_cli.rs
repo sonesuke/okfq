@@ -106,7 +106,7 @@ fn run_format_check_omitted(cwd: &Path) -> CliOutput {
     run_okfq(["format", "--check"], Some(cwd))
 }
 
-fn assert_no_findings(output: &CliOutput) {
+fn assert_no_findings(output: &CliOutput, expected_stderr: &str) {
     assert_eq!(
         output.code,
         Some(0),
@@ -119,14 +119,14 @@ fn assert_no_findings(output: &CliOutput) {
         "expected empty stdout, got {:?}",
         output.stdout
     );
-    assert!(
-        output.stderr.is_empty(),
-        "expected empty stderr, got {:?}",
+    assert_eq!(
+        output.stderr, expected_stderr,
+        "expected exact stderr summary, got {:?}",
         output.stderr
     );
 }
 
-fn assert_finding_prefixes(output: &CliOutput, expected_prefixes: &[&str]) {
+fn assert_finding_prefixes(output: &CliOutput, expected_prefixes: &[&str], expected_stderr: &str) {
     assert_eq!(
         output.code,
         Some(1),
@@ -134,9 +134,9 @@ fn assert_finding_prefixes(output: &CliOutput, expected_prefixes: &[&str]) {
         output.stdout,
         output.stderr
     );
-    assert!(
-        output.stderr.is_empty(),
-        "expected empty stderr on format findings, got {:?}",
+    assert_eq!(
+        output.stderr, expected_stderr,
+        "expected exact stderr summary on format findings, got {:?}",
         output.stderr
     );
     let actual_lines: Vec<&str> = output.stdout.lines().collect();
@@ -153,7 +153,7 @@ fn assert_finding_prefixes(output: &CliOutput, expected_prefixes: &[&str]) {
     }
 }
 
-fn assert_exact_findings(output: &CliOutput, expected_lines: &[&str]) {
+fn assert_exact_findings(output: &CliOutput, expected_lines: &[&str], expected_stderr: &str) {
     assert_eq!(
         output.code,
         Some(1),
@@ -161,9 +161,9 @@ fn assert_exact_findings(output: &CliOutput, expected_lines: &[&str]) {
         output.stdout,
         output.stderr
     );
-    assert!(
-        output.stderr.is_empty(),
-        "expected empty stderr on format findings, got {:?}",
+    assert_eq!(
+        output.stderr, expected_stderr,
+        "expected exact stderr summary on format findings, got {:?}",
         output.stderr
     );
     let actual_lines: Vec<&str> = output.stdout.lines().collect();
@@ -416,6 +416,7 @@ fn unwritable_file_needing_formatting_exits_2_in_write_mode_and_1_in_check_mode(
     assert_exact_findings(
         &check_out,
         &["concepts/readonly.md:2: frontmatter normalization"],
+        "okfq format: 1 formatted, 1 need formatting, 0 invalid\n",
     );
 
     // Write mode fails with operational error (exit 2) naming `--bundle path` and failing
@@ -439,8 +440,14 @@ fn unwritable_file_needing_formatting_exits_2_in_write_mode_and_1_in_check_mode(
     write_file(&ro_clean, "---\ntype: Concept\n---\n\n# Clean\n");
     let _ro_clean_guard = ReadOnlyGuard::new(ro_clean, 0o600);
     let ro_clean_before = fingerprint_tree(&ro_clean_dir);
-    assert_no_findings(&run_format_write_bundle(&ro_clean_dir));
-    assert_no_findings(&run_format_check_bundle(&ro_clean_dir));
+    assert_no_findings(
+        &run_format_write_bundle(&ro_clean_dir),
+        "okfq format: 0 formatted, 1 unchanged, 0 invalid\n",
+    );
+    assert_no_findings(
+        &run_format_check_bundle(&ro_clean_dir),
+        "okfq format: 1 formatted, 0 need formatting, 0 invalid\n",
+    );
     assert_eq!(fingerprint_tree(&ro_clean_dir), ro_clean_before);
 }
 
@@ -518,10 +525,22 @@ fn invalid_cli_usage_exits_2_without_panicking() {
 fn already_formatted_empty_and_clean_bundles_exit_0_without_writing_in_both_modes() {
     // Empty directory.
     let empty_temp = TempDir::new("format-empty");
-    assert_no_findings(&run_format_check_bundle(empty_temp.path()));
-    assert_no_findings(&run_format_check_omitted(empty_temp.path()));
-    assert_no_findings(&run_format_write_bundle(empty_temp.path()));
-    assert_no_findings(&run_format_write_omitted(empty_temp.path()));
+    assert_no_findings(
+        &run_format_check_bundle(empty_temp.path()),
+        "okfq format: 0 formatted, 0 need formatting, 0 invalid\n",
+    );
+    assert_no_findings(
+        &run_format_check_omitted(empty_temp.path()),
+        "okfq format: 0 formatted, 0 need formatting, 0 invalid\n",
+    );
+    assert_no_findings(
+        &run_format_write_bundle(empty_temp.path()),
+        "okfq format: 0 formatted, 0 unchanged, 0 invalid\n",
+    );
+    assert_no_findings(
+        &run_format_write_omitted(empty_temp.path()),
+        "okfq format: 0 formatted, 0 unchanged, 0 invalid\n",
+    );
 
     // Populated already-formatted bundle.
     let temp = TempDir::new("format-already-clean");
@@ -561,9 +580,18 @@ tags:
 
     let before = fingerprint_tree(&bundle_dir);
 
-    assert_no_findings(&assert_check_explicit_matches_omitted(&bundle_dir));
-    assert_no_findings(&run_format_write_bundle(&bundle_dir));
-    assert_no_findings(&run_format_write_omitted(&bundle_dir));
+    assert_no_findings(
+        &assert_check_explicit_matches_omitted(&bundle_dir),
+        "okfq format: 5 formatted, 0 need formatting, 0 invalid\n",
+    );
+    assert_no_findings(
+        &run_format_write_bundle(&bundle_dir),
+        "okfq format: 0 formatted, 5 unchanged, 0 invalid\n",
+    );
+    assert_no_findings(
+        &run_format_write_omitted(&bundle_dir),
+        "okfq format: 0 formatted, 5 unchanged, 0 invalid\n",
+    );
 
     assert_eq!(
         fingerprint_tree(&bundle_dir),
@@ -627,10 +655,14 @@ unknown_key: kept
             "concepts/revenue.md:1: line ending",
             "index.md:1: line ending",
         ],
+        "okfq format: 0 formatted, 2 need formatting, 0 invalid\n",
     );
 
     // Write mode formats both files and exits 0 with no findings.
-    assert_no_findings(&run_format_write_bundle(&bundle_dir));
+    assert_no_findings(
+        &run_format_write_bundle(&bundle_dir),
+        "okfq format: 2 formatted, 0 unchanged, 0 invalid\n",
+    );
     assert_eq!(
         fs::read_to_string(bundle_dir.join("index.md")).expect("index readable"),
         expected_index
@@ -642,9 +674,15 @@ unknown_key: kept
 
     // Idempotency: second write touches nothing, and check mode passes with exit 0.
     let after_first = fingerprint_tree(&bundle_dir);
-    assert_no_findings(&run_format_write_bundle(&bundle_dir));
+    assert_no_findings(
+        &run_format_write_bundle(&bundle_dir),
+        "okfq format: 0 formatted, 2 unchanged, 0 invalid\n",
+    );
     assert_eq!(fingerprint_tree(&bundle_dir), after_first);
-    assert_no_findings(&assert_check_explicit_matches_omitted(&bundle_dir));
+    assert_no_findings(
+        &assert_check_explicit_matches_omitted(&bundle_dir),
+        "okfq format: 2 formatted, 0 need formatting, 0 invalid\n",
+    );
 }
 
 #[test]
@@ -709,9 +747,13 @@ SELECT  1  AS  x;
             "concepts/query.md:6: trailing whitespace",
             "log.md:1: line ending",
         ],
+        "okfq format: 0 formatted, 4 need formatting, 0 invalid\n",
     );
 
-    assert_no_findings(&run_format_write_bundle(&bundle_dir));
+    assert_no_findings(
+        &run_format_write_bundle(&bundle_dir),
+        "okfq format: 4 formatted, 0 unchanged, 0 invalid\n",
+    );
 
     assert_eq!(
         fs::read_to_string(bundle_dir.join("concepts/query.md")).expect("query readable"),
@@ -731,9 +773,15 @@ SELECT  1  AS  x;
     assert!(!readme.starts_with("---"));
 
     let after = fingerprint_tree(&bundle_dir);
-    assert_no_findings(&run_format_write_bundle(&bundle_dir));
+    assert_no_findings(
+        &run_format_write_bundle(&bundle_dir),
+        "okfq format: 0 formatted, 4 unchanged, 0 invalid\n",
+    );
     assert_eq!(fingerprint_tree(&bundle_dir), after);
-    assert_no_findings(&assert_check_explicit_matches_omitted(&bundle_dir));
+    assert_no_findings(
+        &assert_check_explicit_matches_omitted(&bundle_dir),
+        "okfq format: 4 formatted, 0 need formatting, 0 invalid\n",
+    );
 }
 
 #[test]
@@ -779,17 +827,28 @@ type: Concept
     let before = fingerprint_tree(&bundle_dir);
     let first_check = assert_check_explicit_matches_omitted(&bundle_dir);
     let second_check = assert_check_explicit_matches_omitted(&bundle_dir);
-    assert_exact_findings(&first_check, &["concepts/table.md:7: table alignment"]);
+    assert_exact_findings(
+        &first_check,
+        &["concepts/table.md:7: table alignment"],
+        "okfq format: 0 formatted, 1 need formatting, 0 invalid\n",
+    );
     assert_eq!(first_check.stdout, second_check.stdout);
+    assert_eq!(first_check.stderr, second_check.stderr);
     assert_eq!(fingerprint_tree(&bundle_dir), before);
 
     // Write mode formats the table with exact UAX #11 East Asian Width alignment.
-    assert_no_findings(&run_format_write_bundle(&bundle_dir));
+    assert_no_findings(
+        &run_format_write_bundle(&bundle_dir),
+        "okfq format: 1 formatted, 0 unchanged, 0 invalid\n",
+    );
     assert_eq!(
         fs::read_to_string(bundle_dir.join("concepts/table.md")).expect("table readable"),
         expected_table
     );
-    assert_no_findings(&assert_check_explicit_matches_omitted(&bundle_dir));
+    assert_no_findings(
+        &assert_check_explicit_matches_omitted(&bundle_dir),
+        "okfq format: 1 formatted, 0 need formatting, 0 invalid\n",
+    );
 }
 
 #[test]
@@ -817,22 +876,35 @@ okf_version: \"0.3\"
         write_file(&bundle_dir.join("doc.md"), raw_doc);
 
         let check_before = run_format_check_bundle(&bundle_dir);
-        assert_exact_findings(&check_before, &["doc.md:1: line ending"]);
+        assert_exact_findings(
+            &check_before,
+            &["doc.md:1: line ending"],
+            "okfq format: 0 formatted, 1 need formatting, 0 invalid\n",
+        );
 
-        assert_no_findings(&run_format_write_bundle(&bundle_dir));
+        assert_no_findings(
+            &run_format_write_bundle(&bundle_dir),
+            "okfq format: 1 formatted, 0 unchanged, 0 invalid\n",
+        );
         assert_eq!(
             fs::read_to_string(bundle_dir.join("doc.md")).expect("doc readable"),
             expected_doc
         );
 
         let after_first_write = fingerprint_tree(&bundle_dir);
-        assert_no_findings(&run_format_write_bundle(&bundle_dir));
+        assert_no_findings(
+            &run_format_write_bundle(&bundle_dir),
+            "okfq format: 0 formatted, 1 unchanged, 0 invalid\n",
+        );
         assert_eq!(
             fingerprint_tree(&bundle_dir),
             after_first_write,
             "second write invocation must write zero files"
         );
-        assert_no_findings(&run_format_check_bundle(&bundle_dir));
+        assert_no_findings(
+            &run_format_check_bundle(&bundle_dir),
+            "okfq format: 1 formatted, 0 need formatting, 0 invalid\n",
+        );
     }
 
     // 2. Omitted `--bundle` (defaults to `.`) plus `--bundle .` and `--bundle=<path>` equivalence.
@@ -844,25 +916,35 @@ okf_version: \"0.3\"
         assert_exact_findings(
             &run_format_check_omitted(&bundle_dir),
             &["doc.md:1: line ending"],
+            "okfq format: 0 formatted, 1 need formatting, 0 invalid\n",
         );
-        assert_no_findings(&run_format_write_omitted(&bundle_dir));
+        assert_no_findings(
+            &run_format_write_omitted(&bundle_dir),
+            "okfq format: 1 formatted, 0 unchanged, 0 invalid\n",
+        );
         assert_eq!(
             fs::read_to_string(bundle_dir.join("doc.md")).expect("doc readable"),
             expected_doc
         );
 
         let after_first = fingerprint_tree(&bundle_dir);
-        assert_no_findings(&run_okfq(["format", "--bundle", "."], Some(&bundle_dir)));
+        assert_no_findings(
+            &run_okfq(["format", "--bundle", "."], Some(&bundle_dir)),
+            "okfq format: 0 formatted, 1 unchanged, 0 invalid\n",
+        );
         let mut eq_arg = OsString::from("--bundle=");
         eq_arg.push(&bundle_dir);
-        assert_no_findings(&run_okfq(
-            [
-                OsStr::new("format"),
-                OsStr::new("--check"),
-                eq_arg.as_os_str(),
-            ],
-            None,
-        ));
+        assert_no_findings(
+            &run_okfq(
+                [
+                    OsStr::new("format"),
+                    OsStr::new("--check"),
+                    eq_arg.as_os_str(),
+                ],
+                None,
+            ),
+            "okfq format: 1 formatted, 0 need formatting, 0 invalid\n",
+        );
         assert_eq!(fingerprint_tree(&bundle_dir), after_first);
     }
 }
@@ -894,15 +976,27 @@ fn non_markdown_assets_are_never_modified_in_write_or_check_modes() {
     );
 
     let before = fingerprint_tree(&bundle_dir);
-    assert_no_findings(&assert_check_explicit_matches_omitted(&bundle_dir));
-    assert_no_findings(&run_format_write_bundle(&bundle_dir));
-    assert_no_findings(&run_format_write_omitted(&bundle_dir));
+    assert_no_findings(
+        &assert_check_explicit_matches_omitted(&bundle_dir),
+        "okfq format: 1 formatted, 0 need formatting, 0 invalid\n",
+    );
+    assert_no_findings(
+        &run_format_write_bundle(&bundle_dir),
+        "okfq format: 0 formatted, 1 unchanged, 0 invalid\n",
+    );
+    assert_no_findings(
+        &run_format_write_omitted(&bundle_dir),
+        "okfq format: 0 formatted, 1 unchanged, 0 invalid\n",
+    );
     assert_eq!(fingerprint_tree(&bundle_dir), before);
 
     // Even when a `.md` sibling IS formatted in write mode, all non-`.md` assets stay untouched.
     write_file(&bundle_dir.join("dirty.md"), "#   Dirty  \r\n");
     let before_dirty_write = fingerprint_tree(&bundle_dir);
-    assert_no_findings(&run_format_write_bundle(&bundle_dir));
+    assert_no_findings(
+        &run_format_write_bundle(&bundle_dir),
+        "okfq format: 1 formatted, 1 unchanged, 0 invalid\n",
+    );
     assert_eq!(
         fs::read_to_string(bundle_dir.join("dirty.md")).expect("dirty readable"),
         "# Dirty\n"
@@ -950,9 +1044,18 @@ fn dot_paths_are_excluded_and_never_read_or_written_in_both_modes() {
     );
 
     let before = fingerprint_tree(&bundle_dir);
-    assert_no_findings(&assert_check_explicit_matches_omitted(&bundle_dir));
-    assert_no_findings(&run_format_write_bundle(&bundle_dir));
-    assert_no_findings(&run_format_write_omitted(&bundle_dir));
+    assert_no_findings(
+        &assert_check_explicit_matches_omitted(&bundle_dir),
+        "okfq format: 1 formatted, 0 need formatting, 0 invalid\n",
+    );
+    assert_no_findings(
+        &run_format_write_bundle(&bundle_dir),
+        "okfq format: 0 formatted, 1 unchanged, 0 invalid\n",
+    );
+    assert_no_findings(
+        &run_format_write_omitted(&bundle_dir),
+        "okfq format: 0 formatted, 1 unchanged, 0 invalid\n",
+    );
     assert_eq!(
         fingerprint_tree(&bundle_dir),
         before,
@@ -1008,9 +1111,18 @@ fn external_target_symbolic_links_are_excluded_and_never_read_or_written_in_both
     let outside_before = fingerprint_tree(&outside_dir);
     let sibling_before = fingerprint_tree(&sibling_dir);
 
-    assert_no_findings(&assert_check_explicit_matches_omitted(&bundle_dir));
-    assert_no_findings(&run_format_write_bundle(&bundle_dir));
-    assert_no_findings(&run_format_write_omitted(&bundle_dir));
+    assert_no_findings(
+        &assert_check_explicit_matches_omitted(&bundle_dir),
+        "okfq format: 1 formatted, 0 need formatting, 0 invalid\n",
+    );
+    assert_no_findings(
+        &run_format_write_bundle(&bundle_dir),
+        "okfq format: 0 formatted, 1 unchanged, 0 invalid\n",
+    );
+    assert_no_findings(
+        &run_format_write_omitted(&bundle_dir),
+        "okfq format: 0 formatted, 1 unchanged, 0 invalid\n",
+    );
 
     assert_eq!(fingerprint_tree(&bundle_dir), bundle_before);
     assert_eq!(fingerprint_tree(&outside_dir), outside_before);
@@ -1052,13 +1164,25 @@ fn invalid_yaml_frontmatter_exits_1_without_modifying_files_in_both_modes() {
     let before = fingerprint_tree(&bundle_dir);
 
     let check_out = assert_check_explicit_matches_omitted(&bundle_dir);
-    assert_finding_prefixes(&check_out, expected_prefixes);
+    assert_finding_prefixes(
+        &check_out,
+        expected_prefixes,
+        "okfq format: 1 formatted, 0 need formatting, 3 invalid\n",
+    );
 
     let write_out = run_format_write_bundle(&bundle_dir);
-    assert_finding_prefixes(&write_out, expected_prefixes);
+    assert_finding_prefixes(
+        &write_out,
+        expected_prefixes,
+        "okfq format: 0 formatted, 1 unchanged, 3 invalid\n",
+    );
 
     let omitted_write_out = run_format_write_omitted(&bundle_dir);
-    assert_finding_prefixes(&omitted_write_out, expected_prefixes);
+    assert_finding_prefixes(
+        &omitted_write_out,
+        expected_prefixes,
+        "okfq format: 0 formatted, 1 unchanged, 3 invalid\n",
+    );
 
     assert_eq!(
         fingerprint_tree(&bundle_dir),
@@ -1094,17 +1218,29 @@ fn duplicate_frontmatter_keys_exits_1_without_modifying_files_in_both_modes() {
     let before = fingerprint_tree(&bundle_dir);
 
     let check_out = assert_check_explicit_matches_omitted(&bundle_dir);
-    assert_finding_prefixes(&check_out, expected_prefixes);
+    assert_finding_prefixes(
+        &check_out,
+        expected_prefixes,
+        "okfq format: 0 formatted, 0 need formatting, 3 invalid\n",
+    );
     let check_lines: Vec<&str> = check_out.stdout.lines().collect();
     assert!(check_lines[0].contains("line 4"));
     assert!(check_lines[1].contains("line 2"));
     assert!(check_lines[2].contains("line 2"));
 
     let write_out = run_format_write_bundle(&bundle_dir);
-    assert_finding_prefixes(&write_out, expected_prefixes);
+    assert_finding_prefixes(
+        &write_out,
+        expected_prefixes,
+        "okfq format: 0 formatted, 0 unchanged, 3 invalid\n",
+    );
 
     let omitted_write_out = run_format_write_omitted(&bundle_dir);
-    assert_finding_prefixes(&omitted_write_out, expected_prefixes);
+    assert_finding_prefixes(
+        &omitted_write_out,
+        expected_prefixes,
+        "okfq format: 0 formatted, 0 unchanged, 3 invalid\n",
+    );
     assert_eq!(fingerprint_tree(&bundle_dir), before);
 }
 
@@ -1139,13 +1275,25 @@ fn illegal_reserved_file_frontmatter_exits_1_without_modifying_files_in_both_mod
     let before = fingerprint_tree(&bundle_dir);
 
     let check_out = assert_check_explicit_matches_omitted(&bundle_dir);
-    assert_finding_prefixes(&check_out, expected_prefixes);
+    assert_finding_prefixes(
+        &check_out,
+        expected_prefixes,
+        "okfq format: 1 formatted, 0 need formatting, 3 invalid\n",
+    );
 
     let write_out = run_format_write_bundle(&bundle_dir);
-    assert_finding_prefixes(&write_out, expected_prefixes);
+    assert_finding_prefixes(
+        &write_out,
+        expected_prefixes,
+        "okfq format: 0 formatted, 1 unchanged, 3 invalid\n",
+    );
 
     let omitted_write_out = run_format_write_omitted(&bundle_dir);
-    assert_finding_prefixes(&omitted_write_out, expected_prefixes);
+    assert_finding_prefixes(
+        &omitted_write_out,
+        expected_prefixes,
+        "okfq format: 0 formatted, 1 unchanged, 3 invalid\n",
+    );
     assert_eq!(fingerprint_tree(&bundle_dir), before);
 }
 
@@ -1174,6 +1322,7 @@ fn needs_formatting_alongside_formatting_errors_checks_both_and_writes_only_vali
                 "concepts/dirty.md:2: frontmatter normalization",
                 "concepts/invalid.md:3: invalid YAML 1.2 frontmatter:",
             ],
+            "okfq format: 1 formatted, 1 need formatting, 1 invalid\n",
         );
         assert_eq!(fingerprint_tree(&bundle_dir), before);
 
@@ -1183,6 +1332,7 @@ fn needs_formatting_alongside_formatting_errors_checks_both_and_writes_only_vali
         assert_finding_prefixes(
             &write_out,
             &["concepts/invalid.md:3: invalid YAML 1.2 frontmatter:"],
+            "okfq format: 1 formatted, 1 unchanged, 1 invalid\n",
         );
         assert_eq!(
             fs::read_to_string(bundle_dir.join("concepts/dirty.md")).expect("dirty readable"),
@@ -1203,6 +1353,7 @@ fn needs_formatting_alongside_formatting_errors_checks_both_and_writes_only_vali
         assert_finding_prefixes(
             &check_after,
             &["concepts/invalid.md:3: invalid YAML 1.2 frontmatter:"],
+            "okfq format: 2 formatted, 0 need formatting, 1 invalid\n",
         );
     }
 
@@ -1226,6 +1377,7 @@ fn needs_formatting_alongside_formatting_errors_checks_both_and_writes_only_vali
                 "dup.md:3: duplicate key in YAML frontmatter:",
                 "sub/index.md:1: subdirectory index.md must not contain a frontmatter block",
             ],
+            "okfq format: 0 formatted, 1 need formatting, 2 invalid\n",
         );
 
         let write_out = run_format_write_bundle(&bundle_dir);
@@ -1235,6 +1387,7 @@ fn needs_formatting_alongside_formatting_errors_checks_both_and_writes_only_vali
                 "dup.md:3: duplicate key in YAML frontmatter:",
                 "sub/index.md:1: subdirectory index.md must not contain a frontmatter block",
             ],
+            "okfq format: 1 formatted, 0 unchanged, 2 invalid\n",
         );
         assert_eq!(
             fs::read_to_string(bundle_dir.join("README.md")).expect("readme readable"),
@@ -1271,7 +1424,10 @@ fn repository_docs_bundle_check_mode_is_strictly_read_only_without_operational_e
         explicit.code,
         explicit.stderr
     );
-    assert!(explicit.stderr.is_empty());
+    assert_eq!(
+        explicit.stderr,
+        "okfq format: 36 formatted, 0 need formatting, 0 invalid\n"
+    );
     assert_eq!(explicit.code, omitted.code);
     assert_eq!(explicit.stdout, omitted.stdout);
     assert_eq!(explicit.stderr, omitted.stderr);
@@ -1319,14 +1475,21 @@ fn check_mode_reports_exact_path_line_and_first_difference_reason_for_all_five_r
             "4-line-ending.md:5: line ending",
             "5-blank-lines.md:7: blank lines",
         ],
+        "okfq format: 0 formatted, 5 need formatting, 0 invalid\n",
     );
 }
 
 #[test]
 fn positional_bundle_works_in_write_and_check_modes_and_rejects_conflict() {
     let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    assert_no_findings(&run_okfq(["format", "--check", "docs"], Some(&repo_root)));
-    assert_no_findings(&run_okfq(["format", "docs", "--check"], Some(&repo_root)));
+    assert_no_findings(
+        &run_okfq(["format", "--check", "docs"], Some(&repo_root)),
+        "okfq format: 36 formatted, 0 need formatting, 0 invalid\n",
+    );
+    assert_no_findings(
+        &run_okfq(["format", "docs", "--check"], Some(&repo_root)),
+        "okfq format: 36 formatted, 0 need formatting, 0 invalid\n",
+    );
 
     let temp = TempDir::new("format-positional-bundle");
     let bundle_dir = temp.child("bundle");
@@ -1350,9 +1513,14 @@ fn positional_bundle_works_in_write_and_check_modes_and_rejects_conflict() {
         ],
         None,
     );
-    assert_exact_findings(&check_before, &["note.md:1: trailing whitespace"]);
+    assert_exact_findings(
+        &check_before,
+        &["note.md:1: trailing whitespace"],
+        "okfq format: 0 formatted, 1 need formatting, 0 invalid\n",
+    );
     assert_eq!(check_after.code, check_before.code);
     assert_eq!(check_after.stdout, check_before.stdout);
+    assert_eq!(check_after.stderr, check_before.stderr);
     assert_eq!(
         fs::read_to_string(&file_path).expect("readable"),
         "#   Heading\n"
@@ -1360,19 +1528,25 @@ fn positional_bundle_works_in_write_and_check_modes_and_rejects_conflict() {
 
     // Write mode with positional `<bundle>` formats in place.
     let write_out = run_okfq([OsStr::new("format"), bundle_dir.as_os_str()], None);
-    assert_no_findings(&write_out);
+    assert_no_findings(
+        &write_out,
+        "okfq format: 1 formatted, 0 unchanged, 0 invalid\n",
+    );
     assert_eq!(
         fs::read_to_string(&file_path).expect("readable"),
         "# Heading\n"
     );
-    assert_no_findings(&run_okfq(
-        [
-            OsStr::new("format"),
-            OsStr::new("--check"),
-            bundle_dir.as_os_str(),
-        ],
-        None,
-    ));
+    assert_no_findings(
+        &run_okfq(
+            [
+                OsStr::new("format"),
+                OsStr::new("--check"),
+                bundle_dir.as_os_str(),
+            ],
+            None,
+        ),
+        "okfq format: 1 formatted, 0 need formatting, 0 invalid\n",
+    );
 
     // Passing both `--bundle` and positional `<bundle>` exits 2 with a two-line diagnostic.
     let conflict = run_okfq(
@@ -1393,4 +1567,107 @@ fn positional_bundle_works_in_write_and_check_modes_and_rejects_conflict() {
         ],
     );
     assert_eq!(conflict.stderr.lines().count(), 2);
+}
+
+#[test]
+fn quiet_suppresses_stderr_summary_in_write_and_check_modes_while_preserving_findings_and_errors() {
+    let temp = TempDir::new("format-quiet");
+    let bundle_dir = temp.child("bundle");
+    write_file(&bundle_dir.join("dirty.md"), "#   Dirty\n");
+    write_file(&bundle_dir.join("bad.md"), "---\ntype: [unclosed\n---\n");
+
+    let check_quiet = run_okfq(
+        [
+            OsStr::new("format"),
+            OsStr::new("--check"),
+            OsStr::new("--quiet"),
+            bundle_dir.as_os_str(),
+        ],
+        None,
+    );
+    assert_eq!(check_quiet.code, Some(1));
+    assert!(check_quiet.stderr.is_empty());
+    assert!(
+        check_quiet
+            .stdout
+            .contains("dirty.md:1: trailing whitespace")
+    );
+    assert!(
+        check_quiet
+            .stdout
+            .contains("bad.md:3: invalid YAML 1.2 frontmatter:")
+    );
+
+    let write_quiet = run_okfq(
+        [
+            OsStr::new("format"),
+            bundle_dir.as_os_str(),
+            OsStr::new("--quiet"),
+        ],
+        None,
+    );
+    assert_eq!(write_quiet.code, Some(1));
+    assert!(write_quiet.stderr.is_empty());
+    assert!(
+        write_quiet
+            .stdout
+            .contains("bad.md:3: invalid YAML 1.2 frontmatter:")
+    );
+
+    // Clean check and write with `--quiet` emit empty stderr.
+    fs::remove_file(bundle_dir.join("bad.md")).expect("bad file removable");
+    let clean_check_quiet = run_okfq(
+        [
+            OsStr::new("format"),
+            OsStr::new("--quiet"),
+            OsStr::new("--check"),
+            bundle_dir.as_os_str(),
+        ],
+        None,
+    );
+    assert_eq!(clean_check_quiet.code, Some(0));
+    assert!(clean_check_quiet.stdout.is_empty());
+    assert!(clean_check_quiet.stderr.is_empty());
+
+    let clean_write_quiet = run_okfq(
+        [
+            OsStr::new("format"),
+            OsStr::new("--quiet"),
+            bundle_dir.as_os_str(),
+        ],
+        None,
+    );
+    assert_eq!(clean_write_quiet.code, Some(0));
+    assert!(clean_write_quiet.stdout.is_empty());
+    assert!(clean_write_quiet.stderr.is_empty());
+
+    // Operational and usage errors are never suppressed by `--quiet`.
+    let missing = temp.child("no-such");
+    let missing_quiet = run_okfq(
+        [
+            OsStr::new("format"),
+            OsStr::new("--quiet"),
+            missing.as_os_str(),
+        ],
+        None,
+    );
+    assert_operational_error(&missing_quiet, &["error:", "--bundle path"]);
+    assert!(!missing_quiet.stderr.contains("okfq format:"));
+
+    for (args, needle) in [
+        (vec!["format", "--quiet", "--quiet"], "duplicate --quiet"),
+        (vec!["format", "--quiet=true"], "--quiet=true"),
+        (vec!["format", "-q"], "-q"),
+        (vec!["format", "--strict"], "--strict"),
+    ] {
+        let out = run_okfq(args, None);
+        assert_operational_error(
+            &out,
+            &[
+                needle,
+                "Run 'okfq help' for the full synopsis, or 'okfq help <subcommand>' for details.",
+            ],
+        );
+        assert_eq!(out.stderr.lines().count(), 2);
+    }
 }

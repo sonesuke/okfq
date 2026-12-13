@@ -32,7 +32,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`format`](../be
   - `bundle content` = `already formatted`
   - `exit status` = `0`
   - `standard output` = `empty`
-  - `standard error` = `empty`
+  - `standard error` = `summary line`
 
 ### Format a bundle needing Markdown body formatting in `write` mode
 
@@ -50,7 +50,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`format`](../be
   - `bundle content` = `already formatted`
   - `exit status` = `0`
   - `standard output` = `empty`
-  - `standard error` = `empty`
+  - `standard error` = `summary line`
 
 ### Reject invalid YAML frontmatter in `write` mode
 
@@ -68,7 +68,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`format`](../be
   - `bundle content` = `invalid YAML frontmatter`
   - `exit status` = `1`
   - `standard output` = `formatting errors`
-  - `standard error` = `empty`
+  - `standard error` = `summary line`
 
 ### Format valid files while reporting invalid YAML frontmatter in `write` mode
 
@@ -86,7 +86,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`format`](../be
   - `bundle content` = `invalid YAML frontmatter`
   - `exit status` = `1`
   - `standard output` = `formatting errors`
-  - `standard error` = `empty`
+  - `standard error` = `summary line`
 
 ### Check an already formatted bundle in `check` mode
 
@@ -104,7 +104,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`format`](../be
   - `bundle content` = `already formatted`
   - `exit status` = `0`
   - `standard output` = `empty`
-  - `standard error` = `empty`
+  - `standard error` = `summary line`
 
 ### Check a bundle needing GFM table alignment in `check` mode
 
@@ -122,7 +122,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`format`](../be
   - `bundle content` = `needs GFM table alignment`
   - `exit status` = `1`
   - `standard output` = `unformatted files`
-  - `standard error` = `empty`
+  - `standard error` = `summary line`
 
 ### Check a bundle needing frontmatter formatting in `check` mode
 
@@ -140,7 +140,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`format`](../be
   - `bundle content` = `needs frontmatter formatting`
   - `exit status` = `1`
   - `standard output` = `unformatted files`
-  - `standard error` = `empty`
+  - `standard error` = `summary line`
 
 ### Check a bundle with duplicate frontmatter keys in `check` mode
 
@@ -158,7 +158,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`format`](../be
   - `bundle content` = `duplicate frontmatter keys`
   - `exit status` = `1`
   - `standard output` = `formatting errors`
-  - `standard error` = `empty`
+  - `standard error` = `summary line`
 
 ### Check a bundle with both unformatted files and invalid YAML frontmatter in `check` mode
 
@@ -176,7 +176,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`format`](../be
   - `bundle content` = `needs formatting and invalid YAML frontmatter`
   - `exit status` = `1`
   - `standard output` = `unformatted files and formatting errors`
-  - `standard error` = `empty`
+  - `standard error` = `summary line`
 
 ### Check an already formatted bundle using a positional `<bundle>`
 
@@ -194,6 +194,24 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`format`](../be
   - `bundle content` = `already formatted`
   - `exit status` = `0`
   - `standard output` = `empty`
+  - `standard error` = `summary line`
+
+### Check an unformatted bundle quietly with `--check --quiet`
+
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `needs GFM table alignment`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`format`](../behaviors/format.md) with `mode` = `check --quiet`.
+- **Expected ending state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `needs GFM table alignment`
+  - `exit status` = `1`
+  - `standard output` = `unformatted files`
   - `standard error` = `empty`
 
 ### Format the current working directory when `--bundle` is omitted
@@ -212,7 +230,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`format`](../be
   - `bundle content` = `already formatted`
   - `exit status` = `0`
   - `standard output` = `empty`
-  - `standard error` = `empty`
+  - `standard error` = `summary line`
 
 ### Format a bundle and confirm idempotency across subsequent `write` and `check` runs
 
@@ -232,7 +250,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`format`](../be
   - `bundle content` = `already formatted`
   - `exit status` = `0`
   - `standard output` = `empty`
-  - `standard error` = `empty`
+  - `standard error` = `summary line`
 
 ### Repeat read-only `check` mode against an unformatted bundle
 
@@ -251,7 +269,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`format`](../be
   - `bundle content` = `needs GFM table alignment`
   - `exit status` = `1`
   - `standard output` = `unformatted files`
-  - `standard error` = `empty`
+  - `standard error` = `summary line`
 
 ### Fail with an operational error when `--bundle path` is missing
 
