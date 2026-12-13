@@ -100,6 +100,13 @@ Exit Status:
   0  No broken in-bundle links or OKF path fields found
   1  One or more broken in-bundle links or OKF path fields reported on stdout
   2  Operational or CLI usage error reported on stderr
+
+Examples:
+  # Check in-bundle links in the current working directory (default bundle root)
+  okfq deadlinks
+
+  # Check in-bundle links in the docs/ bundle
+  okfq deadlinks --bundle docs
 ";
 
 const VALIDATE_HELP: &str = "\
@@ -124,6 +131,13 @@ Exit Status:
   0  Bundle is conformant (no conformance errors; warnings may be reported on stdout)
   1  One or more conformance errors reported on stdout
   2  Operational or CLI usage error reported on stderr
+
+Examples:
+  # Validate the OKF bundle in the current working directory (default bundle root)
+  okfq validate
+
+  # Validate the docs/ bundle
+  okfq validate --bundle docs
 ";
 
 const FORMAT_HELP: &str = "\
@@ -151,6 +165,13 @@ Exit Status:
   0  All in-bundle .md files formatted cleanly (write mode) or already formatted (check mode)
   1  Unformatted files (--check) or formatting errors reported on stdout
   2  Operational or CLI usage error reported on stderr
+
+Examples:
+  # Verify formatting read-only without modifying files
+  okfq format --check --bundle docs
+
+  # Format all in-bundle .md files in the current working directory in place
+  okfq format
 ";
 
 const FIND_HELP: &str = "\
@@ -180,6 +201,16 @@ Options:
 Exit Status:
   0  Query succeeded (matching concept paths printed on stdout, or empty stdout if none)
   2  Operational, filter query, or CLI usage error reported on stderr
+
+Examples:
+  # Filter concepts by nested frontmatter field
+  okfq find --where generated.by=human:alice --bundle docs
+
+  # Search titles, descriptions, and bodies with a regular expression
+  okfq find --match deadlinks --regex --bundle docs
+
+  # List Behavior concepts tagged with okfq
+  okfq find --bundle docs --type Behavior --tag okfq
 ";
 
 const LINKS_HELP: &str = "\
@@ -208,6 +239,13 @@ Options:
 Exit Status:
   0  Traversal succeeded (reached concept paths printed on stdout, or empty stdout if none)
   2  Operational, query/concept resolution, or CLI usage error reported on stderr
+
+Examples:
+  # List incoming OKF path-field references to a concept
+  okfq links --edge path-field --direction in actors/developer --bundle docs
+
+  # Traverse two hops in both directions from a concept
+  okfq links use-cases/validate-bundle --depth 2 --bundle docs
 ";
 
 const TOC_HELP: &str = "\
@@ -220,19 +258,28 @@ Usage:
 Summary:
   Read-only nested Markdown bullet list table of contents of concepts and
   concept-bearing subdirectories under the bundle root or <subdir>, ordered
-  lexicographically by Unicode code point, written to stdout.
+  lexicographically by Unicode code point, written to stdout. With --depth 0,
+  toc lists direct concepts and unexpanded concept-bearing child directory
+  names without expanding child directories.
 
 Arguments:
   <subdir>  Optional in-bundle subdirectory to scope the listing (default: bundle root)
 
 Options:
   --bundle <path>  Bundle root directory (default: .)
-  --depth <n>      Child directory expansion depth >= 0 (default: unlimited)
+  --depth <n>      Child-directory expansion depth >= 0, 0 = names only (default: unlimited)
   -h, --help       Display help for toc and exit
 
 Exit Status:
   0  Table of contents rendered on stdout (or empty stdout if no concepts found)
   2  Operational, query/subdirectory resolution, or CLI usage error reported on stderr
+
+Examples:
+  # Display the constraints subdirectory expanded one level deep
+  okfq toc constraints --depth 1 --bundle docs
+
+  # Display direct concepts and unexpanded child directory names only
+  okfq toc --depth 0 --bundle docs
 ";
 
 const INDEX_HELP: &str = "\
@@ -258,6 +305,13 @@ Options:
 Exit Status:
   0  Index built/updated or already up to date (summary written to stdout)
   2  Operational or CLI usage error reported on stderr
+
+Examples:
+  # Build or update the search index for the docs/ bundle
+  okfq index --bundle docs
+
+  # Force a full rebuild of the search index for the current directory
+  okfq index --force
 ";
 
 const SEARCH_HELP: &str = "\
@@ -285,6 +339,13 @@ Options:
 Exit Status:
   0  Query succeeded (ranked results or empty stdout; stale notice on stderr if outdated)
   2  Operational, absent/corrupt index, invalid --limit/query, or CLI usage error reported on stderr
+
+Examples:
+  # Return at most 5 ranked results from the docs/ bundle
+  okfq search --limit 5 validation --bundle docs
+
+  # Search for a term starting with - using -- to end option parsing
+  okfq search -- --check
 ";
 
 const HELP_HELP: &str = "\
@@ -310,6 +371,13 @@ Options:
 Exit Status:
   0  Help text written to stdout with empty stderr
   2  Unknown help topic, unexpected arguments, or stdout write error reported on stderr
+
+Examples:
+  # Display the global CLI synopsis and subcommand list
+  okfq help
+
+  # Display detailed help, defaults, and examples for search
+  okfq help search
 ";
 
 const VERSION_HELP: &str = "\
@@ -332,6 +400,13 @@ Options:
 Exit Status:
   0  Version line (or version help) written to stdout with empty stderr
   2  Unexpected arguments or stdout write error reported on stderr
+
+Examples:
+  # Print the installed okfq semantic version
+  okfq version
+
+  # Print the version using the short flag
+  okfq -V
 ";
 
 /// Returns the deterministic LF-terminated global help text.
@@ -492,6 +567,8 @@ mod tests {
                     "  0  ",
                     "  1  ",
                     "  2  ",
+                    "Examples:",
+                    "\n  okfq deadlinks\n",
                 ],
                 true,
             ),
@@ -508,6 +585,8 @@ mod tests {
                     "  0  ",
                     "  1  ",
                     "  2  ",
+                    "Examples:",
+                    "\n  okfq validate\n",
                 ],
                 true,
             ),
@@ -528,6 +607,8 @@ mod tests {
                     "  0  ",
                     "  1  ",
                     "  2  ",
+                    "Examples:",
+                    "okfq format --check",
                 ],
                 true,
             ),
@@ -549,6 +630,9 @@ mod tests {
                     "Read-only",
                     "  0  ",
                     "  2  ",
+                    "Examples:",
+                    "okfq find --where generated.by=human:alice",
+                    "okfq find --match deadlinks --regex",
                 ],
                 false,
             ),
@@ -570,6 +654,8 @@ mod tests {
                     "Read-only",
                     "  0  ",
                     "  2  ",
+                    "Examples:",
+                    "okfq links --edge path-field --direction in",
                 ],
                 false,
             ),
@@ -582,11 +668,14 @@ mod tests {
                     "--bundle <path>",
                     "default: .",
                     "--depth <n>",
-                    "default: unlimited",
+                    "0 = names only (default: unlimited)",
+                    "With --depth 0",
                     "-h, --help",
                     "Read-only",
                     "  0  ",
                     "  2  ",
+                    "Examples:",
+                    "okfq toc constraints --depth 1",
                 ],
                 false,
             ),
@@ -604,6 +693,8 @@ mod tests {
                     "-h, --help",
                     "  0  ",
                     "  2  ",
+                    "Examples:",
+                    "okfq index --force",
                 ],
                 false,
             ),
@@ -623,6 +714,8 @@ mod tests {
                     "-h, --help",
                     "  0  ",
                     "  2  ",
+                    "Examples:",
+                    "okfq search --limit 5",
                 ],
                 false,
             ),
@@ -644,6 +737,8 @@ mod tests {
                     "current working directory",
                     "  0  ",
                     "  2  ",
+                    "Examples:",
+                    "okfq help search",
                 ],
                 false,
             ),
@@ -661,6 +756,9 @@ mod tests {
                     "current working directory",
                     "  0  ",
                     "  2  ",
+                    "Examples:",
+                    "okfq version",
+                    "okfq -V",
                 ],
                 false,
             ),

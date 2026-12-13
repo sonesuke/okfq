@@ -22,19 +22,9 @@ use crate::cli::help::HelpTopic;
 /// Default maximum number of results emitted by `okfq search` when `--limit` is omitted (`20`).
 pub const DEFAULT_SEARCH_LIMIT: NonZeroUsize = NonZeroUsize::MIN.saturating_add(19);
 
-/// Canonical CLI usage reported on invalid invocation.
-pub const USAGE: &str = "\
-usage: okfq <deadlinks|validate> [--bundle <path>]
-       okfq format [--bundle <path>] [--check]
-       okfq find [--bundle <path>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale]
-       okfq links [--bundle <path>] <concept> [--depth <n>] [--direction <dir>] [--edge <kind>]
-       okfq toc [--bundle <path>] [<subdir>] [--depth <n>]
-       okfq index [--bundle <path>] [--force]
-       okfq search [--bundle <path>] <query> [--limit <n>]
-       okfq help [<subcommand>]
-       okfq version
-       okfq <--help|-h|--version|-V>
-Run 'okfq help' for more information.";
+/// Canonical one-line help guidance emitted as the second line of CLI usage diagnostics.
+pub const USAGE_HINT: &str =
+    "Run 'okfq help' for the full synopsis, or 'okfq help <subcommand>' for details.";
 
 /// Parsed `okfq` CLI command.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -165,9 +155,7 @@ pub enum UsageError {
 impl fmt::Display for UsageError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::MissingCommand => f.write_str(
-                "missing subcommand (expected 'deadlinks', 'validate', 'format', 'find', 'links', 'toc', 'index', 'search', 'help', or 'version')",
-            ),
+            Self::MissingCommand => f.write_str("missing subcommand"),
             Self::UnknownCommand { command } => {
                 write!(
                     f,
@@ -194,9 +182,9 @@ impl fmt::Display for UsageError {
             ),
             Self::MissingConcept => f.write_str("missing required <concept> positional argument"),
             Self::MissingQuery => f.write_str("missing required <query> positional argument"),
-            Self::WhitespaceOnlyQuery => {
-                f.write_str("empty or whitespace-only <query> argument (expected non-empty search text)")
-            }
+            Self::WhitespaceOnlyQuery => f.write_str(
+                "empty or whitespace-only <query> argument (expected non-empty search text)",
+            ),
             Self::ExtraPositionalArgument { argument, expected } => write!(
                 f,
                 "unexpected extra positional argument '{argument}' (expected {expected})"
@@ -799,7 +787,9 @@ mod tests {
 
     use okfq::{RawFindQuery, RawLinksQuery, RawTocQuery};
 
-    use super::{Command, DEFAULT_SEARCH_LIMIT, LimitErrorKind, UsageError, parse_args};
+    use super::{
+        Command, DEFAULT_SEARCH_LIMIT, LimitErrorKind, USAGE_HINT, UsageError, parse_args,
+    };
     use crate::cli::help::HelpTopic;
 
     fn os_args(values: &[&str]) -> Vec<OsString> {
@@ -1019,6 +1009,88 @@ mod tests {
                 check: true,
             })
         );
+    }
+
+    #[test]
+    fn usage_hint_and_usage_errors_are_single_line_and_bare_missing_subcommand_is_exact() {
+        assert_eq!(
+            USAGE_HINT,
+            "Run 'okfq help' for the full synopsis, or 'okfq help <subcommand>' for details."
+        );
+        assert!(!USAGE_HINT.contains('\n'));
+        assert!(!USAGE_HINT.contains('\r'));
+
+        assert_eq!(UsageError::MissingCommand.to_string(), "missing subcommand");
+
+        let unknown_topic = UsageError::UnknownHelpTopic {
+            topic: "frobnicate".into(),
+        };
+        let topic_text = unknown_topic.to_string();
+        assert!(!topic_text.contains('\n'));
+        assert!(topic_text.contains("'frobnicate'"));
+        for valid in [
+            "deadlinks",
+            "validate",
+            "format",
+            "find",
+            "links",
+            "toc",
+            "index",
+            "search",
+            "help",
+            "version",
+        ] {
+            assert!(topic_text.contains(valid));
+        }
+
+        let all_variants = [
+            UsageError::MissingCommand,
+            UsageError::UnknownCommand {
+                command: "bogus".into(),
+            },
+            UsageError::UnknownHelpTopic {
+                topic: "frobnicate".into(),
+            },
+            UsageError::MissingBundlePath,
+            UsageError::DuplicateBundleFlag,
+            UsageError::DuplicateCheckFlag,
+            UsageError::MissingFlagValue { flag: "--limit" },
+            UsageError::DuplicateFlag { flag: "--force" },
+            UsageError::NonUtf8FlagValue {
+                flag: "--tag",
+                value: "bad".into(),
+            },
+            UsageError::InvalidLimit {
+                value: "0".into(),
+                kind: LimitErrorKind::Zero,
+            },
+            UsageError::MissingConcept,
+            UsageError::MissingQuery,
+            UsageError::WhitespaceOnlyQuery,
+            UsageError::ExtraPositionalArgument {
+                argument: "extra".into(),
+                expected: "a single <concept>",
+            },
+            UsageError::NonUtf8PositionalArgument {
+                name: "<concept>",
+                value: "bad".into(),
+            },
+            UsageError::UnexpectedArgument {
+                argument: "docs".into(),
+            },
+        ];
+        for variant in all_variants {
+            let rendered = variant.to_string();
+            assert!(!rendered.is_empty());
+            assert!(
+                !rendered.contains('\n'),
+                "UsageError display must be a single line: {rendered:?}"
+            );
+            assert!(
+                !rendered.contains('\r'),
+                "UsageError display must not contain CR: {rendered:?}"
+            );
+        }
     }
 
     #[test]
