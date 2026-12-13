@@ -2,11 +2,11 @@
 //! `okfq help [<subcommand>]`, `okfq --help`, `okfq -h`, `okfq <subcommand> --help`,
 //! `okfq <subcommand> -h`, and bare `okfq`.
 //!
-//! Verifies every expected-value row in `docs/behaviors/help.md` for all eight supported
-//! subcommands (`deadlinks`, `validate`, `format`, `find`, `links`, `toc`, `help`, and `version`),
-//! every flow and requirement (`REQ-HLP-01` through `REQ-HLP-07`) in `docs/use-cases/show-help.md`,
-//! filesystem and unresolvable-cwd independence, broken stdout handling without panicking, and
-//! domain subcommand non-regression.
+//! Verifies every expected-value row in `docs/behaviors/help.md` for all ten supported
+//! subcommands (`deadlinks`, `validate`, `format`, `find`, `links`, `toc`, `index`, `search`,
+//! `help`, and `version`), every flow and requirement (`REQ-HLP-01` through `REQ-HLP-07`) in
+//! `docs/use-cases/show-help.md`, filesystem and unresolvable-cwd independence, broken stdout
+//! handling without panicking, and domain subcommand non-regression.
 
 mod common;
 
@@ -21,13 +21,15 @@ use crate::common::{UnreadableGuard, permission_bits_are_enforced, symlink};
 
 const OKFQ_BIN: &str = env!("CARGO_BIN_EXE_okfq");
 
-const SUPPORTED_SUBCOMMANDS: [&str; 8] = [
+const SUPPORTED_SUBCOMMANDS: [&str; 10] = [
     "deadlinks",
     "validate",
     "format",
     "find",
     "links",
     "toc",
+    "index",
+    "search",
     "help",
     "version",
 ];
@@ -155,6 +157,8 @@ fn global_help_forms_emit_identical_stdout_exit_0_and_empty_stderr() {
         "find",
         "links",
         "toc",
+        "index",
+        "search",
         "help",
         "version",
         "okfq help <subcommand>",
@@ -173,12 +177,12 @@ fn global_help_forms_emit_identical_stdout_exit_0_and_empty_stderr() {
 // -----------------------------------------------------------------------------
 
 #[test]
-fn subcommand_help_forms_emit_identical_stdout_for_all_eight_subcommands() {
+fn subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands() {
     let temp = TempDir::new("help-subcommands");
     let global = run_okfq(["help"], Some(temp.path()));
     assert_help_success(&global);
 
-    let cases: [(&str, &[&str], bool); 8] = [
+    let cases: [(&str, &[&str], bool); 10] = [
         (
             "deadlinks",
             &[
@@ -286,6 +290,42 @@ fn subcommand_help_forms_emit_identical_stdout_for_all_eight_subcommands() {
             false,
         ),
         (
+            "index",
+            &[
+                "okfq index [--bundle <path>] [--force]",
+                "--bundle <path>",
+                "default: .",
+                "--force",
+                "default: disabled",
+                "vaporetto",
+                "en_stem",
+                "cache directory",
+                "-h, --help",
+                "  0  ",
+                "  2  ",
+            ],
+            false,
+        ),
+        (
+            "search",
+            &[
+                "okfq search [--bundle <path>] <query> [--limit <n>]",
+                "<query>",
+                "required",
+                "--bundle <path>",
+                "default: .",
+                "--limit <n>",
+                "default: 20",
+                "read-only",
+                "<bundle-relative-path>: <snippet>",
+                "stale",
+                "-h, --help",
+                "  0  ",
+                "  2  ",
+            ],
+            false,
+        ),
+        (
             "help",
             &[
                 "okfq help [<subcommand>]",
@@ -294,6 +334,8 @@ fn subcommand_help_forms_emit_identical_stdout_for_all_eight_subcommands() {
                 "okfq <subcommand> --help",
                 "okfq <subcommand> -h",
                 "<subcommand>",
+                "index",
+                "search",
                 "version",
                 "default: global help",
                 "-h, --help",
@@ -387,6 +429,8 @@ fn unknown_help_topics_exit_2_with_diagnostic_and_empty_stdout() {
         "",
         "DEADLINKS",
         "Validate",
+        "INDEX",
+        "Search",
         "Help",
         "VERSION",
         "Version",
@@ -458,6 +502,12 @@ fn invalid_help_arguments_exit_2_with_diagnostic_and_empty_stdout() {
         (&["toc", "--help", "constraints"], "constraints"),
         (&["toc", "constraints", "--help"], "--help"),
         (&["toc", "-h", "--depth", "0"], "--depth"),
+        (&["index", "--help", "--force"], "--force"),
+        (&["index", "--force", "--help"], "--help"),
+        (&["index", "-h", "--bundle", "./docs"], "--bundle"),
+        (&["search", "--help", "term"], "term"),
+        (&["search", "term", "--help"], "--help"),
+        (&["search", "-h", "--limit", "5"], "--limit"),
         (&["version", "--help", "extra"], "extra"),
         (&["version", "-h", "extra"], "extra"),
         (&["version", "--help", "--bundle", "./docs"], "--bundle"),
@@ -510,6 +560,8 @@ fn bare_okfq_exits_2_with_usage_diagnostic_guiding_to_help() {
             "okfq find [--bundle <path>]",
             "okfq links [--bundle <path>] <concept>",
             "okfq toc [--bundle <path>] [<subdir>] [--depth <n>]",
+            "okfq index [--bundle <path>] [--force]",
+            "okfq search [--bundle <path>] <query> [--limit <n>]",
             "okfq help [<subcommand>]",
             "okfq version",
             "okfq <--help|-h|--version|-V>",
@@ -671,7 +723,9 @@ fn help_succeeds_and_matches_existing_directory_under_unresolvable_cwd() {
         vec!["deadlinks", "--help", "extra"],
         vec![],
     ];
-    for subcommand in ["format", "links", "toc", "help", "version"] {
+    for subcommand in [
+        "format", "links", "toc", "index", "search", "help", "version",
+    ] {
         all_cases.push(vec!["help", subcommand]);
         all_cases.push(vec![subcommand, "--help"]);
         all_cases.push(vec![subcommand, "-h"]);
@@ -752,6 +806,10 @@ fn broken_stdout_reports_operational_error_on_stderr_without_panicking() {
         &["-h"][..],
         &["help", "deadlinks"][..],
         &["toc", "--help"][..],
+        &["help", "index"][..],
+        &["index", "--help"][..],
+        &["help", "search"][..],
+        &["search", "-h"][..],
         &["help", "-h"][..],
         &["help", "version"][..],
         &["version", "--help"][..],

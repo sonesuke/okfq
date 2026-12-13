@@ -1,32 +1,51 @@
-//! Library for `okfq`: a pure OKF core and a read-only bundle filesystem adapter.
+//! Library for `okfq`: a pure OKF core, a read-only bundle filesystem adapter, and a Tantivy
+//! BM25 search index engine.
 
 pub mod bundle;
 pub mod core;
+pub mod index;
 
 pub use crate::bundle::{BundleRoot, NotDirectoryKind, OperationalError, load_bundle};
+
+pub use crate::index::{
+    BUNDLE_KEY_HEX_LEN, CURRENT_TOKENIZER_SIGNATURE, INDEX_CACHE_SUBDIR, INDEX_METADATA_FILENAME,
+    INDEX_SCHEMA_VERSION, IndexDirectory, IndexError, IndexFreshness, IndexMetadata,
+    IndexPathRejection, IndexSchema, IndexedDocumentMeta, PATH_FIELD_NAME, STORED_BODY_FIELD_NAME,
+    STORED_DESCRIPTION_FIELD_NAME, STORED_HEADINGS_FIELD_NAME, STORED_PASSAGES_FIELD_NAME,
+    STORED_TITLE_FIELD_NAME, SearchHit, SearchIndex, SearchTokenizers, StaleReason, build_index,
+    build_index_in_ram, build_index_with_tokenizers, compare_freshness, derive_bundle_key,
+    open_index, open_index_with_tokenizers, read_index_metadata, search_index,
+};
 
 pub use crate::core::bundle::{SchemaEntry, is_json_path};
 
 pub use crate::core::{
-    BundleSnapshot, ConceptGraph, DRAFT_2020_12_META_SCHEMA_URI, DeadLinkFinding, Depth,
-    DepthErrorKind, EdgeFilter, EdgeKind, ExtractedReference, FindQuery, FindQueryError,
-    FormatError, FormatErrorCause, FormattedBundle, FormattedDocument, FormattedFile,
-    FormattedFrontmatter, FrontmatterError, FrontmatterSplit, LinkDirection, LinksQuery,
-    LinksQueryError, MatchPattern, RawFindQuery, RawLinksQuery, RawTocQuery, ReferenceKind,
-    ResolvedReference, SchemaRefError, SchemaRefTarget, SchemaRegistry, TocDepthErrorKind, TocNode,
-    TocQuery, TocQueryError, TocSubdirErrorKind, TrustTier, UnknownConceptReason,
-    UnrepresentableYamlError, UtcTimestamp, ValidationFinding, ValidationRule, ValidationSeverity,
-    WhereErrorKind, WherePredicate, YamlMapping, YamlValue, build_toc, check_deadlinks,
-    compute_trust_tier, display_width, effective_status, extract_and_format_frontmatter,
-    extract_document_references, extract_markdown_links, extract_okf_path_fields, find_concepts,
-    format_bundle, format_document, format_frontmatter, format_frontmatter_block,
-    format_frontmatter_yaml, format_markdown_body, format_yaml_mapping, has_dot_path_segment,
-    has_uri_scheme, is_bundle_root_schema_path, is_concept_frontmatter, is_concept_stale,
-    is_dot_path_segment, is_iso_full_date, is_markdown_path, is_okf_timestamp,
+    BODY_BM25_WEIGHT, BundleSnapshot, ConceptGraph, DEFAULT_SNIPPET_MAX_COLUMNS,
+    DRAFT_2020_12_META_SCHEMA_URI, DeadLinkFinding, Depth, DepthErrorKind, ENGLISH_TOKENIZER_NAME,
+    EdgeFilter, EdgeKind, ExtractedReference, FindQuery, FindQueryError, FormatError,
+    FormatErrorCause, FormattedBundle, FormattedDocument, FormattedFile, FormattedFrontmatter,
+    FrontmatterError, FrontmatterSplit, HEADINGS_BM25_WEIGHT, INDEXED_FIELD_SPECS,
+    IndexedFieldSpec, JAPANESE_TOKENIZER_NAME, LinkDirection, LinksQuery, LinksQueryError,
+    MatchPattern, MatchedField, MatchedTermSpan, PassageKind, RawFindQuery, RawLinksQuery,
+    RawTocQuery, ReferenceKind, ResolvedReference, SchemaRefError, SchemaRefTarget, SchemaRegistry,
+    SearchDocument, SearchFieldKind, SearchLanguage, SearchPassage, TITLE_BM25_WEIGHT,
+    TocDepthErrorKind, TocNode, TocQuery, TocQueryError, TocSubdirErrorKind, TrustTier,
+    UnknownConceptReason, UnrepresentableYamlError, UtcTimestamp, ValidationFinding,
+    ValidationRule, ValidationSeverity, WhereErrorKind, WherePredicate, YamlMapping, YamlValue,
+    build_toc, check_deadlinks, compute_trust_tier, display_width, effective_status,
+    extract_and_format_frontmatter, extract_document_references, extract_markdown_links,
+    extract_okf_path_fields, extract_search_document, extract_search_documents,
+    extract_search_documents_with_mtimes, field_bm25_weight, find_concepts, format_bundle,
+    format_document, format_frontmatter, format_frontmatter_block, format_frontmatter_yaml,
+    format_markdown_body, format_yaml_mapping, has_dot_path_segment, has_uri_scheme,
+    indexed_field_spec, indexed_field_specs, is_bundle_root_schema_path, is_concept_frontmatter,
+    is_concept_stale, is_dot_path_segment, is_iso_full_date, is_markdown_path, is_okf_timestamp,
     is_reserved_filename, is_rfc3339_date_time, is_rfc3986_relative_ref, parse_frontmatter,
     parse_frontmatter_yaml, parse_okf_timestamp, parse_toc_depth, render_bundle_toc, render_toc,
     resolve_schema_ref, resolve_starting_concept, resolve_toc_subdir, resolve_uri_reference,
-    split_frontmatter, traverse_links, validate_bundle, yaml_mapping_to_json,
+    select_document_snippet, select_snippet, select_snippet_with_fallback, sha256, sha256_hex,
+    split_frontmatter, tokenizer_name, traverse_links, truncate_to_display_width, validate_bundle,
+    yaml_mapping_to_json,
 };
 
 /// Returns the `okfq` package name.

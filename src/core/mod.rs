@@ -1,6 +1,7 @@
 //! Pure OKF v0.3 parsing, validation, canonical YAML 1.2 frontmatter and Markdown/GFM table
 //! formatting, reference extraction, URI resolution, dead-link checking, concept filtering,
-//! bundle concept-graph traversal, and directory table-of-contents building/rendering core.
+//! bundle concept-graph traversal, directory table-of-contents building/rendering, SHA-256
+//! hashing, and search document extraction / tokenizer configuration / snippet selection core.
 //!
 //! All modules under `core` operate exclusively on explicit in-memory inputs and return
 //! deterministic typed outputs without performing filesystem, environment, process, stdio, or
@@ -12,10 +13,12 @@ pub mod deadlinks;
 pub mod find;
 pub mod frontmatter;
 pub mod frontmatter_format;
+pub mod hash;
 pub mod links;
 pub mod markdown_format;
 pub mod reference;
 pub mod schema;
+pub mod search;
 pub mod timestamp;
 pub mod toc;
 pub mod uri;
@@ -41,6 +44,7 @@ pub use crate::core::frontmatter_format::{
     FormatError, FormatErrorCause, FormattedFrontmatter, extract_and_format_frontmatter,
     format_frontmatter, format_frontmatter_block, format_frontmatter_yaml, format_yaml_mapping,
 };
+pub use crate::core::hash::{sha256, sha256_hex};
 pub use crate::core::links::{
     ConceptGraph, Depth, DepthErrorKind, EdgeFilter, EdgeKind, LinkDirection, LinksQuery,
     LinksQueryError, RawLinksQuery, UnknownConceptReason, resolve_starting_concept, traverse_links,
@@ -53,6 +57,14 @@ pub use crate::core::reference::{
 pub use crate::core::schema::{
     DRAFT_2020_12_META_SCHEMA_URI, SchemaRefError, SchemaRefTarget, SchemaRegistry,
     UnrepresentableYamlError, is_bundle_root_schema_path, resolve_schema_ref, yaml_mapping_to_json,
+};
+pub use crate::core::search::{
+    BODY_BM25_WEIGHT, DEFAULT_SNIPPET_MAX_COLUMNS, ENGLISH_TOKENIZER_NAME, HEADINGS_BM25_WEIGHT,
+    INDEXED_FIELD_SPECS, IndexedFieldSpec, JAPANESE_TOKENIZER_NAME, MatchedField, MatchedTermSpan,
+    PassageKind, SearchDocument, SearchFieldKind, SearchLanguage, SearchPassage, TITLE_BM25_WEIGHT,
+    extract_search_document, extract_search_documents, extract_search_documents_with_mtimes,
+    field_bm25_weight, indexed_field_spec, indexed_field_specs, select_document_snippet,
+    select_snippet, select_snippet_with_fallback, tokenizer_name, truncate_to_display_width,
 };
 pub use crate::core::timestamp::{
     UtcTimestamp, is_iso_full_date, is_okf_timestamp, is_rfc3339_date_time, parse_okf_timestamp,
