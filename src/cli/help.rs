@@ -170,14 +170,19 @@ Usage:
 Summary:
   Formats in-bundle .md files under the bundle root with canonical YAML 1.2
   frontmatter and safe Markdown body normalization including Unicode UAX #11
-  East Asian Width aligned GFM tables. By default (write mode), overwrites
-  only valid in-bundle .md files whose formatted bytes differ; with --check
-  (check mode), verifies formatting strictly read-only without modifying files
-  and reports <path>:<line>: <reason> (or <path>:<line>: <cause> for invalid
-  files) on stdout (or a single compact JSON object with --format json).
-  Writes a one-line summary to stderr (okfq format: <N> formatted, <M>
-  unchanged, <K> invalid in write mode; <N> formatted, <M> need formatting,
-  <K> invalid in check mode) unless --quiet is set.
+  East Asian Width aligned GFM tables. By default (write mode), formatting is
+  all-or-nothing: every in-bundle .md file is formatted in memory first, and if
+  any file is invalid, no file is modified and each invalid file is reported on
+  stdout as invalid: <path>:<line>: <cause> (exit 1); when every file is valid,
+  only files whose formatted bytes differ are overwritten as a final phase and
+  listed on stdout as formatted: <path> (exit 0). With --check (check mode),
+  verifies formatting strictly read-only without modifying files and reports
+  <path>:<line>: <reason> for unformatted files and
+  invalid: <path>:<line>: <cause> for invalid files on stdout (or a single
+  compact JSON object with --format json). Writes a one-line summary to stderr
+  (okfq format: <N> formatted, <M> unchanged, <K> invalid in write mode;
+  <N> formatted, <M> need formatting, <K> invalid in check mode) unless --quiet
+  is set.
 
 Arguments:
   <bundle>  Optional bundle root directory, equivalent to --bundle <path> (default: .)
@@ -697,10 +702,12 @@ mod tests {
                     "Output format: text or json (default: text)",
                     "write mode",
                     "check mode",
+                    "all-or-nothing",
+                    "formatted: <path>",
                     "YAML 1.2",
                     "UAX #11",
                     "<path>:<line>: <reason>",
-                    "<path>:<line>: <cause>",
+                    "invalid: <path>:<line>: <cause>",
                     "-h, --help",
                     "  0  ",
                     "  1  ",

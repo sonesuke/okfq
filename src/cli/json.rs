@@ -216,6 +216,8 @@ struct JsonErrorDetail<'a> {
     message: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    already_written: Option<&'a [String]>,
 }
 
 fn path_to_string(path: &Path) -> String {
@@ -462,8 +464,8 @@ pub(crate) fn write_cli_error<WErr: Write>(
     error: &CliError,
     stderr: &mut WErr,
 ) -> Result<(), io::Error> {
-    let (kind, message, path) = classify_cli_error(error);
-    write_error_envelope(command, kind, &message, path, stderr)
+    let (kind, message, path, already_written) = classify_cli_error(error);
+    write_error_envelope_with_written(command, kind, &message, path, already_written, stderr)
 }
 
 /// Writes a structured JSON error object for an operational I/O or serialization error to
@@ -475,6 +477,17 @@ pub(crate) fn write_error_envelope<WErr: Write>(
     path: Option<String>,
     stderr: &mut WErr,
 ) -> Result<(), io::Error> {
+    write_error_envelope_with_written(command, kind, message, path, None, stderr)
+}
+
+fn write_error_envelope_with_written<WErr: Write>(
+    command: &'static str,
+    kind: &'static str,
+    message: &str,
+    path: Option<String>,
+    already_written: Option<&[String]>,
+    stderr: &mut WErr,
+) -> Result<(), io::Error> {
     let envelope = ErrorEnvelope {
         schema: JSON_SCHEMA_VERSION,
         command,
@@ -483,6 +496,7 @@ pub(crate) fn write_error_envelope<WErr: Write>(
             kind,
             message,
             path,
+            already_written,
         },
     };
     match serde_json::to_string(&envelope) {
@@ -495,19 +509,24 @@ pub(crate) fn write_error_envelope<WErr: Write>(
     stderr.flush()
 }
 
-fn classify_cli_error(error: &CliError) -> (&'static str, String, Option<String>) {
+fn classify_cli_error(
+    error: &CliError,
+) -> (&'static str, String, Option<String>, Option<&[String]>) {
     match error {
-        CliError::Usage(usage) => ("usage", usage.to_string(), None),
-        CliError::FindQuery(query_err) => ("invalid_query", query_err.to_string(), None),
+        CliError::Usage(usage) => ("usage", usage.to_string(), None, None),
+        CliError::FindQuery(query_err) => ("invalid_query", query_err.to_string(), None, None),
         CliError::LinksQuery(query_err) => match query_err {
             LinksQueryError::UnknownConcept { concept, .. } => (
                 "unknown_concept",
                 query_err.to_string(),
                 Some(concept.clone()),
+                None,
             ),
             LinksQueryError::InvalidDepth { .. }
             | LinksQueryError::InvalidDirection { .. }
-            | LinksQueryError::InvalidEdge { .. } => ("invalid_query", query_err.to_string(), None),
+            | LinksQueryError::InvalidEdge { .. } => {
+                ("invalid_query", query_err.to_string(), None, None)
+            }
         },
         CliError::LinksOutsideBundle {
             concept,
@@ -519,14 +538,18 @@ fn classify_cli_error(error: &CliError) -> (&'static str, String, Option<String>
                 bundle_root.display()
             ),
             Some(concept.clone()),
+            None,
         ),
         CliError::TocQuery(query_err) => match query_err {
             TocQueryError::InvalidSubdir { subdir, .. } => (
                 "invalid_subdir",
                 query_err.to_string(),
                 Some(subdir.clone()),
+                None,
             ),
-            TocQueryError::InvalidDepth { .. } => ("invalid_query", query_err.to_string(), None),
+            TocQueryError::InvalidDepth { .. } => {
+                ("invalid_query", query_err.to_string(), None, None)
+            }
         },
         CliError::TocOutsideBundle {
             subdir,
@@ -538,10 +561,12 @@ fn classify_cli_error(error: &CliError) -> (&'static str, String, Option<String>
                 bundle_root.display()
             ),
             Some(subdir.clone()),
+            None,
         ),
         CliError::SystemClock(clock_err) => (
             "system_clock",
             format!("cannot read current UTC time: {clock_err}"),
+            None,
             None,
         ),
         CliError::CurrentDirUnresolvable { path: None, source } => (
@@ -549,6 +574,7 @@ fn classify_cli_error(error: &CliError) -> (&'static str, String, Option<String>
             format!(
                 "cannot resolve current working directory for --bundle path (default '.'): {source}"
             ),
+            None,
             None,
         ),
         CliError::CurrentDirUnresolvable {
@@ -561,16 +587,29 @@ fn classify_cli_error(error: &CliError) -> (&'static str, String, Option<String>
                 path.display()
             ),
             Some(path_to_string(path)),
+            None,
         ),
         CliError::Bundle(op_err) => (
             operational_error_kind(op_err),
             op_err.to_string(),
             Some(path_to_string(op_err.path())),
+            None,
+        ),
+        CliError::BundleWrite(write_err) => (
+            operational_error_kind(write_err.error()),
+            write_err.to_string(),
+            Some(path_to_string(write_err.path())),
+            if write_err.already_written().is_empty() {
+                None
+            } else {
+                Some(write_err.already_written())
+            },
         ),
         CliError::Index(index_err) => (
             index_error_kind(index_err),
             index_err.to_string(),
             index_err.path().map(path_to_string),
+            None,
         ),
         CliError::IndexAbsent {
             bundle_path,
@@ -583,6 +622,7 @@ fn classify_cli_error(error: &CliError) -> (&'static str, String, Option<String>
                 index_path.display()
             ),
             Some(path_to_string(index_path)),
+            None,
         ),
     }
 }

@@ -31,7 +31,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`format`](../be
   - `--bundle path` = `existing directory`
   - `bundle content` = `already formatted`
   - `exit status` = `0`
-  - `standard output` = `empty`
+  - `standard output` = `formatted files`
   - `standard error` = `summary line`
 
 ### Format a bundle needing Markdown body formatting in `write` mode
@@ -49,7 +49,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`format`](../be
   - `--bundle path` = `existing directory`
   - `bundle content` = `already formatted`
   - `exit status` = `0`
-  - `standard output` = `empty`
+  - `standard output` = `formatted files`
   - `standard error` = `summary line`
 
 ### Reject invalid YAML frontmatter in `write` mode
@@ -70,7 +70,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`format`](../be
   - `standard output` = `formatting errors`
   - `standard error` = `summary line`
 
-### Format valid files while reporting invalid YAML frontmatter in `write` mode
+### Leave all files unmodified when invalid YAML frontmatter is present in `write` mode
 
 - **Subject:** `alice` ([`Developer`](../actors/developer.md))
 - **Starting state:**
@@ -83,9 +83,27 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`format`](../be
   1. `alice` runs [`format`](../behaviors/format.md) with `mode` = `write`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
-  - `bundle content` = `invalid YAML frontmatter`
+  - `bundle content` = `needs formatting and invalid YAML frontmatter`
   - `exit status` = `1`
   - `standard output` = `formatting errors`
+  - `standard error` = `summary line`
+
+### Leave all files unmodified and emit a JSON report when invalid YAML frontmatter is present in `write` mode
+
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `needs formatting and invalid YAML frontmatter`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`format`](../behaviors/format.md) with `mode` = `write`, `--format` = `json`.
+- **Expected ending state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `needs formatting and invalid YAML frontmatter`
+  - `exit status` = `1`
+  - `standard output` = `JSON report`
   - `standard error` = `summary line`
 
 ### Check an already formatted bundle in `check` mode
@@ -247,7 +265,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`format`](../be
   - `--bundle path` = `omitted`
   - `bundle content` = `already formatted`
   - `exit status` = `0`
-  - `standard output` = `empty`
+  - `standard output` = `formatted files`
   - `standard error` = `summary line`
 
 ### Format a bundle and confirm idempotency across subsequent `write` and `check` runs
@@ -324,3 +342,39 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`format`](../be
   - `exit status` = `2`
   - `standard output` = `empty`
   - `standard error` = `operational error diagnostic`
+
+### Fail with an operational error naming already-written files when a write fails after the first file
+
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `write failure after first file`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`format`](../behaviors/format.md) with `mode` = `write`, `--format` = `text`.
+- **Expected ending state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `partially written after write failure`
+  - `exit status` = `2`
+  - `standard output` = `empty`
+  - `standard error` = `operational error diagnostic`
+
+### Fail with a JSON error object naming already-written files when a write fails after the first file
+
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `write failure after first file`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`format`](../behaviors/format.md) with `mode` = `write`, `--format` = `json`.
+- **Expected ending state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `partially written after write failure`
+  - `exit status` = `2`
+  - `standard output` = `empty`
+  - `standard error` = `JSON error object`
