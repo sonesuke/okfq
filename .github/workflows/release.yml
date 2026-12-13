@@ -1,0 +1,253 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions: {}
+
+env:
+  NIX_CACHE_PUBLIC_KEY: "okfq-1:CIOttg5xfrFK9KdYg2nTh6Ag/wpZuNwZkq2kVxBNvmg="
+  NIX_CACHE_URL: "https://github.com/sonesuke/okfq/releases/download/cache/"
+
+jobs:
+  build:
+    name: Build & Sign (${{ matrix.system }})
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            system: x86_64-linux
+          - os: ubuntu-24.04-arm
+            system: aarch64-linux
+          # If macos-latest ever moves off arm64, pin to the then-current arm64 runner label.
+          - os: macos-latest
+            system: aarch64-darwin
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: DeterminateSystems/nix-installer-action@v23
+
+      - uses: nix-community/cache-nix-action@v7
+        with:
+          primary-key: nix-${{ runner.os }}-${{ matrix.system }}-${{ hashFiles('flake.lock') }}
+          restore-prefixes-first-match: nix-${{ runner.os }}-${{ matrix.system }}-
+          gc-max-store-size-linux: 3G
+          gc-max-store-size-macos: 3G
+
+      - name: Build okfq package
+        id: build
+        env:
+          SYSTEM: ${{ matrix.system }}
+        run: |
+          set -euo pipefail
+          out_path="$(nix build --no-link --print-out-paths ".#packages.${SYSTEM}.okfq")"
+          "${out_path}/bin/okfq" --version
+          printf 'out_path=%s\n' "${out_path}" >> "${GITHUB_OUTPUT}"
+
+      - name: Export and sign flat Nix binary cache
+        env:
+          NIX_SIGNING_KEY: ${{ secrets.NIX_SIGNING_KEY }}
+          OUT_PATH: ${{ steps.build.outputs.out_path }}
+        run: |
+          set -euo pipefail
+          if [ -z "${NIX_SIGNING_KEY}" ]; then
+            echo "::error::NIX_SIGNING_KEY secret is not configured"
+            exit 1
+          fi
+
+          key_file="$(mktemp "${RUNNER_TEMP}/nix-signing-key.XXXXXX")"
+          cleanup() {
+            rm -f "${key_file}"
+          }
+          trap cleanup EXIT
+          chmod 0600 "${key_file}"
+          printf '%s\n' "${NIX_SIGNING_KEY}" > "${key_file}"
+
+          cache_dir="${PWD}/cache"
+          rm -rf "${cache_dir}"
+          mkdir -p "${cache_dir}"
+
+          nix copy --to "file://${cache_dir}?secret-key=${key_file}&compression=xz" "${OUT_PATH}"
+
+          mv "${cache_dir}"/nar/*.nar.xz "${cache_dir}/"
+          rmdir "${cache_dir}/nar"
+          rm -rf "${cache_dir}/build-trace-v2" "${cache_dir}/log"
+
+          for narinfo in "${cache_dir}"/*.narinfo; do
+            sed 's|^URL: nar/|URL: |' "${narinfo}" > "${narinfo}.tmp"
+            mv "${narinfo}.tmp" "${narinfo}"
+            if ! grep -q '^Sig: okfq-' "${narinfo}"; then
+              echo "::error::Missing okfq signing key signature in ${narinfo}"
+              exit 1
+            fi
+          done
+
+          if grep -q '^URL: nar/' "${cache_dir}"/*.narinfo; then
+            echo "::error::Found unrewritten nar/ URL in narinfo"
+            exit 1
+          fi
+
+      - name: Upload cache artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: nix-cache-${{ matrix.system }}
+          path: cache/
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  # Rolling binary cache release architecture and asset budget:
+  # - All version closures are accumulated under the single rolling `cache` release so older
+  #   `vX.Y.Z` tags remain substitutable after newer releases (`flake.nix` points `nixConfig`
+  #   at `.../releases/download/cache/` rather than `latest`).
+  # - Asset count vs. GitHub's 1,000-assets-per-release limit:
+  #   - Initial release uploads ~30 assets across the 3 systems (1 `nix-cache-info` plus
+  #     1 `.narinfo` + 1 `.nar.xz` per store path in each platform's runtime closure: 3 paths
+  #     on `aarch64-darwin` and ~5-7 paths on each Linux target).
+  #   - Each subsequent `okfq` release on the same `flake.lock` adds only 6 new assets
+  #     (2 files x 3 systems; shared runtime dependencies are content-addressed and deduplicated).
+  #   - Even with periodic `nixpkgs` bumps (~25-30 assets each), total assets stay far below
+  #     GitHub's 1,000-asset limit for dozens of `nixpkgs` updates and >100 `okfq` versions.
+  release:
+    name: Publish Cache & Version Release
+    needs: [build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency:
+      group: release-cache
+      cancel-in-progress: false
+    steps:
+      - name: Download cache artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: nix-cache-*
+          path: artifacts
+          merge-multiple: false
+
+      - name: Merge flat binary cache artifacts
+        run: |
+          set -euo pipefail
+          rm -rf merged
+          mkdir -p merged
+
+          shopt -s nullglob
+          artifact_dirs=(artifacts/nix-cache-*)
+          if [ "${#artifact_dirs[@]}" -ne 3 ]; then
+            echo "::error::Expected 3 platform cache artifacts, found ${#artifact_dirs[@]}"
+            exit 1
+          fi
+
+          for dir in "${artifact_dirs[@]}"; do
+            if [ ! -f "${dir}/nix-cache-info" ]; then
+              echo "::error::Missing nix-cache-info in ${dir}"
+              exit 1
+            fi
+            if [ ! -f merged/nix-cache-info ]; then
+              cp "${dir}/nix-cache-info" merged/nix-cache-info
+            elif ! cmp -s merged/nix-cache-info "${dir}/nix-cache-info"; then
+              echo "::error::nix-cache-info mismatch across matrix jobs"
+              exit 1
+            fi
+            cp "${dir}"/*.narinfo merged/
+            cp "${dir}"/*.nar.xz merged/
+          done
+
+          narinfo_files=(merged/*.narinfo)
+          nar_files=(merged/*.nar.xz)
+          if [ "${#narinfo_files[@]}" -eq 0 ] || [ "${#nar_files[@]}" -eq 0 ]; then
+            echo "::error::Merged cache is missing narinfo or nar.xz files"
+            exit 1
+          fi
+          echo "Merged ${#narinfo_files[@]} narinfo files and ${#nar_files[@]} nar.xz files."
+
+      - name: Publish rolling Nix binary cache release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cache_notes="$(mktemp "${RUNNER_TEMP}/cache-release-notes.XXXXXX")"
+          trap 'rm -f "${cache_notes}"' EXIT
+
+          cat <<EOF > "${cache_notes}"
+          Rolling signed Nix binary cache for \`okfq\` across \`x86_64-linux\`, \`aarch64-linux\`, and \`aarch64-darwin\`.
+
+          This release accumulates closures across \`v*\` releases so older versions remain substitutable.
+
+          - **Substituter URL:** \`${NIX_CACHE_URL}\`
+          - **Trusted public key:** \`${NIX_CACHE_PUBLIC_KEY}\`
+          EOF
+
+          if ! gh release view cache --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release create cache \
+              --repo "${GITHUB_REPOSITORY}" \
+              --target "${GITHUB_SHA}" \
+              --title "Nix Binary Cache" \
+              --latest=false \
+              --notes-file "${cache_notes}"
+          fi
+
+          gh release upload cache \
+            --repo "${GITHUB_REPOSITORY}" \
+            --clobber \
+            merged/*.narinfo merged/*.nar.xz merged/nix-cache-info
+
+      - name: Publish version release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          release_notes="$(mktemp "${RUNNER_TEMP}/version-release-notes.XXXXXX")"
+          trap 'rm -f "${release_notes}"' EXIT
+
+          cat <<EOF > "${release_notes}"
+          ## Install with Nix
+
+          Run directly:
+
+          \`\`\`sh
+          nix run github:sonesuke/okfq/${TAG}
+          \`\`\`
+
+          Install into your Nix profile:
+
+          \`\`\`sh
+          nix profile install github:sonesuke/okfq/${TAG}
+          \`\`\`
+
+          ## Binary Cache
+
+          Prebuilt closures for \`x86_64-linux\`, \`aarch64-linux\`, and \`aarch64-darwin\` are served from the rolling [\`cache\`](https://github.com/sonesuke/okfq/releases/tag/cache) release (not duplicated on this release):
+
+          - **Substituter URL:** \`${NIX_CACHE_URL}\`
+          - **Public key:** \`${NIX_CACHE_PUBLIC_KEY}\`
+
+          \`flake.nix\` declares both settings via \`nixConfig\`; confirm the prompt once (or pass \`--accept-flake-config\`) to substitute without compiling.
+          EOF
+
+          prerelease_flag="--prerelease=false"
+          case "${TAG}" in
+            *-*) prerelease_flag="--prerelease=true" ;;
+          esac
+
+          if gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release edit "${TAG}" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --title "${TAG}" \
+              --notes-file "${release_notes}" \
+              "${prerelease_flag}"
+          else
+            gh release create "${TAG}" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --verify-tag \
+              --title "${TAG}" \
+              --notes-file "${release_notes}" \
+              "${prerelease_flag}"
+          fi
