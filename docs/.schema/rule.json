@@ -1,0 +1,71 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "x-okf-type": "Rule",
+  "title": "Rule Frontmatter Schema",
+  "description": "Draft 2020-12 JSON Schema for Rule concept frontmatter in the okfq specification bundle.",
+  "type": "object",
+  "required": [
+    "type",
+    "title",
+    "description",
+    "tags"
+  ],
+  "properties": {
+    "type": {
+      "const": "Rule",
+      "description": "OKF concept type identifying a Rule specification document."
+    },
+    "title": {
+      "$ref": "#/$defs/nonEmptyString",
+      "description": "Non-empty Rule document title."
+    },
+    "description": {
+      "$ref": "#/$defs/nonEmptyString",
+      "description": "Non-empty summary of the Rule specification document."
+    },
+    "tags": {
+      "type": "array",
+      "description": "Non-empty unique tags starting with the bundle's conventional leading tag \"okfq\" followed by exactly one rule-kind tag: \"design-rule\" (source code follows it) or \"operations-rule\" (repository operations follow it).",
+      "prefixItems": [
+        {
+          "const": "okfq"
+        },
+        {
+          "oneOf": [
+            {
+              "const": "design-rule"
+            },
+            {
+              "const": "operations-rule"
+            }
+          ]
+        }
+      ],
+      "items": {
+        "allOf": [
+          {
+            "$ref": "#/$defs/nonEmptyString"
+          },
+          {
+            "not": {
+              "enum": [
+                "design-rule",
+                "operations-rule"
+              ]
+            }
+          }
+        ]
+      },
+      "minItems": 2,
+      "uniqueItems": true
+    }
+  },
+  "additionalProperties": true,
+  "$defs": {
+    "nonEmptyString": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S"
+    }
+  }
+}

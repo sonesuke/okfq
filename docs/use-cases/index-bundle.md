@@ -1,7 +1,7 @@
 ---
 type: Use Case
 title: Index an OKF Bundle
-description: Developer builds or updates a per-bundle Japanese and English BM25 full-text search index for an OKF bundle under the platform cache directory without modifying the bundle root by running index with --bundle or against the current working directory when --bundle is omitted, optionally forcing a rebuild with --force.
+description: Scenarios in which Developer builds or updates a per-bundle Japanese and English BM25 full-text search index for an OKF bundle under the platform cache directory by running build-index.
 tags:
   - okfq
   - use-case
@@ -12,69 +12,223 @@ tags:
 
 # Index an OKF Bundle
 
-## Use Case
+Scenarios in which a [`Developer`](../actors/developer.md) runs [`build-index`](../behaviors/build-index.md) against an OKF bundle under [`OKF v0.3 Conformance`](../constraints/specifications/okf-v0-3-conformance.md).
 
-A [`Developer`](../actors/developer.md) builds or updates a per-bundle Japanese and English BM25 full-text search index for an OKF bundle on the local filesystem by running [`index`](../behaviors/build-index.md) with `--bundle <path>` or against the current working directory (`.`) when `--bundle` is omitted, optionally passing `--force` to force a rebuild, in accordance with [`OKF v0.3 Conformance`](../constraints/specifications/okf-v0-3-conformance.md).
+## Scenario
 
-- **Actor:** [`Developer`](../actors/developer.md) (for example, `alice`), invoking `okfq index [--bundle <path>] [--force]` from a command-line shell.
-- **Goal:** Build or update the per-bundle Japanese and English BM25 full-text search index of concepts under the selected bundle root (`<path>` when `--bundle <path>` is provided, or the current working directory (`.`) when `--bundle` is omitted) in the platform cache directory, skipping rewrites when the index is already up to date unless `--force` is passed, without modifying any file under the bundle root, and read the reported `Exit status`, `Standard output`, and `Standard error`.
+### Build an initial search index for a mixed-language bundle
 
-## Factors and Levels
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `mixed-language concepts (index absent)`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`build-index`](../behaviors/build-index.md) with `index options` = `default`.
+- **Expected ending state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `mixed-language concepts (index up to date)`
+  - `exit status` = `0`
+  - `standard output` = `index built summary`
+  - `standard error` = `empty`
 
-State factors and levels are defined in [`index`](../behaviors/build-index.md); level definitions, guards, preconditions, and expected values live there and are not repeated here.
+### Skip rewriting an already up-to-date index
 
-| Factor            | Levels                                                                                                                                                                                                                                                                                              |
-| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--bundle path`   | `existing directory`, `omitted`, `omitted (unresolvable current working directory)`, `missing path`, `non-directory path`                                                                                                                                                                           |
-| `Index options`   | `not applicable`, `default`, `--force`, `invalid usage`                                                                                                                                                                                                                                             |
-| `Bundle content`  | `not applicable`, `empty bundle`, `Japanese concepts`, `English concepts`, `mixed-language concepts`, `concepts with excluded files`, `concepts with dot-path and .schema/`, `concepts with external-target symbolic link`, `concepts with malformed YAML frontmatter`, `unreadable bundle or file` |
-| `Index state`     | `not applicable`, `absent`, `up to date`, `stale`, `inaccessible`                                                                                                                                                                                                                                   |
-| `Exit status`     | `not run`, `0`, `2`                                                                                                                                                                                                                                                                                 |
-| `Standard output` | `not run`, `index built summary`, `already up to date summary`, `empty`                                                                                                                                                                                                                             |
-| `Standard error`  | `not run`, `empty`, `operational error diagnostic`                                                                                                                                                                                                                                                  |
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `mixed-language concepts (index up to date)`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`build-index`](../behaviors/build-index.md) with `index options` = `default`.
+- **Expected ending state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `mixed-language concepts (index up to date)`
+  - `exit status` = `0`
+  - `standard output` = `already up to date summary`
+  - `standard error` = `empty`
 
-- [`Developer`](../actors/developer.md) (`alice`) is the flow subject and not a state factor of [`index`](../behaviors/build-index.md), because `okfq` does not vary behavior by developer identity.
+### Build an index and confirm a subsequent run reports already up to date
 
-## Flow
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `mixed-language concepts (index absent)`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`build-index`](../behaviors/build-index.md) with `index options` = `default`.
+  2. `bob` ([`Developer`](../actors/developer.md)) runs [`build-index`](../behaviors/build-index.md) with `index options` = `default`.
+- **Expected ending state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `mixed-language concepts (index up to date)`
+  - `exit status` = `0`
+  - `standard output` = `already up to date summary`
+  - `standard error` = `empty`
 
-| Subject | Starting state (`--bundle path`; `Index options`; `Bundle content`; `Index state`; `Exit status`; `Standard output`; `Standard error`)            | Behavior sequence                                                                                                          | Expected ending state (`--bundle path`; `Index options`; `Bundle content`; `Index state`; `Exit status`; `Standard output`; `Standard error`)                  |
-| ------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `alice` | `existing directory` (`./docs`); `default`; `mixed-language concepts`; `absent`; `not run`; `not run`; `not run`                                  | [`index`](../behaviors/build-index.md) (`--bundle ./docs`)                                                                 | `existing directory` (`./docs`); `default`; `mixed-language concepts`; `up to date`; `0`; `index built summary`; `empty`                                       |
-| `alice` | `existing directory` (`./docs`); `default`; `mixed-language concepts`; `absent`; `not run`; `not run`; `not run`                                  | [`index`](../behaviors/build-index.md) (`--bundle ./docs`) -> [`index`](../behaviors/build-index.md) (`--bundle ./docs`)   | `existing directory` (`./docs`); `default`; `mixed-language concepts`; `up to date`; `0`; `already up to date summary`; `empty`                                |
-| `alice` | `existing directory` (`./docs`); `default`; `mixed-language concepts`; `up to date`; `not run`; `not run`; `not run`                              | [`index`](../behaviors/build-index.md) (`--bundle ./docs`)                                                                 | `existing directory` (`./docs`); `default`; `mixed-language concepts`; `up to date`; `0`; `already up to date summary`; `empty`                                |
-| `alice` | `existing directory` (`./docs`); `default`; `mixed-language concepts`; `stale`; `not run`; `not run`; `not run`                                   | [`index`](../behaviors/build-index.md) (`--bundle ./docs`)                                                                 | `existing directory` (`./docs`); `default`; `mixed-language concepts`; `up to date`; `0`; `index built summary`; `empty`                                       |
-| `alice` | `existing directory` (`./docs`); `default`; `mixed-language concepts`; `stale`; `not run`; `not run`; `not run`                                   | [`index`](../behaviors/build-index.md) (`--bundle ./docs`) -> [`index`](../behaviors/build-index.md) (`--bundle ./docs`)   | `existing directory` (`./docs`); `default`; `mixed-language concepts`; `up to date`; `0`; `already up to date summary`; `empty`                                |
-| `alice` | `existing directory` (`./docs`); `--force`; `mixed-language concepts`; `up to date`; `not run`; `not run`; `not run`                              | [`index`](../behaviors/build-index.md) (`--bundle ./docs --force`)                                                         | `existing directory` (`./docs`); `--force`; `mixed-language concepts`; `up to date`; `0`; `index built summary`; `empty`                                       |
-| `alice` | `existing directory` (`./docs`); `--force`; `mixed-language concepts`; `absent`; `not run`; `not run`; `not run`                                  | [`index`](../behaviors/build-index.md) (`--bundle ./docs --force`)                                                         | `existing directory` (`./docs`); `--force`; `mixed-language concepts`; `up to date`; `0`; `index built summary`; `empty`                                       |
-| `alice` | `existing directory` (`./docs`); `--force`; `mixed-language concepts`; `stale`; `not run`; `not run`; `not run`                                   | [`index`](../behaviors/build-index.md) (`--bundle ./docs --force`)                                                         | `existing directory` (`./docs`); `--force`; `mixed-language concepts`; `up to date`; `0`; `index built summary`; `empty`                                       |
-| `alice` | `existing directory` (`./docs`); `default`; `Japanese concepts`; `absent`; `not run`; `not run`; `not run`                                        | [`index`](../behaviors/build-index.md) (`--bundle ./docs`)                                                                 | `existing directory` (`./docs`); `default`; `Japanese concepts`; `up to date`; `0`; `index built summary`; `empty`                                             |
-| `alice` | `existing directory` (`./docs`); `default`; `English concepts`; `absent`; `not run`; `not run`; `not run`                                         | [`index`](../behaviors/build-index.md) (`--bundle ./docs`)                                                                 | `existing directory` (`./docs`); `default`; `English concepts`; `up to date`; `0`; `index built summary`; `empty`                                              |
-| `alice` | `existing directory` (`./docs`); `default`; `empty bundle`; `absent`; `not run`; `not run`; `not run`                                             | [`index`](../behaviors/build-index.md) (`--bundle ./docs`)                                                                 | `existing directory` (`./docs`); `default`; `empty bundle`; `up to date`; `0`; `index built summary`; `empty`                                                  |
-| `alice` | `existing directory` (`./docs`); `default`; `concepts with excluded files`; `absent`; `not run`; `not run`; `not run`                             | [`index`](../behaviors/build-index.md) (`--bundle ./docs`)                                                                 | `existing directory` (`./docs`); `default`; `concepts with excluded files`; `up to date`; `0`; `index built summary`; `empty`                                  |
-| `alice` | `existing directory` (`./docs`); `default`; `concepts with dot-path and .schema/`; `absent`; `not run`; `not run`; `not run`                      | [`index`](../behaviors/build-index.md) (`--bundle ./docs`)                                                                 | `existing directory` (`./docs`); `default`; `concepts with dot-path and .schema/`; `up to date`; `0`; `index built summary`; `empty`                           |
-| `alice` | `existing directory` (`./docs`); `default`; `concepts with external-target symbolic link`; `absent`; `not run`; `not run`; `not run`              | [`index`](../behaviors/build-index.md) (`--bundle ./docs`)                                                                 | `existing directory` (`./docs`); `default`; `concepts with external-target symbolic link`; `up to date`; `0`; `index built summary`; `empty`                   |
-| `alice` | `existing directory` (`./docs`); `default`; `concepts with malformed YAML frontmatter`; `absent`; `not run`; `not run`; `not run`                 | [`index`](../behaviors/build-index.md) (`--bundle ./docs`)                                                                 | `existing directory` (`./docs`); `default`; `concepts with malformed YAML frontmatter`; `up to date`; `0`; `index built summary`; `empty`                      |
-| `alice` | `omitted` (current working directory `./docs`); `default`; `mixed-language concepts`; `absent`; `not run`; `not run`; `not run`                   | [`index`](../behaviors/build-index.md) (`--bundle` omitted) -> [`index`](../behaviors/build-index.md) (`--bundle` omitted) | `omitted` (current working directory `./docs`); `default`; `mixed-language concepts`; `up to date`; `0`; `already up to date summary`; `empty`                 |
-| `alice` | `omitted` (current working directory `./docs`); `--force`; `mixed-language concepts`; `up to date`; `not run`; `not run`; `not run`               | [`index`](../behaviors/build-index.md) (`--bundle` omitted, `--force`)                                                     | `omitted` (current working directory `./docs`); `--force`; `mixed-language concepts`; `up to date`; `0`; `index built summary`; `empty`                        |
-| `alice` | `missing path` (`./no-such-bundle`); `not applicable`; `not applicable`; `not applicable`; `not run`; `not run`; `not run`                        | [`index`](../behaviors/build-index.md) (`--bundle ./no-such-bundle`)                                                       | `missing path` (`./no-such-bundle`); `not applicable`; `not applicable`; `not applicable`; `2`; `empty`; `operational error diagnostic`                        |
-| `alice` | `non-directory path` (`./README.md`); `not applicable`; `not applicable`; `not applicable`; `not run`; `not run`; `not run`                       | [`index`](../behaviors/build-index.md) (`--bundle ./README.md`)                                                            | `non-directory path` (`./README.md`); `not applicable`; `not applicable`; `not applicable`; `2`; `empty`; `operational error diagnostic`                       |
-| `alice` | `omitted (unresolvable current working directory)`; `not applicable`; `not applicable`; `not applicable`; `not run`; `not run`; `not run`         | [`index`](../behaviors/build-index.md) (`--bundle` omitted)                                                                | `omitted (unresolvable current working directory)`; `not applicable`; `not applicable`; `not applicable`; `2`; `empty`; `operational error diagnostic`         |
-| `alice` | `existing directory` (`./docs`); `invalid usage` (`--bundle ./docs --check`); `not applicable`; `not applicable`; `not run`; `not run`; `not run` | [`index`](../behaviors/build-index.md) (`--bundle ./docs --check`)                                                         | `existing directory` (`./docs`); `invalid usage` (`--bundle ./docs --check`); `not applicable`; `not applicable`; `2`; `empty`; `operational error diagnostic` |
-| `alice` | `existing directory` (`./docs`); `default`; `mixed-language concepts`; `inaccessible`; `not run`; `not run`; `not run`                            | [`index`](../behaviors/build-index.md) (`--bundle ./docs`)                                                                 | `existing directory` (`./docs`); `default`; `mixed-language concepts`; `inaccessible`; `2`; `empty`; `operational error diagnostic`                            |
-| `alice` | `existing directory` (`./docs`); `--force`; `mixed-language concepts`; `inaccessible`; `not run`; `not run`; `not run`                            | [`index`](../behaviors/build-index.md) (`--bundle ./docs --force`)                                                         | `existing directory` (`./docs`); `--force`; `mixed-language concepts`; `inaccessible`; `2`; `empty`; `operational error diagnostic`                            |
-| `alice` | `existing directory` (`./docs`); `default`; `unreadable bundle or file`; `up to date`; `not run`; `not run`; `not run`                            | [`index`](../behaviors/build-index.md) (`--bundle ./docs`)                                                                 | `existing directory` (`./docs`); `default`; `unreadable bundle or file`; `up to date`; `2`; `empty`; `operational error diagnostic`                            |
+### Rebuild a stale search index
 
-- Each flow starts with `Exit status` = `not run`, `Standard output` = `not run`, and `Standard error` = `not run`, satisfies the guards and preconditions of [`index`](../behaviors/build-index.md) at every step, and leaves `--bundle path`, `Index options`, and `Bundle content` unchanged because the bundle root is strictly read-only.
-- In the two-step build-and-rerun flows (starting from `absent` or `stale`, both with `--bundle ./docs` and with `--bundle` omitted), the first step transitions `Index state` to `up to date` with `Exit status` `0` and `index built summary`, and the second step runs [`index`](../behaviors/build-index.md) against the unchanged bundle and `up to date` index, performing no rewrite and yielding `up to date`, `0`, `already up to date summary`, and `empty` standard error.
-- In the `--force` flow starting from `up to date`, [`index`](../behaviors/build-index.md) rebuilds and rewrites the index from scratch regardless of freshness, yielding `up to date`, `0`, `index built summary`, and `empty` standard error.
-- In the `unreadable bundle or file` flow starting from `up to date`, [`index`](../behaviors/build-index.md) exits with `2`, `empty` standard output, and `operational error diagnostic` while preserving `Index state` as `up to date` without writing a partial index.
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `mixed-language concepts (index stale)`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`build-index`](../behaviors/build-index.md) with `index options` = `default`.
+- **Expected ending state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `mixed-language concepts (index up to date)`
+  - `exit status` = `0`
+  - `standard output` = `index built summary`
+  - `standard error` = `empty`
 
-## Requirements
+### Force-rebuild an up-to-date index with `--force`
 
-- **`REQ-IDX-01` (Bundle root selection and `--force` option):** A [`Developer`](../actors/developer.md) can run `okfq index [--bundle <path>] [--force]` from a command-line shell, passing optional `--bundle <path>` against any path `<path>` on the local filesystem as the bundle root or omitting `--bundle` to default to the current working directory (`.`) as the bundle root (equivalent to `--bundle .`), with optional `--force` to force rebuilding regardless of freshness; when `--bundle path` is `missing path`, `non-directory path`, or `omitted (unresolvable current working directory)`, or when `Index options` is `invalid usage` (including unsupported flags such as `--check` or unexpected positional arguments), `okfq` exits with `Exit status` `2`, `empty` `Standard output`, and an `operational error diagnostic` on `Standard error`, per [`index`](../behaviors/build-index.md).
-- **`REQ-IDX-02` (Concept-only indexing scope and bundle-root read boundary):** When `--bundle path` is `existing directory` or `omitted`, `okfq` reads only in-bundle files under the selected bundle root and indexes concepts only (non-reserved in-bundle `.md` files with valid YAML 1.2 core-schema mapping frontmatter and a non-empty `type` string) in accordance with [`OKF v0.3 Conformance`](../constraints/specifications/okf-v0-3-conformance.md) and [`index`](../behaviors/build-index.md), excluding `tags` and all other frontmatter keys beyond `title`, reserved files (`index.md` and `log.md`), non-concept `.md` files, source files, JSON/YAML files, PDF and other non-`.md` assets, dot-paths (including `.schema/`), external-target symbolic links (never followed or read), and `.md` files with malformed YAML frontmatter (skipped cleanly without panicking); an `empty bundle` succeeds with `Exit status` `0` and zero indexed concepts.
-- **`REQ-IDX-03` (Weighted Japanese and English BM25 field indexing):** For every indexed concept, [`index`](../behaviors/build-index.md) extracts the Markdown body (weight `1.0`), ATX headings `#`–`######` (weight `2.0`), and frontmatter `title` (weight `3.0`) and indexes each field in both Japanese (`vaporetto` tokenizer) and English (`en_stem` tokenizer) fields with weighted BM25 scoring so that `title` matches outrank heading matches, which outrank body matches, across Japanese, English, and mixed-language bundles.
-- **`REQ-IDX-04` (Deterministic per-bundle XDG cache placement):** [`index`](../behaviors/build-index.md) writes the search index solely to a deterministic per-bundle index directory under the platform cache directory resolved via `etcetera` `choose_native_strategy` `cache_dir()` (`$XDG_CACHE_HOME/okfq/index/<bundle-key>/` on Linux defaulting to `~/.cache/okfq/index/<bundle-key>/`, and `~/Library/Caches/org.sonesuke.okfq/index/<bundle-key>/` on macOS), where `<bundle-key>` is derived deterministically from the canonical bundle root path so the same canonical bundle always maps to the same index directory and distinct bundles do not collide.
-- **`REQ-IDX-05` (Freshness detection, no-op up-to-date checks, and `--force` rebuilds):** Without `--force`, [`index`](../behaviors/build-index.md) checks freshness against the bundle's concept file paths and modification times (or content hashes) recorded in the index metadata: when the existing index is `up to date`, `okfq` performs no rewrite and exits with `Exit status` `0` and `already up to date summary`; when the index is `absent` or `stale` (for example, after a concept is added, modified, or removed), `okfq` builds or rebuilds the index from scratch replacing any existing index for `<bundle-key>` and exits with `Exit status` `0` and `index built summary`; with `--force`, `okfq` always rebuilds and rewrites the index from scratch regardless of freshness.
-- **`REQ-IDX-06` (Strict bundle read-only guarantee):** Running `okfq index [--bundle <path>] [--force]` never creates, modifies, or deletes any file or directory under the selected bundle root (`--bundle path`) in any success or error case; all filesystem writes are confined exclusively to the per-bundle index directory under the platform cache directory, per [`index`](../behaviors/build-index.md).
-- **`REQ-IDX-07` (Actionable standard output summary and standard error diagnostics):** On `Exit status` `0`, [`index`](../behaviors/build-index.md) writes a short UTF-8 summary (`index built summary` or `already up to date summary`) naming the indexed concept count and the per-bundle index directory path to `Standard output` and leaves `Standard error` `empty`; on `Exit status` `2` (invalid `--bundle path`, `invalid usage`, `unreadable bundle or file`, or `inaccessible` index directory), `okfq` writes an `operational error diagnostic` naming the failing path, option, or index directory and cause to `Standard error`, leaves `Standard output` `empty`, and preserves any existing index without writing a partial index when reading the bundle fails.
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `mixed-language concepts (index up to date)`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`build-index`](../behaviors/build-index.md) with `index options` = `--force`.
+- **Expected ending state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `mixed-language concepts (index up to date)`
+  - `exit status` = `0`
+  - `standard output` = `index built summary`
+  - `standard error` = `empty`
+
+### Build an index for an empty bundle
+
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `empty bundle (index absent)`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`build-index`](../behaviors/build-index.md) with `index options` = `default`.
+- **Expected ending state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `empty bundle (index up to date)`
+  - `exit status` = `0`
+  - `standard output` = `index built summary`
+  - `standard error` = `empty`
+
+### Build an index while excluding dot-paths and `.schema/`
+
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `concepts with dot-path and .schema/ (index absent)`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`build-index`](../behaviors/build-index.md) with `index options` = `default`.
+- **Expected ending state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `concepts with dot-path and .schema/ (index up to date)`
+  - `exit status` = `0`
+  - `standard output` = `index built summary`
+  - `standard error` = `empty`
+
+### Build an index for the current working directory when `--bundle` is omitted
+
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `omitted`
+  - `bundle content` = `mixed-language concepts (index absent)`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`build-index`](../behaviors/build-index.md) with `index options` = `default`.
+- **Expected ending state:**
+  - `--bundle path` = `omitted`
+  - `bundle content` = `mixed-language concepts (index up to date)`
+  - `exit status` = `0`
+  - `standard output` = `index built summary`
+  - `standard error` = `empty`
+
+### Fail with an operational error when the index directory is inaccessible
+
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `mixed-language concepts (index inaccessible)`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`build-index`](../behaviors/build-index.md) with `index options` = `default`.
+- **Expected ending state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `mixed-language concepts (index inaccessible)`
+  - `exit status` = `2`
+  - `standard output` = `empty`
+  - `standard error` = `operational error diagnostic`
+
+### Preserve an existing index when an unreadable bundle file causes an operational error
+
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `unreadable bundle or file (index up to date)`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`build-index`](../behaviors/build-index.md) with `index options` = `default`.
+- **Expected ending state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `unreadable bundle or file (index up to date)`
+  - `exit status` = `2`
+  - `standard output` = `empty`
+  - `standard error` = `operational error diagnostic`
+
+### Fail with an operational error on invalid usage
+
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `not applicable`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`build-index`](../behaviors/build-index.md) with `index options` = `invalid usage`.
+- **Expected ending state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `not applicable`
+  - `exit status` = `2`
+  - `standard output` = `empty`
+  - `standard error` = `operational error diagnostic`
+
+### Fail with an operational error when `--bundle path` is missing
+
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `missing path`
+  - `bundle content` = `not applicable`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`build-index`](../behaviors/build-index.md) with `index options` = `not applicable`.
+- **Expected ending state:**
+  - `--bundle path` = `missing path`
+  - `bundle content` = `not applicable`
+  - `exit status` = `2`
+  - `standard output` = `empty`
+  - `standard error` = `operational error diagnostic`

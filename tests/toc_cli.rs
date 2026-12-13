@@ -1502,7 +1502,7 @@ fn repository_docs_bundle_produces_expected_toc_across_depths_and_subdirs() {
     assert_nested_toc(&depth_0, expected_depth_0);
     assert_eq!(depth_0.stdout, depth_0_omitted.stdout);
 
-    // 2. `--depth 1` (expands top-level directories; leaves `constraints/local/` and
+    // 2. `--depth 1` (expands top-level directories; leaves the files under
     //    `constraints/specifications/` unexpanded).
     let depth_1 = run_okfq(
         ["toc", "--bundle", "docs", "--depth", "1"],
@@ -1520,11 +1520,22 @@ fn repository_docs_bundle_produces_expected_toc_across_depths_and_subdirs() {
     assert!(
         depth_1
             .stdout
-            .contains("- constraints/\n  - local/\n  - specifications/\n")
+            .contains("- constraints/\n  - specifications/\n"),
+        "constraints/ must list only specifications/: {:?}",
+        depth_1.stdout
     );
     assert!(
-        !depth_1.stdout.contains("constraints/local/rust-toolset.md"),
-        "--depth 1 must not expand grandchild directory constraints/local/"
+        !depth_1
+            .stdout
+            .contains("constraints/specifications/okf-v0-3-conformance.md"),
+        "--depth 1 must not expand grandchild file constraints/specifications/okf-v0-3-conformance.md"
+    );
+    assert!(
+        depth_1
+            .stdout
+            .contains("  - [Rust Toolset](designs/rust-toolset.md) - "),
+        "designs/ must list the migrated rule documents at depth 1: {:?}",
+        depth_1.stdout
     );
     assert!(
         depth_1
@@ -1532,27 +1543,26 @@ fn repository_docs_bundle_produces_expected_toc_across_depths_and_subdirs() {
             .contains("  - [Show a Table of Contents for an OKF Bundle](use-cases/show-toc.md) - ")
     );
 
-    // 3. Full bundle (omitted `--depth`) expands `constraints/local/` and
-    //    `constraints/specifications/` as well.
+    // 3. Full bundle (omitted `--depth`) expands `constraints/specifications/` as well.
     let full = run_okfq(["toc", "--bundle", "docs"], Some(&repo_root));
     let full_omitted = run_toc_omitted(&docs_dir, &[]);
     assert_valid_toc_format(&full);
     assert_eq!(full.stdout, full_omitted.stdout);
+    assert!(full.stdout.contains(
+        "  - [OKF v0.3 Conformance](constraints/specifications/okf-v0-3-conformance.md) - "
+    ));
     assert!(
         full.stdout
-            .contains("    - [Rust Toolset](constraints/local/rust-toolset.md) - ")
+            .contains("  - [Rust Toolset](designs/rust-toolset.md) - ")
     );
-    assert!(full.stdout.contains(
-        "    - [OKF v0.3 Conformance](constraints/specifications/okf-v0-3-conformance.md) - "
-    ));
     assert!(full.stdout.contains("  - [toc](behaviors/toc.md) - "));
     assert!(
         full.stdout
             .contains("  - [Show a Table of Contents for an OKF Bundle](use-cases/show-toc.md) - ")
     );
 
-    // 4. `<subdir>` `constraints` (explicit, omitted, leading `/`, trailing `/`, `--depth 0`, and
-    //    `./constraints/local/`).
+    // 4. `<subdir>` `constraints` (explicit, omitted, leading `/`, trailing `/`, `--depth 0`,
+    //    and `./designs/` for a directory holding concepts directly).
     let constraints = run_okfq(["toc", "--bundle", "docs", "constraints"], Some(&repo_root));
     let constraints_omitted = run_toc_omitted(&docs_dir, &["constraints"]);
     let constraints_slash = run_okfq(
@@ -1562,16 +1572,14 @@ fn repository_docs_bundle_produces_expected_toc_across_depths_and_subdirs() {
     assert_valid_toc_format(&constraints);
     assert_eq!(constraints.stdout, constraints_omitted.stdout);
     assert_eq!(constraints.stdout, constraints_slash.stdout);
-    assert!(constraints.stdout.starts_with("- local/\n"));
+    assert!(constraints.stdout.starts_with("- specifications/\n"));
+    assert!(constraints.stdout.contains(
+        "  - [OKF v0.3 Conformance](constraints/specifications/okf-v0-3-conformance.md) - "
+    ));
     assert!(
-        constraints
-            .stdout
-            .contains("  - [Rust Toolset](constraints/local/rust-toolset.md) - ")
-    );
-    assert!(
-        constraints
-            .stdout
-            .contains("- specifications/\n  - [OKF v0.3 Conformance](constraints/specifications/okf-v0-3-conformance.md) - ")
+        !constraints.stdout.contains("local/"),
+        "constraints/ must not contain a local/ subdirectory anymore: {:?}",
+        constraints.stdout
     );
     assert!(
         !constraints.stdout.contains("actors/developer.md"),
@@ -1583,21 +1591,18 @@ fn repository_docs_bundle_produces_expected_toc_across_depths_and_subdirs() {
         Some(&repo_root),
     );
     let constraints_depth_0_omitted = run_toc_omitted(&docs_dir, &["constraints", "--depth", "0"]);
-    assert_nested_toc(&constraints_depth_0, "- local/\n- specifications/\n");
+    assert_nested_toc(&constraints_depth_0, "- specifications/\n");
     assert_eq!(
         constraints_depth_0.stdout,
         constraints_depth_0_omitted.stdout
     );
 
-    let constraints_local = run_okfq(
-        ["toc", "--bundle", "docs", "./constraints/local/"],
-        Some(&repo_root),
-    );
-    assert_valid_toc_format(&constraints_local);
+    let designs_local = run_okfq(["toc", "--bundle", "docs", "./designs/"], Some(&repo_root));
+    assert_valid_toc_format(&designs_local);
     assert!(
-        constraints_local
+        designs_local
             .stdout
-            .contains("- [Rust Toolset](constraints/local/rust-toolset.md) - ")
+            .contains("- [Rust Toolset](designs/rust-toolset.md) - ")
     );
 
     assert_eq!(
