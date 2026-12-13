@@ -1,7 +1,7 @@
 //! Thin CLI adapter wiring `okfq deadlinks [--bundle <path> | <bundle>]`,
 //! `okfq validate [--bundle <path> | <bundle>]`,
 //! `okfq format [--bundle <path> | <bundle>] [--check]`,
-//! `okfq find [--bundle <path> | <bundle>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale]`,
+//! `okfq find [--bundle <path> | <bundle>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale] [--list-types]`,
 //! `okfq links [--bundle <path>] <concept> [--depth <n>] [--direction <dir>] [--edge <kind>]`,
 //! `okfq toc [--bundle <path>] [<subdir>] [--depth <n>]`,
 //! `okfq index [--bundle <path> | <bundle>] [--force]`,
@@ -36,12 +36,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use okfq::bundle::{HostPathResolution, write_formatted_bundle};
 use okfq::{
-    BundleRoot, BundleSnapshot, DeadLinkFinding, FindQuery, FindQueryError, FormatCheckFinding,
-    FormatError, IndexDirectory, IndexError, LinksQuery, LinksQueryError, OperationalError,
-    SearchHit, TocQuery, TocQueryError, TocSubdirErrorKind, UnknownConceptReason, UtcTimestamp,
-    ValidationFinding, check_deadlinks, compare_freshness, extract_search_documents, find_concepts,
-    format_bundle, load_bundle, render_bundle_toc, resolve_starting_concept, resolve_toc_subdir,
-    traverse_links, validate_bundle,
+    AbsentFilterValue, BundleRoot, BundleSnapshot, DeadLinkFinding, FindQuery, FindQueryError,
+    FormatCheckFinding, FormatError, IndexDirectory, IndexError, LinksQuery, LinksQueryError,
+    OperationalError, SearchHit, TocQuery, TocQueryError, TocSubdirErrorKind, TypeCount,
+    UnknownConceptReason, UtcTimestamp, ValidationFinding, check_deadlinks, compare_freshness,
+    evaluate_find, extract_search_documents, format_bundle, load_bundle, render_bundle_toc,
+    resolve_starting_concept, resolve_toc_subdir, traverse_links, validate_bundle,
 };
 
 use crate::cli::args::{Command, USAGE_HINT, UsageError, parse_args};
@@ -143,12 +143,55 @@ impl fmt::Display for SearchHitLine {
     }
 }
 
+/// Single `<type>\t<count>` line rendered to stdout by `okfq find --list-types`
+/// (`docs/behaviors/find.md`, `REQ-FIND-08`).
+struct TypeCountLine(TypeCount);
+
+impl fmt::Display for TypeCountLine {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}\t{}", self.0.concept_type, self.0.count)
+    }
+}
+
+/// Single-line stderr note rendered by `okfq find` when a `--type`, `--status`, or `--trust`
+/// filter value occurs on zero concepts in the bundle (`docs/behaviors/find.md`, `REQ-FIND-09`).
+struct AbsentFilterNote(AbsentFilterValue);
+
+impl fmt::Display for AbsentFilterNote {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.0 {
+            AbsentFilterValue::Type(value) => write!(
+                f,
+                "note: no concept has type '{value}'; see 'okfq find --list-types'."
+            ),
+            AbsentFilterValue::Status(value) => write!(
+                f,
+                "note: no concept has status '{value}'; known values are 'draft', 'stable', 'deprecated'."
+            ),
+            AbsentFilterValue::Trust(tier) => write!(
+                f,
+                "note: no concept has trust '{tier}'; known values are 'unverified', 'machine-confirmed', 'human-reviewed'."
+            ),
+        }
+    }
+}
+
+/// Structured stdout payload for `okfq find`, kept distinct from stderr notes so pipelines and
+/// future structured output modes (such as `--format json`) keep stdout parseable.
+enum FindOutput {
+    Paths(Vec<String>),
+    TypeCounts(Vec<TypeCountLine>),
+}
+
 /// Typed result of executing a parsed CLI subcommand.
 enum CommandOutcome {
     Deadlinks(Vec<DeadLinkFinding>),
     Validate(Vec<ValidationFinding>),
     Format(Vec<FormatFinding>),
-    Find(Vec<String>),
+    Find {
+        output: FindOutput,
+        notes: Vec<AbsentFilterNote>,
+    },
     Links(Vec<String>),
     Toc(String),
     Index(IndexOutcome),
@@ -380,7 +423,10 @@ where
         CommandOutcome::Format(findings) => {
             emit_lines(&findings, EXIT_FINDINGS, "findings", stdout, stderr)
         }
-        CommandOutcome::Find(paths) | CommandOutcome::Links(paths) => {
+        CommandOutcome::Find { output, notes } => {
+            emit_find_results(&output, &notes, stdout, stderr)
+        }
+        CommandOutcome::Links(paths) => {
             emit_lines(&paths, EXIT_OK, "concept paths", stdout, stderr)
         }
         CommandOutcome::Toc(rendered) => emit_text(&rendered, "table of contents", stdout, stderr),
@@ -441,17 +487,28 @@ where
                 Ok(CommandOutcome::Format(findings))
             }
         }
-        Command::Find { bundle, query } => {
+        Command::Find {
+            bundle,
+            query,
+            list_types,
+        } => {
             // Validate filter arguments from the command line before touching the filesystem
             // (`docs/behaviors/find.md`).
             let query = FindQuery::from_raw(query).map_err(CliError::FindQuery)?;
             let loaded = load_command_bundle(bundle, get_cwd)?;
             let now = get_now().map_err(CliError::SystemClock)?;
-            Ok(CommandOutcome::Find(find_concepts(
-                &loaded.snapshot,
-                &query,
-                now,
-            )))
+            let report = evaluate_find(&loaded.snapshot, &query, now);
+            let output = if list_types {
+                FindOutput::TypeCounts(report.type_counts.into_iter().map(TypeCountLine).collect())
+            } else {
+                FindOutput::Paths(report.paths)
+            };
+            let notes = report
+                .absent_filter_values
+                .into_iter()
+                .map(AbsentFilterNote)
+                .collect();
+            Ok(CommandOutcome::Find { output, notes })
         }
         Command::Links { bundle, query } => {
             // Validate traversal options from the command line before touching the filesystem
@@ -905,6 +962,42 @@ where
 fn write_text(stdout: &mut impl Write, text: &str) -> io::Result<()> {
     stdout.write_all(text.as_bytes())?;
     stdout.flush()
+}
+
+fn emit_find_results<WOut, WErr>(
+    output: &FindOutput,
+    notes: &[AbsentFilterNote],
+    stdout: &mut WOut,
+    stderr: &mut WErr,
+) -> Result<ExitCode, io::Error>
+where
+    WOut: Write,
+    WErr: Write,
+{
+    let write_result = match output {
+        FindOutput::Paths(paths) if paths.is_empty() => Ok(()),
+        FindOutput::Paths(paths) => {
+            write_lines(stdout, paths).map_err(|io_err| ("concept paths", io_err))
+        }
+        FindOutput::TypeCounts(counts) if counts.is_empty() => Ok(()),
+        FindOutput::TypeCounts(counts) => {
+            write_lines(stdout, counts).map_err(|io_err| ("concept type counts", io_err))
+        }
+    };
+    if let Err((kind_label, io_err)) = write_result {
+        writeln!(
+            stderr,
+            "error: failed to write {kind_label} to standard output: {io_err}"
+        )?;
+        stderr.flush()?;
+        return Ok(ExitCode::from(EXIT_OPERATIONAL_ERROR));
+    }
+
+    if !notes.is_empty() {
+        write_lines(stderr, notes)?;
+    }
+
+    Ok(ExitCode::from(EXIT_OK))
 }
 
 fn emit_search_results<WOut, WErr>(
@@ -2673,5 +2766,95 @@ mod tests {
             assert!(out.is_empty());
             assert!(String::from_utf8_lossy(&err).contains("cache directory"));
         }
+    }
+
+    #[test]
+    fn find_list_types_and_absent_filter_notes_route_streams_and_handle_broken_io() {
+        let temp = TempTestDir(
+            std::env::temp_dir().join(format!("okfq-cli-find-notes-{}", std::process::id())),
+        );
+        let bundle_dir = temp.0.join("bundle");
+        std::fs::create_dir_all(&bundle_dir).expect("bundle dir creatable");
+        std::fs::write(
+            bundle_dir.join("b.md"),
+            "---\ntype: Behavior\ntags: [okfq]\n---\n",
+        )
+        .expect("behavior writable");
+        std::fs::write(
+            bundle_dir.join("u.md"),
+            "---\ntype: Use Case\ntags: [other]\n---\n",
+        )
+        .expect("use case writable");
+
+        // 1. `--list-types` emits sorted `<type>\t<count>` lines on stdout and empty stderr.
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let code = run_with_cwd(
+            os_args(&["okfq", "find", "--list-types"]),
+            || Ok(bundle_dir.clone()),
+            &mut out,
+            &mut err,
+        )
+        .expect("writable");
+        assert_eq!(code, ExitCode::from(EXIT_OK));
+        assert_eq!(
+            String::from_utf8(out).expect("UTF-8 stdout"),
+            "Behavior\t1\nUse Case\t1\n"
+        );
+        assert!(err.is_empty());
+
+        // 2. Broken stdout while writing `--list-types` reports exit 2 on stderr.
+        let mut broken_err = Vec::new();
+        let broken_code = run_with_cwd(
+            os_args(&["okfq", "find", "--list-types"]),
+            || Ok(bundle_dir.clone()),
+            &mut FailingWriter,
+            &mut broken_err,
+        )
+        .expect("stderr writable");
+        assert_eq!(broken_code, ExitCode::from(EXIT_OPERATIONAL_ERROR));
+        assert!(String::from_utf8_lossy(&broken_err).contains("concept type counts"));
+
+        // 3. Zero-match absent `--type`, `--status`, and `--trust` never touch stdout (even with
+        //    `FailingWriter`) and write exact one-line notes to stderr with exit 0.
+        for (args, expected_note) in [
+            (
+                vec!["okfq", "find", "--type", "behavior"],
+                "note: no concept has type 'behavior'; see 'okfq find --list-types'.\n",
+            ),
+            (
+                vec!["okfq", "find", "--status", "archived"],
+                "note: no concept has status 'archived'; known values are 'draft', 'stable', 'deprecated'.\n",
+            ),
+            (
+                vec!["okfq", "find", "--trust", "human-reviewed"],
+                "note: no concept has trust 'human-reviewed'; known values are 'unverified', 'machine-confirmed', 'human-reviewed'.\n",
+            ),
+        ] {
+            let mut note_err = Vec::new();
+            let note_code = run_with_cwd(
+                os_args(&args),
+                || Ok(bundle_dir.clone()),
+                &mut FailingWriter,
+                &mut note_err,
+            )
+            .expect("stderr writable");
+            assert_eq!(note_code, ExitCode::from(EXIT_OK));
+            assert_eq!(
+                String::from_utf8(note_err).expect("UTF-8 stderr"),
+                expected_note
+            );
+        }
+
+        // 4. Broken stderr while emitting absent-value note propagates `Err` without panicking.
+        let mut ok_out = Vec::new();
+        let err_fail = run_with_cwd(
+            os_args(&["okfq", "find", "--type", "behavior"]),
+            || Ok(bundle_dir),
+            &mut ok_out,
+            &mut FailingWriter,
+        );
+        assert!(err_fail.is_err());
+        assert!(ok_out.is_empty());
     }
 }

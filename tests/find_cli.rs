@@ -1,10 +1,10 @@
 //! End-to-end CLI tests invoking the compiled `okfq` binary for
-//! `okfq find [--bundle <path>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale]`.
+//! `okfq find [--bundle <path> | <bundle>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale] [--list-types]`.
 //!
-//! Verifies every expected-value row in `docs/behaviors/find.md`, every flow and requirement
-//! (`REQ-FIND-01` through `REQ-FIND-07`) in `docs/use-cases/find-concepts.md`, operational and
-//! usage/query errors, strictly read-only repeatable execution, and this repository's `docs/`
-//! bundle.
+//! Verifies every expected-value row in `docs/behaviors/find.md`, every scenario in
+//! `docs/use-cases/find-concepts.md`, every requirement (`REQ-FIND-01` through `REQ-FIND-09`),
+//! operational and usage/query errors, strictly read-only repeatable execution, and this
+//! repository's `docs/` bundle.
 
 mod common;
 
@@ -99,6 +99,50 @@ fn assert_sorted_concept_paths(output: &CliOutput, expected_paths: &[&str]) {
     assert_eq!(
         output.stdout, expected_stdout,
         "expected LF-terminated sorted concept paths"
+    );
+}
+
+fn assert_empty_with_notes(output: &CliOutput, expected_notes: &[&str]) {
+    assert_eq!(
+        output.code,
+        Some(0),
+        "expected exit 0; stdout={:?}, stderr={:?}",
+        output.stdout,
+        output.stderr
+    );
+    assert!(
+        output.stdout.is_empty(),
+        "expected empty stdout on absent filter value note, got {:?}",
+        output.stdout
+    );
+    let expected_stderr = format!("{}\n", expected_notes.join("\n"));
+    assert_eq!(
+        output.stderr, expected_stderr,
+        "expected exact LF-terminated stderr note(s)"
+    );
+}
+
+fn assert_sorted_lines(output: &CliOutput, expected_lines: &[&str]) {
+    assert_eq!(
+        output.code,
+        Some(0),
+        "expected exit 0; stdout={:?}, stderr={:?}",
+        output.stdout,
+        output.stderr
+    );
+    assert!(
+        output.stderr.is_empty(),
+        "expected empty stderr, got {:?}",
+        output.stderr
+    );
+    let expected_stdout = if expected_lines.is_empty() {
+        String::new()
+    } else {
+        format!("{}\n", expected_lines.join("\n"))
+    };
+    assert_eq!(
+        output.stdout, expected_stdout,
+        "expected exact LF-terminated stdout lines"
     );
 }
 
@@ -336,6 +380,7 @@ fn invalid_filter_arguments_exit_2_from_cli_alone_for_explicit_and_omitted_bundl
         (&["--json"], &["--json"]),
         (&["--regex=true"], &["--regex=true"]),
         (&["--stale=true"], &["--stale=true"]),
+        (&["--list-types=true"], &["--list-types=true"]),
         (&["--tag"], &["--tag"]),
         (&["--type"], &["--type"]),
         (&["--where"], &["--where"]),
@@ -350,6 +395,7 @@ fn invalid_filter_arguments_exit_2_from_cli_alone_for_explicit_and_omitted_bundl
             &["--trust"],
         ),
         (&["--stale", "--stale"], &["--stale"]),
+        (&["--list-types", "--list-types"], &["--list-types"]),
     ];
 
     let before = fingerprint_tree(&bundle_dir);
@@ -416,7 +462,15 @@ fn invalid_filter_arguments_exit_2_from_cli_alone_for_explicit_and_omitted_bundl
     // Find-only flags are rejected by deadlinks, validate, and format without regressing them.
     for subcommand in ["deadlinks", "validate", "format"] {
         for flag in [
-            "--tag", "--type", "--where", "--match", "--regex", "--status", "--trust", "--stale",
+            "--tag",
+            "--type",
+            "--where",
+            "--match",
+            "--regex",
+            "--status",
+            "--trust",
+            "--stale",
+            "--list-types",
         ] {
             assert_operational_error(
                 &run_okfq([subcommand, flag], None),
@@ -746,10 +800,10 @@ fn type_filter_applies_or_and_accepts_unknown_types() {
         &assert_explicit_matches_omitted(&bundle_dir, &["--type=CustomMetric"]),
         &["c.md"],
     );
-    assert_no_concept_paths(&assert_explicit_matches_omitted(
-        &bundle_dir,
-        &["--type", "Actor"],
-    ));
+    assert_empty_with_notes(
+        &assert_explicit_matches_omitted(&bundle_dir, &["--type", "Actor"]),
+        &["note: no concept has type 'Actor'; see 'okfq find --list-types'."],
+    );
 }
 
 #[test]
@@ -945,10 +999,12 @@ fn status_filter_defaults_absent_to_stable_and_retains_unknown_raw_values() {
         &assert_explicit_matches_omitted(&bundle_dir, &["--status", "retired"]),
         &["custom.md"],
     );
-    assert_no_concept_paths(&assert_explicit_matches_omitted(
-        &bundle_dir,
-        &["--status", "archived"],
-    ));
+    assert_empty_with_notes(
+        &assert_explicit_matches_omitted(&bundle_dir, &["--status", "archived"]),
+        &[
+            "note: no concept has status 'archived'; known values are 'draft', 'stable', 'deprecated'.",
+        ],
+    );
 
     // Omitted `--status` includes every status value.
     assert_sorted_concept_paths(
@@ -1032,7 +1088,7 @@ verified:
         );
     }
 
-    // 2. No matching concepts for each trust tier.
+    // 2. No matching concepts for each trust tier (valid tier absent in bundle -> stderr note).
     {
         let temp = TempDir::new("find-trust-no-unverified-or-machine");
         let bundle_dir = temp.child("docs");
@@ -1040,14 +1096,18 @@ verified:
             &bundle_dir.join("h.md"),
             "---\ntype: Concept\nverified:\n  by: human:alice\n  at: 2026-06-30\n---\n",
         );
-        assert_no_concept_paths(&assert_explicit_matches_omitted(
-            &bundle_dir,
-            &["--trust", "unverified"],
-        ));
-        assert_no_concept_paths(&assert_explicit_matches_omitted(
-            &bundle_dir,
-            &["--trust", "machine-confirmed"],
-        ));
+        assert_empty_with_notes(
+            &assert_explicit_matches_omitted(&bundle_dir, &["--trust", "unverified"]),
+            &[
+                "note: no concept has trust 'unverified'; known values are 'unverified', 'machine-confirmed', 'human-reviewed'.",
+            ],
+        );
+        assert_empty_with_notes(
+            &assert_explicit_matches_omitted(&bundle_dir, &["--trust", "machine-confirmed"]),
+            &[
+                "note: no concept has trust 'machine-confirmed'; known values are 'unverified', 'machine-confirmed', 'human-reviewed'.",
+            ],
+        );
     }
     {
         let temp = TempDir::new("find-trust-no-human");
@@ -1056,15 +1116,17 @@ verified:
             &bundle_dir.join("m.md"),
             "---\ntype: Concept\nverified:\n  by: team:qa\n  at: 2026-06-30\n---\n",
         );
-        assert_no_concept_paths(&assert_explicit_matches_omitted(
-            &bundle_dir,
-            &["--trust", "human-reviewed"],
-        ));
+        assert_empty_with_notes(
+            &assert_explicit_matches_omitted(&bundle_dir, &["--trust", "human-reviewed"]),
+            &[
+                "note: no concept has trust 'human-reviewed'; known values are 'unverified', 'machine-confirmed', 'human-reviewed'.",
+            ],
+        );
     }
 
     // 3. Stale verification only (`verified[].at < generated.at`, including `human:alice`):
-    //    matches `--trust unverified` and yields zero matches for `machine-confirmed` and
-    //    `human-reviewed`.
+    //    matches `--trust unverified` and yields zero matches with stderr notes for
+    //    `machine-confirmed` and `human-reviewed`.
     {
         let temp = TempDir::new("find-trust-stale-only");
         let bundle_dir = temp.child("docs");
@@ -1101,14 +1163,18 @@ verified:
             &assert_explicit_matches_omitted(&bundle_dir, &["--trust", "unverified"]),
             &["stale-human.md", "stale-machine.md"],
         );
-        assert_no_concept_paths(&assert_explicit_matches_omitted(
-            &bundle_dir,
-            &["--trust", "machine-confirmed"],
-        ));
-        assert_no_concept_paths(&assert_explicit_matches_omitted(
-            &bundle_dir,
-            &["--trust", "human-reviewed"],
-        ));
+        assert_empty_with_notes(
+            &assert_explicit_matches_omitted(&bundle_dir, &["--trust", "machine-confirmed"]),
+            &[
+                "note: no concept has trust 'machine-confirmed'; known values are 'unverified', 'machine-confirmed', 'human-reviewed'.",
+            ],
+        );
+        assert_empty_with_notes(
+            &assert_explicit_matches_omitted(&bundle_dir, &["--trust", "human-reviewed"]),
+            &[
+                "note: no concept has trust 'human-reviewed'; known values are 'unverified', 'machine-confirmed', 'human-reviewed'.",
+            ],
+        );
     }
 }
 
@@ -1506,5 +1572,308 @@ fn positional_bundle_works_before_between_and_after_find_flags() {
             Some(&repo_root),
         ),
         expected,
+    );
+}
+
+// -----------------------------------------------------------------------------
+// Type vocabulary discovery (`--list-types`) and absent filter value stderr
+// notes (`REQ-FIND-08`, `REQ-FIND-09`)
+// -----------------------------------------------------------------------------
+
+#[test]
+fn list_types_outputs_sorted_tab_separated_counts_for_docs_and_filtered_sets() {
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let docs_dir = repo_root.join("docs");
+    let before = fingerprint_tree(&docs_dir);
+
+    let expected_all = &[
+        "Actor\t1",
+        "Behavior\t10",
+        "Constraint\t1",
+        "Rule\t7",
+        "Use Case\t10",
+    ];
+
+    // Positional `<bundle>`, `--bundle <path>`, and omitted `--bundle` produce byte-identical
+    // sorted `<type>\t<count>` lines on stdout with empty stderr and exit 0.
+    let positional = run_okfq(["find", "docs", "--list-types"], Some(&repo_root));
+    let flag_before = run_okfq(["find", "--list-types", "docs"], Some(&repo_root));
+    let explicit = run_okfq(
+        ["find", "--bundle", "docs", "--list-types"],
+        Some(&repo_root),
+    );
+    let omitted = run_find_omitted(&docs_dir, &["--list-types"]);
+
+    assert_sorted_lines(&positional, expected_all);
+    assert_eq!(positional.stdout, flag_before.stdout);
+    assert_eq!(positional.stdout, explicit.stdout);
+    assert_eq!(positional.stdout, omitted.stdout);
+    assert!(flag_before.stderr.is_empty());
+    assert!(explicit.stderr.is_empty());
+    assert!(omitted.stderr.is_empty());
+
+    // Combined with `--tag okfq`, counts reflect only concepts tagged `okfq` (`Constraint` has no
+    // `okfq` tag, so it is omitted).
+    assert_sorted_lines(
+        &run_okfq(
+            ["find", "docs", "--list-types", "--tag", "okfq"],
+            Some(&repo_root),
+        ),
+        &["Actor\t1", "Behavior\t10", "Rule\t7", "Use Case\t10"],
+    );
+
+    // Combined with `--type` and `--tag`.
+    assert_sorted_lines(
+        &run_okfq(
+            [
+                "find",
+                "docs",
+                "--list-types",
+                "--type",
+                "Behavior",
+                "--tag",
+                "find",
+            ],
+            Some(&repo_root),
+        ),
+        &["Behavior\t1"],
+    );
+
+    // Combined with a non-matching `--tag`: empty stdout, empty stderr, exit 0.
+    assert_no_concept_paths(&run_okfq(
+        ["find", "docs", "--list-types", "--tag", "no-such-tag"],
+        Some(&repo_root),
+    ));
+
+    // Synthetic bundle verifying Unicode code-point ordering, excluded files, and empty bundle.
+    let empty_temp = TempDir::new("find-list-types-empty");
+    assert_no_concept_paths(&assert_explicit_matches_omitted(
+        empty_temp.path(),
+        &["--list-types"],
+    ));
+
+    let temp = TempDir::new("find-list-types-synthetic");
+    let bundle_dir = temp.child("bundle");
+    write_file(&bundle_dir.join("1.md"), "---\ntype: behavior\n---\n");
+    write_file(&bundle_dir.join("2.md"), "---\ntype: Behavior\n---\n");
+    write_file(&bundle_dir.join("3.md"), "---\ntype: Behavior\n---\n");
+    write_file(&bundle_dir.join("4.md"), "---\ntype: Use Case\n---\n");
+    write_file(
+        &bundle_dir.join("5.md"),
+        "---\ntype: \u{65e5}\u{672c}\u{8a9e}\n---\n",
+    );
+    write_file(&bundle_dir.join("6.md"), "---\ntype: \u{03b1}\n---\n");
+    // Excluded files must never appear in `--list-types`.
+    write_file(&bundle_dir.join("index.md"), "---\ntype: Reserved\n---\n");
+    write_file(&bundle_dir.join("log.md"), "---\ntype: Reserved\n---\n");
+    write_file(&bundle_dir.join("README.md"), "# Plain\n");
+    write_file(&bundle_dir.join(".hidden/x.md"), "---\ntype: Hidden\n---\n");
+    write_file(
+        &bundle_dir.join("broken.md"),
+        "---\ntype: Broken\ntype: Dup\n---\n",
+    );
+
+    let first = assert_explicit_matches_omitted(&bundle_dir, &["--list-types"]);
+    let second = assert_explicit_matches_omitted(&bundle_dir, &["--list-types"]);
+    assert_sorted_lines(
+        &first,
+        &[
+            "Behavior\t2",
+            "Use Case\t1",
+            "behavior\t1",
+            "\u{03b1}\t1",
+            "\u{65e5}\u{672c}\u{8a9e}\t1",
+        ],
+    );
+    assert_eq!(first.stdout, second.stdout);
+    assert_eq!(first.stderr, second.stderr);
+
+    assert_eq!(
+        fingerprint_tree(&docs_dir),
+        before,
+        "list-types must never mutate docs/"
+    );
+}
+
+#[test]
+fn absent_filter_value_notes_for_type_status_trust_repeated_type_and_absence_when_present() {
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let docs_dir = repo_root.join("docs");
+    let before = fingerprint_tree(&docs_dir);
+
+    // 1. Misspelled `--type` values (`behavior`, `Use_Case`) against `docs/` keep exit 0 and empty
+    //    stdout and emit the exact single-line note on stderr (even with piped non-TTY stdout).
+    let lower_behavior = run_okfq(["find", "docs", "--type", "behavior"], Some(&repo_root));
+    let lower_behavior_repeat = run_okfq(["find", "docs", "--type", "behavior"], Some(&repo_root));
+    assert_empty_with_notes(
+        &lower_behavior,
+        &["note: no concept has type 'behavior'; see 'okfq find --list-types'."],
+    );
+    assert_eq!(lower_behavior.stdout, lower_behavior_repeat.stdout);
+    assert_eq!(lower_behavior.stderr, lower_behavior_repeat.stderr);
+
+    assert_empty_with_notes(
+        &run_okfq(["find", "docs", "--type", "Use_Case"], Some(&repo_root)),
+        &["note: no concept has type 'Use_Case'; see 'okfq find --list-types'."],
+    );
+
+    // 2. Unknown and absent `--status` values against `docs/` keep exit 0, empty stdout, and emit
+    //    the exact single-line note listing the fixed vocabulary on stderr.
+    assert_empty_with_notes(
+        &run_okfq(["find", "docs", "--status", "archived"], Some(&repo_root)),
+        &[
+            "note: no concept has status 'archived'; known values are 'draft', 'stable', 'deprecated'.",
+        ],
+    );
+    assert_empty_with_notes(
+        &run_okfq(["find", "docs", "--status", "draft"], Some(&repo_root)),
+        &["note: no concept has status 'draft'; known values are 'draft', 'stable', 'deprecated'."],
+    );
+
+    // 3. Valid `--trust` tier absent in `docs/` (`human-reviewed`, `machine-confirmed`) keeps exit
+    //    0, empty stdout, and writes the exact single-line note on stderr, while invalid `--trust`
+    //    values keep exit 2 (`REQ-FIND-06`).
+    assert_empty_with_notes(
+        &run_okfq(
+            ["find", "docs", "--trust", "human-reviewed"],
+            Some(&repo_root),
+        ),
+        &[
+            "note: no concept has trust 'human-reviewed'; known values are 'unverified', 'machine-confirmed', 'human-reviewed'.",
+        ],
+    );
+    assert_empty_with_notes(
+        &run_okfq(
+            ["find", "docs", "--trust", "machine-confirmed"],
+            Some(&repo_root),
+        ),
+        &[
+            "note: no concept has trust 'machine-confirmed'; known values are 'unverified', 'machine-confirmed', 'human-reviewed'.",
+        ],
+    );
+    assert_operational_error(
+        &run_okfq(["find", "docs", "--trust", "verified"], Some(&repo_root)),
+        &["--trust", "verified"],
+    );
+
+    // 4. Repeated `--type` (OR):
+    //    - one present (`Actor`) + one absent (`Use_Case`): matches `Actor` on stdout and emits
+    //      only the note for `Use_Case` on stderr.
+    let repeated_mixed = run_okfq(
+        ["find", "docs", "--type", "Actor", "--type", "Use_Case"],
+        Some(&repo_root),
+    );
+    assert_eq!(repeated_mixed.code, Some(0));
+    assert_eq!(repeated_mixed.stdout, "actors/developer.md\n");
+    assert_eq!(
+        repeated_mixed.stderr,
+        "note: no concept has type 'Use_Case'; see 'okfq find --list-types'.\n"
+    );
+
+    //    - both absent (`Use_Case`, `behavior`, plus duplicate `Use_Case`): empty stdout, one line
+    //      per distinct absent value in argument order on stderr.
+    assert_empty_with_notes(
+        &run_okfq(
+            [
+                "find", "docs", "--type", "Use_Case", "--type", "behavior", "--type", "Use_Case",
+            ],
+            Some(&repo_root),
+        ),
+        &[
+            "note: no concept has type 'Use_Case'; see 'okfq find --list-types'.",
+            "note: no concept has type 'behavior'; see 'okfq find --list-types'.",
+        ],
+    );
+
+    //    - `--list-types` with absent `--type`: empty stdout, exact stderr note, exit 0.
+    assert_empty_with_notes(
+        &run_okfq(
+            ["find", "docs", "--list-types", "--type", "behavior"],
+            Some(&repo_root),
+        ),
+        &["note: no concept has type 'behavior'; see 'okfq find --list-types'."],
+    );
+
+    // 5. Absence of any note for exact matches (`--type "Use Case"`, `--status stable`, `--trust
+    //    unverified`).
+    let exact_use_case = run_okfq(["find", "docs", "--type", "Use Case"], Some(&repo_root));
+    assert_eq!(exact_use_case.code, Some(0));
+    assert_eq!(exact_use_case.stdout.lines().count(), 10);
+    assert!(exact_use_case.stderr.is_empty());
+
+    let exact_status = run_okfq(["find", "docs", "--status", "stable"], Some(&repo_root));
+    assert_eq!(exact_status.code, Some(0));
+    assert_eq!(exact_status.stdout.lines().count(), 29);
+    assert!(exact_status.stderr.is_empty());
+
+    let exact_trust = run_okfq(["find", "docs", "--trust", "unverified"], Some(&repo_root));
+    assert_eq!(exact_trust.code, Some(0));
+    assert_eq!(exact_trust.stdout.lines().count(), 29);
+    assert!(exact_trust.stderr.is_empty());
+
+    // 6. Absence of any note when a correctly spelled filter value DOES occur in the bundle but is
+    //    excluded by another filter (`--tag no-such-tag`).
+    assert_no_concept_paths(&run_okfq(
+        ["find", "docs", "--type", "Behavior", "--tag", "no-such-tag"],
+        Some(&repo_root),
+    ));
+    assert_no_concept_paths(&run_okfq(
+        ["find", "docs", "--status", "stable", "--tag", "no-such-tag"],
+        Some(&repo_root),
+    ));
+    assert_no_concept_paths(&run_okfq(
+        [
+            "find",
+            "docs",
+            "--trust",
+            "unverified",
+            "--tag",
+            "no-such-tag",
+        ],
+        Some(&repo_root),
+    ));
+    assert_no_concept_paths(&run_okfq(
+        [
+            "find",
+            "docs",
+            "--list-types",
+            "--type",
+            "Behavior",
+            "--tag",
+            "no-such-tag",
+        ],
+        Some(&repo_root),
+    ));
+
+    // 7. Usage errors for `--list-types` emit the two-line diagnostic with exit 2 and empty stdout.
+    for (args, expected_needle) in [
+        (
+            vec!["find", "docs", "--list-types", "--list-types"],
+            "--list-types",
+        ),
+        (
+            vec!["find", "docs", "--list-types=true"],
+            "--list-types=true",
+        ),
+        (
+            vec!["find", "docs", "--list-types", "extra-arg"],
+            "extra-arg",
+        ),
+    ] {
+        let out = run_okfq(args, Some(&repo_root));
+        assert_operational_error(
+            &out,
+            &[
+                expected_needle,
+                "Run 'okfq help' for the full synopsis, or 'okfq help <subcommand>' for details.",
+            ],
+        );
+        assert_eq!(out.stderr.lines().count(), 2);
+    }
+
+    assert_eq!(
+        fingerprint_tree(&docs_dir),
+        before,
+        "absent-value note queries must never mutate docs/"
     );
 }

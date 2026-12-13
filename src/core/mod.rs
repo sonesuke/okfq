@@ -34,8 +34,9 @@ pub use crate::core::bundle_format::{
 };
 pub use crate::core::deadlinks::{DeadLinkFinding, check_deadlinks};
 pub use crate::core::find::{
-    FindQuery, FindQueryError, MatchPattern, RawFindQuery, TrustTier, WhereErrorKind,
-    WherePredicate, compute_trust_tier, effective_status, find_concepts, is_concept_stale,
+    AbsentFilterValue, FindQuery, FindQueryError, FindReport, MatchPattern, RawFindQuery,
+    TrustTier, TypeCount, WhereErrorKind, WherePredicate, compute_trust_tier, effective_status,
+    evaluate_find, find_concepts, is_concept_stale, list_concept_types,
 };
 pub use crate::core::frontmatter::{
     FrontmatterError, FrontmatterSplit, YamlMapping, YamlValue, is_concept_frontmatter,

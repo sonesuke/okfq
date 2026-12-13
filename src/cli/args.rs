@@ -1,6 +1,6 @@
 //! Command-line argument parsing for `okfq <deadlinks|validate> [--bundle <path> | <bundle>]`,
 //! `okfq format [--bundle <path> | <bundle>] [--check]`,
-//! `okfq find [--bundle <path> | <bundle>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale]`,
+//! `okfq find [--bundle <path> | <bundle>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale] [--list-types]`,
 //! `okfq links [--bundle <path>] <concept> [--depth <n>] [--direction <dir>] [--edge <kind>]`,
 //! `okfq toc [--bundle <path>] [<subdir>] [--depth <n>]`,
 //! `okfq index [--bundle <path> | <bundle>] [--force]`,
@@ -42,10 +42,12 @@ pub enum Command {
         check: bool,
     },
     /// List concepts under `bundle` (or the current working directory `.` when `None`) that
-    /// satisfy every filter in `query`, strictly read-only.
+    /// satisfy every filter in `query` (or list distinct concept `type` counts among matched
+    /// concepts when `list_types == true`), strictly read-only.
     Find {
         bundle: Option<PathBuf>,
         query: RawFindQuery,
+        list_types: bool,
     },
     /// Traverse concept-to-concept edges under `bundle` (or the current working directory `.` when
     /// `None`) starting from `query.concept`, strictly read-only.
@@ -210,7 +212,7 @@ impl Error for UsageError {}
 /// Parses process arguments (`argv`, including `argv[0]`) for
 /// `okfq <deadlinks|validate> [--bundle <path> | <bundle>]`,
 /// `okfq format [--bundle <path> | <bundle>] [--check]`,
-/// `okfq find [--bundle <path> | <bundle>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale]`,
+/// `okfq find [--bundle <path> | <bundle>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale] [--list-types]`,
 /// `okfq links [--bundle <path>] <concept> [--depth <n>] [--direction <dir>] [--edge <kind>]`,
 /// `okfq toc [--bundle <path>] [<subdir>] [--depth <n>]`,
 /// `okfq index [--bundle <path> | <bundle>] [--force]`,
@@ -499,6 +501,7 @@ where
 {
     let mut bundle = BundleSlot::None;
     let mut query = RawFindQuery::default();
+    let mut list_types = false;
 
     while let Some(arg) = iter.next() {
         if bundle.try_parse_flag(&arg, iter)? {
@@ -535,6 +538,13 @@ where
                 return Err(UsageError::DuplicateFlag { flag: "--stale" });
             }
             query.stale = true;
+        } else if arg == OsStr::new("--list-types") {
+            if list_types {
+                return Err(UsageError::DuplicateFlag {
+                    flag: "--list-types",
+                });
+            }
+            list_types = true;
         } else {
             bundle.assign_positional(arg)?;
         }
@@ -543,6 +553,7 @@ where
     Ok(Command::Find {
         bundle: bundle.into_option(),
         query,
+        list_types,
     })
 }
 
@@ -1466,6 +1477,7 @@ mod tests {
             Ok(Command::Find {
                 bundle: None,
                 query: RawFindQuery::default(),
+                list_types: false,
             })
         );
 
@@ -1505,6 +1517,7 @@ mod tests {
                     trust: Some("human-reviewed".into()),
                     stale: true,
                 },
+                list_types: false,
             })
         );
 
@@ -1525,6 +1538,7 @@ mod tests {
                     trust: Some("unverified".into()),
                     ..RawFindQuery::default()
                 },
+                list_types: false,
             })
         );
 
@@ -1537,6 +1551,7 @@ mod tests {
                     types: vec!["Behavior".into()],
                     ..RawFindQuery::default()
                 },
+                list_types: false,
             })
         );
         assert_eq!(
@@ -1550,6 +1565,43 @@ mod tests {
                     stale: true,
                     ..RawFindQuery::default()
                 },
+                list_types: false,
+            })
+        );
+
+        // `--list-types` alone, with positional `<bundle>`, and combined with filter flags.
+        assert_eq!(
+            parse_args(os_args(&["okfq", "find", "--list-types"])),
+            Ok(Command::Find {
+                bundle: None,
+                query: RawFindQuery::default(),
+                list_types: true,
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "find", "docs", "--list-types"])),
+            Ok(Command::Find {
+                bundle: Some(PathBuf::from("docs")),
+                query: RawFindQuery::default(),
+                list_types: true,
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&[
+                "okfq",
+                "find",
+                "--list-types",
+                "--tag",
+                "okfq",
+                "docs",
+            ])),
+            Ok(Command::Find {
+                bundle: Some(PathBuf::from("docs")),
+                query: RawFindQuery {
+                    tags: vec!["okfq".into()],
+                    ..RawFindQuery::default()
+                },
+                list_types: true,
             })
         );
     }
@@ -1573,6 +1625,7 @@ mod tests {
             Ok(Command::Find {
                 bundle: Some(PathBuf::from(raw_path)),
                 query: RawFindQuery::default(),
+                list_types: false,
             })
         );
         assert_eq!(
@@ -1584,6 +1637,7 @@ mod tests {
             Ok(Command::Find {
                 bundle: Some(PathBuf::from(raw_path)),
                 query: RawFindQuery::default(),
+                list_types: false,
             })
         );
         assert_eq!(
@@ -1595,6 +1649,7 @@ mod tests {
             Ok(Command::Find {
                 bundle: Some(PathBuf::from(raw_path)),
                 query: RawFindQuery::default(),
+                list_types: false,
             })
         );
 
@@ -1673,6 +1728,10 @@ mod tests {
                 "--trust",
             ),
             (vec!["okfq", "find", "--stale", "--stale"], "--stale"),
+            (
+                vec!["okfq", "find", "--list-types", "--list-types"],
+                "--list-types",
+            ),
         ] {
             let err = parse_args(os_args(&argv)).expect_err("duplicate single flag must fail");
             assert_eq!(err, UsageError::DuplicateFlag { flag });
@@ -1688,6 +1747,10 @@ mod tests {
             (vec!["okfq", "find", "--check"], "--check"),
             (vec!["okfq", "find", "--regex=true"], "--regex=true"),
             (vec!["okfq", "find", "--stale=true"], "--stale=true"),
+            (
+                vec!["okfq", "find", "--list-types=true"],
+                "--list-types=true",
+            ),
             (vec!["okfq", "find", "--json"], "--json"),
             (
                 vec!["okfq", "find", "--bundle", "docs", "extra-positional"],
@@ -1697,8 +1760,13 @@ mod tests {
                 vec!["okfq", "find", "docs", "extra-positional"],
                 "extra-positional",
             ),
+            (
+                vec!["okfq", "find", "docs", "--list-types", "extra-positional"],
+                "extra-positional",
+            ),
             (vec!["okfq", "find", "docs", "--bundle", "other"], "docs"),
             (vec!["okfq", "--stale", "find"], "--stale"),
+            (vec!["okfq", "--list-types", "find"], "--list-types"),
         ] {
             let err = parse_args(os_args(&argv)).expect_err("disallowed find arg must fail");
             assert!(
@@ -1724,6 +1792,7 @@ mod tests {
                 "--trust",
                 "--trust=unverified",
                 "--stale",
+                "--list-types",
             ] {
                 assert_eq!(
                     parse_args(os_args(&["okfq", subcommand, flag])),
@@ -2408,6 +2477,7 @@ mod tests {
                     match_pattern: Some("--help".into()),
                     ..RawFindQuery::default()
                 },
+                list_types: false,
             })
         );
     }
@@ -2565,6 +2635,7 @@ mod tests {
                     match_pattern: Some("--version".into()),
                     ..RawFindQuery::default()
                 },
+                list_types: false,
             })
         );
         assert_eq!(

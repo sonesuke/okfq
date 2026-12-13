@@ -139,7 +139,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`find`](../beha
   - `bundle content` = `stale verification only`
   - `exit status` = `0`
   - `standard output` = `empty`
-  - `standard error` = `empty`
+  - `standard error` = `absent filter value note`
 
 ### Find stale concepts with malformed `stale_after`
 
@@ -193,6 +193,114 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`find`](../beha
   - `bundle content` = `matching concepts`
   - `exit status` = `0`
   - `standard output` = `sorted concept paths`
+  - `standard error` = `empty`
+
+### List distinct concept types and counts in a bundle
+
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `positional existing directory`
+  - `bundle content` = `matching concepts`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`find`](../behaviors/find.md) with `filter arguments` = `--list-types`.
+- **Expected ending state:**
+  - `--bundle path` = `positional existing directory`
+  - `bundle content` = `matching concepts`
+  - `exit status` = `0`
+  - `standard output` = `sorted type counts`
+  - `standard error` = `empty`
+
+### List distinct concept types and counts among filtered concepts
+
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `matching concepts`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`find`](../behaviors/find.md) with `filter arguments` = `--list-types with filters`.
+- **Expected ending state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `matching concepts`
+  - `exit status` = `0`
+  - `standard output` = `sorted type counts`
+  - `standard error` = `empty`
+
+### Report a stderr note when a `--type` value occurs on no concept
+
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `no matching concepts`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`find`](../behaviors/find.md) with `filter arguments` = `--type`.
+- **Expected ending state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `no matching concepts`
+  - `exit status` = `0`
+  - `standard output` = `empty`
+  - `standard error` = `absent filter value note`
+
+### Report a stderr note when a `--status` value occurs on no concept
+
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `no matching concepts`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`find`](../behaviors/find.md) with `filter arguments` = `--status`.
+- **Expected ending state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `no matching concepts`
+  - `exit status` = `0`
+  - `standard output` = `empty`
+  - `standard error` = `absent filter value note`
+
+### Match present types while noting an absent `--type` in a repeated `--type` query
+
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `matching concepts with absent filter value`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`find`](../behaviors/find.md) with `filter arguments` = `--type`.
+- **Expected ending state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `matching concepts with absent filter value`
+  - `exit status` = `0`
+  - `standard output` = `sorted concept paths`
+  - `standard error` = `absent filter value note`
+
+### Emit no stderr note when a present filter value is excluded by another filter
+
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `no matching concepts`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`find`](../behaviors/find.md) with `filter arguments` = `combined filters`.
+- **Expected ending state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `no matching concepts`
+  - `exit status` = `0`
+  - `standard output` = `empty`
   - `standard error` = `empty`
 
 ### Find concepts in the current working directory when `--bundle` is omitted
