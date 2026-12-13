@@ -216,13 +216,6 @@ impl YamlMapping {
         self.get_str(key).filter(|value| !value.is_empty())
     }
 
-    /// Returns the 1-based `(line, column)` start position of this mapping.
-    #[allow(dead_code)]
-    #[must_use]
-    pub(crate) const fn start_position(&self) -> SourcePosition {
-        self.position
-    }
-
     /// Returns the 1-based `(line, column)` position of the key for `key`, if present.
     #[must_use]
     pub(crate) fn key_position(&self, key: &str) -> Option<SourcePosition> {

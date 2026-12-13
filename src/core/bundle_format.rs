@@ -878,15 +878,10 @@ tags: [a, b]
         );
 
         // 3. `trailing whitespace` (with full-width CJK text before trailing spaces).
-        let ws_doc = "\
----
-type: Concept
----
-
-# Title
-
-\u{65e5}\u{672c}\u{8a9e}\u{306e}\u{6587}\u{7ae0}   
-";
+        let ws_doc = concat!(
+            "---\ntype: Concept\n---\n\n# Title\n\n",
+            "\u{65e5}\u{672c}\u{8a9e}\u{306e}\u{6587}\u{7ae0}   \n"
+        );
         let ws_res = format_document("concepts/ws.md", ws_doc).expect("valid");
         // Line 7: 6 CJK chars before spaces -> column 7.
         assert_eq!(
