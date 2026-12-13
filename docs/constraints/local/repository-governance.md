@@ -68,5 +68,5 @@ The `main` branch is protected by an active GitHub repository ruleset named `mai
 ### Nix binary cache signing key
 
 - **Sole out-of-state repository secret:** `NIX_SIGNING_KEY` is the only secret outside `bootstrap/terraform.tfstate`; it is stored once as a repository Actions secret and is never committed to Git or recorded in OpenTofu state.
-- **Key generation and public key publication:** The signing key is created with `nix key generate-secret --key-name okfq-1`, stored once as the `NIX_SIGNING_KEY` repository Actions secret, and paired with its committed public key (`okfq-1:CIOttg5xfrFK9KdYg2nTh6Ag/wpZuNwZkq2kVxBNvmg=`) in `flake.nix` (`nixConfig.extra-trusted-public-keys`) and `.github/workflows/release.yml`.
+- **Key generation and public key publication:** The signing key is created with `nix key generate-secret --key-name okfq-1` and stored once as the `NIX_SIGNING_KEY` repository Actions secret; `flake.nix` (`nixConfig.extra-trusted-public-keys`) is the single source of truth for the published public key(s).
 - **Key rotation:** Rotation is performed by generating `okfq-2` (`nix key generate-secret --key-name okfq-2`), replacing the `NIX_SIGNING_KEY` repository Actions secret, and updating `nixConfig.extra-trusted-public-keys` in `flake.nix`.

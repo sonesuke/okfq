@@ -7,16 +7,15 @@ on:
 
 permissions: {}
 
-env:
-  NIX_CACHE_PUBLIC_KEY: "okfq-1:CIOttg5xfrFK9KdYg2nTh6Ag/wpZuNwZkq2kVxBNvmg="
-  NIX_CACHE_URL: "https://github.com/sonesuke/okfq/releases/download/cache/"
-
 jobs:
   build:
     name: Build & Sign (${{ matrix.system }})
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read
+    outputs:
+      cache_url: ${{ steps.nix_config.outputs.cache_url }}
+      cache_public_keys: ${{ steps.nix_config.outputs.cache_public_keys }}
     strategy:
       fail-fast: false
       matrix:
@@ -40,6 +39,19 @@ jobs:
           gc-max-store-size-linux: 3G
           gc-max-store-size-macos: 3G
 
+      - name: Read Nix cache configuration from flake.nix
+        id: nix_config
+        run: |
+          set -euo pipefail
+          cache_url="$(nix eval --impure --raw --expr 'builtins.head (import ./flake.nix).nixConfig.extra-substituters')"
+          cache_public_keys="$(nix eval --impure --raw --expr 'builtins.concatStringsSep " " (import ./flake.nix).nixConfig.extra-trusted-public-keys')"
+          if [ -z "${cache_url}" ] || [ -z "${cache_public_keys}" ]; then
+            echo "::error::flake.nix nixConfig must define non-empty extra-substituters and extra-trusted-public-keys"
+            exit 1
+          fi
+          printf 'cache_url=%s\n' "${cache_url}" >> "${GITHUB_OUTPUT}"
+          printf 'cache_public_keys=%s\n' "${cache_public_keys}" >> "${GITHUB_OUTPUT}"
+
       - name: Build okfq package
         id: build
         env:
@@ -53,6 +65,7 @@ jobs:
       - name: Export and sign flat Nix binary cache
         env:
           NIX_SIGNING_KEY: ${{ secrets.NIX_SIGNING_KEY }}
+          NIX_CACHE_PUBLIC_KEYS: ${{ steps.nix_config.outputs.cache_public_keys }}
           OUT_PATH: ${{ steps.build.outputs.out_path }}
         run: |
           set -euo pipefail
@@ -69,6 +82,21 @@ jobs:
           chmod 0600 "${key_file}"
           printf '%s\n' "${NIX_SIGNING_KEY}" > "${key_file}"
 
+          signing_public_key="$(nix key convert-secret-to-public < "${key_file}")"
+          read -r -a trusted_keys <<< "${NIX_CACHE_PUBLIC_KEYS}"
+          key_matched=false
+          for trusted_key in "${trusted_keys[@]}"; do
+            if [ "${trusted_key}" = "${signing_public_key}" ]; then
+              key_matched=true
+              break
+            fi
+          done
+          if [ "${key_matched}" != "true" ]; then
+            echo "::error::Public key derived from NIX_SIGNING_KEY (${signing_public_key}) is not listed in flake.nix nixConfig.extra-trusted-public-keys"
+            exit 1
+          fi
+          signing_key_name="${signing_public_key%%:*}"
+
           cache_dir="${PWD}/cache"
           rm -rf "${cache_dir}"
           mkdir -p "${cache_dir}"
@@ -82,8 +110,8 @@ jobs:
           for narinfo in "${cache_dir}"/*.narinfo; do
             sed 's|^URL: nar/|URL: |' "${narinfo}" > "${narinfo}.tmp"
             mv "${narinfo}.tmp" "${narinfo}"
-            if ! grep -q '^Sig: okfq-' "${narinfo}"; then
-              echo "::error::Missing okfq signing key signature in ${narinfo}"
+            if ! grep -q "^Sig: ${signing_key_name}:" "${narinfo}"; then
+              echo "::error::Missing ${signing_key_name} signing key signature in ${narinfo}"
               exit 1
             fi
           done
@@ -123,6 +151,9 @@ jobs:
     concurrency:
       group: release-cache
       cancel-in-progress: false
+    env:
+      NIX_CACHE_URL: ${{ needs.build.outputs.cache_url }}
+      NIX_CACHE_PUBLIC_KEYS: ${{ needs.build.outputs.cache_public_keys }}
     steps:
       - name: Download cache artifacts
         uses: actions/download-artifact@v8
@@ -172,6 +203,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          if [ -z "${NIX_CACHE_URL}" ] || [ -z "${NIX_CACHE_PUBLIC_KEYS}" ]; then
+            echo "::error::Missing Nix cache metadata outputs from build job"
+            exit 1
+          fi
+
           cache_notes="$(mktemp "${RUNNER_TEMP}/cache-release-notes.XXXXXX")"
           trap 'rm -f "${cache_notes}"' EXIT
 
@@ -181,7 +217,7 @@ jobs:
           This release accumulates closures across \`v*\` releases so older versions remain substitutable.
 
           - **Substituter URL:** \`${NIX_CACHE_URL}\`
-          - **Trusted public key:** \`${NIX_CACHE_PUBLIC_KEY}\`
+          - **Trusted public key(s):** \`${NIX_CACHE_PUBLIC_KEYS}\`
           EOF
 
           if ! gh release view cache --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
@@ -227,7 +263,7 @@ jobs:
           Prebuilt closures for \`x86_64-linux\`, \`aarch64-linux\`, and \`aarch64-darwin\` are served from the rolling [\`cache\`](https://github.com/sonesuke/okfq/releases/tag/cache) release (not duplicated on this release):
 
           - **Substituter URL:** \`${NIX_CACHE_URL}\`
-          - **Public key:** \`${NIX_CACHE_PUBLIC_KEY}\`
+          - **Public key(s):** \`${NIX_CACHE_PUBLIC_KEYS}\`
 
           \`flake.nix\` declares both settings via \`nixConfig\`; confirm the prompt once (or pass \`--accept-flake-config\`) to substitute without compiling.
           EOF
