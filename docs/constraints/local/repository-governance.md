@@ -1,7 +1,7 @@
 ---
 type: Constraint
 title: Repository Governance
-description: Fixed repository-local governance, trusted-author intake policy, and single-repository OpenTofu self-management constraints for sonesuke/okfq.
+description: Fixed repository-local governance, trusted-author intake policy, single-repository OpenTofu self-management, and Nix binary cache signing-key constraints for sonesuke/okfq.
 tags:
   - constraint
   - local
@@ -9,13 +9,15 @@ tags:
   - intake
   - github
   - opentofu
+  - nix
+  - signing
 ---
 
 # Repository Governance
 
 ## Constraint
 
-`sonesuke/okfq` operates under fixed repository-local governance and single-repository OpenTofu self-management constraints across its solo-maintainer model, trusted-author intake policy, `main` branch protection, repository settings and hygiene, security and supply-chain controls, and single-repository OpenTofu self-management.
+`sonesuke/okfq` operates under fixed repository-local governance and single-repository OpenTofu self-management constraints across its solo-maintainer model, trusted-author intake policy, `main` branch protection, repository settings and hygiene, security and supply-chain controls, single-repository OpenTofu self-management, and Nix binary cache signing-key management.
 
 ### Solo-maintainer model
 
@@ -62,3 +64,9 @@ The `main` branch is protected by an active GitHub repository ruleset named `mai
 - **Zero secrets in state:** No secrets are stored in `bootstrap/terraform.tfstate` or OpenTofu configuration files; credentials are supplied via environment variables or `gh` authentication.
 - **Git-maintained workflow files:** `.github/` workflow files are maintained directly in Git rather than via OpenTofu `github_repository_file`.
 - **CI formatting and linting gates:** Nix (`nixfmt`, `statix`, `deadnix`), GitHub Actions (`actionlint`), and OpenTofu (`tofu fmt -check`, `tflint`) formatting and linting checks are enforced in CI.
+
+### Nix binary cache signing key
+
+- **Sole out-of-state repository secret:** `NIX_SIGNING_KEY` is the only secret outside `bootstrap/terraform.tfstate`; it is stored once as a repository Actions secret and is never committed to Git or recorded in OpenTofu state.
+- **Key generation and public key publication:** The signing key is created with `nix key generate-secret --key-name okfq-1` and stored once as the `NIX_SIGNING_KEY` repository Actions secret; `flake.nix` (`nixConfig.extra-trusted-public-keys`) is the single source of truth for the published public key(s).
+- **Key rotation:** Rotation is performed by generating `okfq-2` (`nix key generate-secret --key-name okfq-2`), replacing the `NIX_SIGNING_KEY` repository Actions secret, and updating `nixConfig.extra-trusted-public-keys` in `flake.nix`.
