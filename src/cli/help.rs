@@ -187,13 +187,18 @@ const FIND_HELP: &str = "\
 okfq find - List concepts in an OKF v0.3 bundle matching filter predicates
 
 Usage:
-  okfq find [--bundle <path> | <bundle>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale]
+  okfq find [--bundle <path> | <bundle>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale] [--list-types]
   okfq find <--help|-h>
 
 Summary:
   Read-only concept search listing bundle-relative paths of concepts matching
   every given filter, sorted ascending by Unicode code point, one path per line
-  on stdout. Different filter flags combine with AND.
+  on stdout. Different filter flags combine with AND. With --list-types, prints
+  distinct concept type values and counts (<type>\\t<count>) among matched
+  concepts instead of paths. When a --type, --status, or --trust filter value
+  occurs on no concept in the bundle, writes a one-line note to stderr (for
+  example, \"note: no concept has type '<value>'; see 'okfq find --list-types'.\")
+  while keeping exit status 0.
 
 Arguments:
   <bundle>  Optional bundle root directory, equivalent to --bundle <path> (default: .)
@@ -201,20 +206,24 @@ Arguments:
 Options:
   --bundle <path>        Bundle root directory, cannot combine with <bundle> (default: .)
   --tag <tag>            Require exact tag in tags; repeatable, AND (default: none)
-  --type <type>          Match exact concept type; repeatable, OR (default: none)
+  --type <type>          Match exact case-sensitive concept type; repeatable, OR; writes a stderr note if absent from bundle (default: none)
   --where <field=value>  Require frontmatter key or dotted path equality; repeatable, AND (default: none)
   --match <pattern>      Match title, description, or body text; at most once (default: none)
   --regex                Treat --match <pattern> as a regular expression; requires --match (default: case-insensitive substring)
-  --status <status>      Match effective status (absent status defaults to stable) (default: all statuses)
-  --trust <tier>         Match trust tier: unverified, machine-confirmed, or human-reviewed (default: all tiers)
+  --status <status>      Match effective status (known: draft, stable, deprecated; absent defaults to stable); writes a stderr note if absent from bundle (default: all statuses)
+  --trust <tier>         Match trust tier: unverified, machine-confirmed, or human-reviewed; writes a stderr note if absent from bundle (default: all tiers)
   --stale                Match concepts with past or malformed stale_after (default: disabled)
+  --list-types           List distinct concept types and counts (<type>\\t<count>) among matched concepts instead of paths (default: disabled)
   -h, --help             Display help for find and exit
 
 Exit Status:
-  0  Query succeeded (matching concept paths printed on stdout, or empty stdout if none)
+  0  Query succeeded (matching concept paths or type counts on stdout, or empty stdout if none; optional stderr note if a --type/--status/--trust value occurs on no concept)
   2  Operational, filter query, or CLI usage error reported on stderr
 
 Examples:
+  # List distinct concept types and counts in the docs/ bundle
+  okfq find docs --list-types
+
   # Filter concepts by nested frontmatter field
   okfq find --where generated.by=human:alice --bundle docs
 
@@ -644,7 +653,7 @@ mod tests {
             (
                 HelpTopic::Find,
                 &[
-                    "okfq find [--bundle <path> | <bundle>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale]",
+                    "okfq find [--bundle <path> | <bundle>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale] [--list-types]",
                     "<bundle>",
                     "--bundle <path>",
                     "default: .",
@@ -656,11 +665,14 @@ mod tests {
                     "--status <status>",
                     "--trust <tier>",
                     "--stale",
+                    "--list-types",
+                    "note: no concept has type '<value>'; see 'okfq find --list-types'.",
                     "-h, --help",
                     "Read-only",
                     "  0  ",
                     "  2  ",
                     "Examples:",
+                    "okfq find docs --list-types",
                     "okfq find --where generated.by=human:alice",
                     "okfq find --match deadlinks --regex",
                     "okfq find docs --type Behavior --tag okfq",

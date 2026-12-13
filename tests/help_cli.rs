@@ -269,7 +269,7 @@ fn subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands() {
         (
             "find",
             &[
-                "okfq find [--bundle <path> | <bundle>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale]",
+                "okfq find [--bundle <path> | <bundle>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale] [--list-types]",
                 "<bundle>",
                 "--bundle <path>",
                 "default: .",
@@ -281,11 +281,14 @@ fn subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands() {
                 "--status <status>",
                 "--trust <tier>",
                 "--stale",
+                "--list-types",
+                "note: no concept has type '<value>'; see 'okfq find --list-types'.",
                 "-h, --help",
                 "Read-only",
                 "  0  ",
                 "  2  ",
                 "Examples:",
+                "okfq find docs --list-types",
                 "okfq find --where generated.by=human:alice",
                 "okfq find --match deadlinks --regex",
                 "okfq find docs --type Behavior --tag okfq",
