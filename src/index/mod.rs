@@ -5,11 +5,11 @@
 //! `docs/use-cases/index-bundle.md` `REQ-IDX-04`, `docs/designs/pure-core-and-io-separation.md`,
 //! `docs/designs/bundle-root-path-isolation.md`).
 //!
-//! All filesystem writes in this module are confined strictly to the validated per-bundle index
-//! directory (`<cache_dir>/index/<bundle-key>/`) resolved via `etcetera` (`choose_native_strategy`
-//! `cache_dir()`) or an explicit caller-supplied cache root. It never creates, modifies, or
-//! deletes any file or directory under `&BundleRoot`, and never accesses `std::env`, processes,
-//! standard streams, wall clocks, global mutable state, or network clients directly.
+//! All filesystem writes in this module are confined strictly to validated per-bundle index
+//! directories (`<cache_dir>/index/<bundle-key>/`) resolved via `etcetera`
+//! (`choose_native_strategy` `cache_dir()`) or an explicit caller-supplied cache root. It never
+//! creates, modifies, or deletes any file or directory under `&BundleRoot`, and never accesses
+//! `std::env`, processes, standard streams, global mutable state, or network clients directly.
 
 mod directory;
 mod engine;
@@ -27,13 +27,15 @@ pub use crate::index::error::{IndexError, IndexPathRejection};
 pub use crate::index::metadata::{
     CURRENT_TOKENIZER_SIGNATURE, INDEX_METADATA_FILENAME, INDEX_SCHEMA_VERSION, IndexFreshness,
     IndexMetadata, IndexState, IndexedDocumentMeta, StaleReason, compare_freshness,
+    format_utc_rfc3339_seconds, is_utc_rfc3339_seconds,
 };
 pub use crate::index::schema::{
     IndexSchema, PATH_FIELD_NAME, STORED_BODY_FIELD_NAME, STORED_DESCRIPTION_FIELD_NAME,
     STORED_HEADINGS_FIELD_NAME, STORED_PASSAGES_FIELD_NAME, STORED_TITLE_FIELD_NAME,
 };
 pub use crate::index::storage::{
-    BUNDLE_KEY_HEX_LEN, INDEX_CACHE_SUBDIR, IndexDirectory, derive_bundle_key,
+    BUNDLE_KEY_HEX_LEN, CachedIndexEntry, INDEX_CACHE_SUBDIR, IndexCache, IndexDirectory,
+    PruneReport, derive_bundle_key,
 };
 pub use crate::index::tokenizer::SearchTokenizers;
 

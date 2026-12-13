@@ -8,7 +8,7 @@
 * [toc](toc.md) - Expected behavior of okfq toc for displaying a nested Markdown table of contents of an OKF v0.3 bundle or subdirectory down to a chosen subdirectory expansion depth, under the bundle root specified with --bundle or the current working directory when --bundle is omitted, strictly read-only.
 * [help](help.md) - Expected behavior of okfq help, --help, and -h for displaying global CLI usage and subcommand-specific help for all supported okfq subcommands on standard output without accessing the filesystem, and reporting usage diagnostics on standard error for invalid invocations and bare okfq.
 * [version](version.md) - Expected behavior of okfq version, --version, and -V for displaying the installed okfq semantic version on standard output without accessing the filesystem, showing version subcommand help on --help and -h, and reporting usage diagnostics on standard error for invalid invocations.
-* [build-index](build-index.md) - Expected behavior of okfq index for building or updating a per-bundle Japanese and English BM25 full-text search index of OKF v0.3 concepts under the platform cache directory with optional --force rebuilds, under the bundle root specified with --bundle or the current working directory when --bundle is omitted, without modifying the bundle root.
+* [build-index](build-index.md) - Expected behavior of okfq index for building or updating a per-bundle Japanese and English BM25 full-text search index of OKF v0.3 concepts under the platform cache directory with optional --force rebuilds, and for listing (--list) or pruning (--prune) cached per-bundle indexes, without modifying any bundle root.
 * [search](search.md) - Expected behavior of okfq search for running ranked Japanese and English BM25 full-text queries against a per-bundle index of OKF v0.3 concepts, building or refreshing the index automatically under the platform cache directory by default (--no-index to stay strictly read-only) without modifying the bundle root, and displaying matching bundle-relative paths with snippets up to --limit.
 
 ## Shared System State
@@ -28,6 +28,7 @@ The tables below are the single source of truth for the shared state factors and
 | `non-directory path`                               | `--bundle <path>` (or positional `<bundle>` where supported) exists and is not a directory (such as a regular file).                                  |
 
 - `deadlinks`, `validate`, `format`, `find`, `build-index`, and `search` narrow `--bundle path` with `positional existing directory` (optional positional `<bundle>` equivalent to `--bundle <path>`) and `conflicting --bundle and positional <bundle>` (passing both forms); `links` and `toc` accept `--bundle <path>` only because their positional slots are `<concept>` and `<subdir>`.
+- `build-index` with `--list` or `--prune` operates on `<cache_dir>/index/` rather than a single bundle root, so `--bundle` and positional `<bundle>` must be omitted and the current working directory is not resolved.
 
 ### State factor: `bundle content`
 

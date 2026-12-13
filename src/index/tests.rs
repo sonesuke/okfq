@@ -19,12 +19,14 @@ use crate::core::{
     sha256_hex,
 };
 use crate::index::{
-    CURRENT_TOKENIZER_SIGNATURE, INDEX_METADATA_FILENAME, INDEX_SCHEMA_VERSION, IndexDirectory,
-    IndexError, IndexFreshness, IndexMetadata, IndexSchema, IndexState, IndexedDocumentMeta,
-    PATH_FIELD_NAME, STORED_BODY_FIELD_NAME, STORED_DESCRIPTION_FIELD_NAME,
-    STORED_HEADINGS_FIELD_NAME, STORED_PASSAGES_FIELD_NAME, STORED_TITLE_FIELD_NAME,
-    SearchTokenizers, StaleReason, build_index, build_index_in_ram, build_index_with_tokenizers,
-    compare_freshness, open_index, open_index_with_tokenizers, read_index_metadata, search_index,
+    CURRENT_TOKENIZER_SIGNATURE, CachedIndexEntry, INDEX_METADATA_FILENAME, INDEX_SCHEMA_VERSION,
+    IndexCache, IndexDirectory, IndexError, IndexFreshness, IndexMetadata, IndexPathRejection,
+    IndexSchema, IndexState, IndexedDocumentMeta, PATH_FIELD_NAME, STORED_BODY_FIELD_NAME,
+    STORED_DESCRIPTION_FIELD_NAME, STORED_HEADINGS_FIELD_NAME, STORED_PASSAGES_FIELD_NAME,
+    STORED_TITLE_FIELD_NAME, SearchTokenizers, StaleReason, build_index, build_index_in_ram,
+    build_index_with_tokenizers, compare_freshness, format_utc_rfc3339_seconds,
+    is_utc_rfc3339_seconds, open_index, open_index_with_tokenizers, read_index_metadata,
+    search_index,
 };
 
 static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
@@ -679,7 +681,7 @@ fn freshness_comparison_and_metadata_json_detect_all_changes_and_corruption() {
     );
 
     // Malformed metadata JSON cases never panic and return CorruptMetadata.
-    let bad_payloads: [&[u8]; 7] = [
+    let bad_payloads: [&[u8]; 12] = [
         b"{not json",
         b"[]",
         b"{}",
@@ -687,6 +689,11 @@ fn freshness_comparison_and_metadata_json_detect_all_changes_and_corruption() {
         b"{\"schema_version\":1,\"tokenizer_signature\":\"x\",\"documents\":[{\"path\":\"a.md\",\"modified_time\":null,\"content_hash\":\"abc\"},{\"path\":\"a.md\",\"modified_time\":null,\"content_hash\":\"def\"}]}",
         b"{\"schema_version\":1,\"tokenizer_signature\":\"x\",\"documents\":[{\"path\":\"a.md\",\"modified_time\":{\"unix_seconds\":0,\"subsec_nanos\":1000000000},\"content_hash\":\"abc\"}]}",
         b"{\"schema_version\":1,\"tokenizer_signature\":\"x\",\"documents\":[{\"path\":\"a.md\",\"modified_time\":\"bad\",\"content_hash\":\"abc\"}]}",
+        b"{\"schema_version\":2,\"tokenizer_signature\":\"x\",\"documents\":[]}",
+        b"{\"schema_version\":2,\"tokenizer_signature\":\"x\",\"bundle_path\":\"\",\"built_at\":null,\"documents\":[]}",
+        b"{\"schema_version\":2,\"tokenizer_signature\":\"x\",\"bundle_path\":123,\"built_at\":null,\"documents\":[]}",
+        b"{\"schema_version\":2,\"tokenizer_signature\":\"x\",\"bundle_path\":\"/abs\",\"built_at\":\"2026-12-13\",\"documents\":[]}",
+        b"{\"schema_version\":2,\"tokenizer_signature\":\"x\",\"bundle_path\":\"/abs\",\"built_at\":\"2026-02-29T00:00:00Z\",\"documents\":[]}",
     ];
     for payload in bad_payloads {
         let err = IndexMetadata::from_json_bytes(payload, Path::new("/tmp/idx"))
@@ -694,6 +701,73 @@ fn freshness_comparison_and_metadata_json_detect_all_changes_and_corruption() {
         assert!(matches!(err, IndexError::CorruptMetadata { .. }));
         assert!(err.is_rebuildable());
     }
+
+    // Legacy v1 metadata without `bundle_path` / `built_at` parses cleanly and triggers
+    // `StaleReason::SchemaVersionMismatch` under `compare_freshness`.
+    let legacy_v1 = br#"{"schema_version":1,"tokenizer_signature":"vaporetto:bccwj-suw_c1.0+en_stem:v1","documents":[]}"#;
+    let parsed_v1 =
+        IndexMetadata::from_json_bytes(legacy_v1, Path::new("/tmp/idx")).expect("parse v1 meta");
+    assert_eq!(parsed_v1.schema_version, 1);
+    assert_eq!(parsed_v1.bundle_path, None);
+    assert_eq!(parsed_v1.built_at, None);
+    assert_eq!(
+        compare_freshness(&parsed_v1, &[]),
+        IndexFreshness::Stale(StaleReason::SchemaVersionMismatch {
+            expected: INDEX_SCHEMA_VERSION,
+            found: 1,
+        })
+    );
+
+    // Schema v2 context metadata round-trips `bundle_path` and `built_at`.
+    assert_eq!(INDEX_SCHEMA_VERSION, 2);
+    let built_ts =
+        UtcTimestamp::from_utc_ymd_hms(2026, 12, 13, 20, 57, 49).expect("valid UTC instant");
+    let ctx_meta = IndexMetadata::from_documents_with_context(
+        &[],
+        Some(Path::new("/abs/bundle")),
+        Some(built_ts),
+    );
+    assert_eq!(ctx_meta.schema_version, 2);
+    assert_eq!(ctx_meta.bundle_path.as_deref(), Some("/abs/bundle"));
+    assert_eq!(ctx_meta.built_at.as_deref(), Some("2026-12-13T20:57:49Z"));
+    let ctx_encoded = ctx_meta
+        .to_json_bytes(Path::new("/tmp/idx"))
+        .expect("encode ctx meta");
+    let ctx_decoded =
+        IndexMetadata::from_json_bytes(&ctx_encoded, Path::new("/tmp/idx")).expect("decode ctx");
+    assert_eq!(ctx_decoded, ctx_meta);
+
+    // Pure UTC RFC 3339 seconds formatting and validation edge cases.
+    for (ts_str, expected) in [
+        ("1970-01-01T00:00:00Z", "1970-01-01T00:00:00Z"),
+        ("1969-12-31T23:59:59Z", "1969-12-31T23:59:59Z"),
+        ("2000-02-29T12:34:56Z", "2000-02-29T12:34:56Z"),
+        ("2024-02-29T23:59:59.999Z", "2024-02-29T23:59:59Z"),
+        ("0000-01-01T00:00:00Z", "0000-01-01T00:00:00Z"),
+        ("9999-12-31T23:59:59Z", "9999-12-31T23:59:59Z"),
+        ("2026-12-13T09:00:00+09:00", "2026-12-13T00:00:00Z"),
+    ] {
+        let parsed = UtcTimestamp::parse(ts_str).expect("valid ts");
+        let formatted = format_utc_rfc3339_seconds(parsed).expect("formattable");
+        assert_eq!(formatted, expected);
+        assert!(is_utc_rfc3339_seconds(&formatted));
+    }
+    assert!(!is_utc_rfc3339_seconds("2026-12-13T20:57:49z"));
+    assert!(!is_utc_rfc3339_seconds("2026-12-13 20:57:49Z"));
+    assert!(!is_utc_rfc3339_seconds("2026-12-13T20:57:49+00:00"));
+    assert!(!is_utc_rfc3339_seconds("2026-12-13"));
+    assert_eq!(
+        format_utc_rfc3339_seconds(
+            UtcTimestamp::from_unix_secs_nanos(i64::MAX, 0).expect("max secs")
+        ),
+        None
+    );
+    assert_eq!(
+        format_utc_rfc3339_seconds(
+            UtcTimestamp::from_unix_secs_nanos(i64::MIN, 0).expect("min secs")
+        ),
+        None
+    );
 }
 
 #[test]
@@ -961,6 +1035,8 @@ fn typed_errors_cover_unwritable_corrupt_incompatible_and_invalid_targets_withou
     let future_meta = IndexMetadata {
         schema_version: INDEX_SCHEMA_VERSION + 99,
         tokenizer_signature: CURRENT_TOKENIZER_SIGNATURE.to_owned(),
+        bundle_path: None,
+        built_at: None,
         documents: Vec::new(),
     };
     fs::write(
@@ -995,6 +1071,8 @@ fn typed_errors_cover_unwritable_corrupt_incompatible_and_invalid_targets_withou
     let wrong_tok_meta = IndexMetadata {
         schema_version: INDEX_SCHEMA_VERSION,
         tokenizer_signature: "vaporetto:legacy".to_owned(),
+        bundle_path: None,
+        built_at: None,
         documents: Vec::new(),
     };
     fs::write(
@@ -1286,8 +1364,168 @@ fn index_state_labels_and_directory_sync_and_open_or_build_distinguish_built_reb
     let fresh_cache = temp.path().join("fresh-cache");
     let fresh_index_dir =
         IndexDirectory::new_in(&fresh_cache, &root).expect("fresh index dir resolves");
-    let (_meta_fresh_force, state_fresh_force) = fresh_index_dir
+    let (meta_fresh_force, state_fresh_force) = fresh_index_dir
         .sync(&docs_v2, true)
         .expect("force on empty cache succeeds");
     assert_eq!(state_fresh_force, IndexState::Built);
+    assert_eq!(meta_fresh_force.schema_version, INDEX_SCHEMA_VERSION);
+    assert_eq!(
+        meta_fresh_force.bundle_path.as_deref(),
+        Some(root.canonical_path().to_string_lossy().as_ref())
+    );
+    assert!(
+        meta_fresh_force
+            .built_at
+            .as_deref()
+            .is_some_and(is_utc_rfc3339_seconds)
+    );
+
+    // 8. Legacy v1 index on disk is rebuilt automatically by both `sync` and `open_or_build`.
+    let legacy_v1_payload = format!(
+        "{{\"schema_version\":1,\"tokenizer_signature\":\"{CURRENT_TOKENIZER_SIGNATURE}\",\"documents\":[{{\"path\":\"guide.md\",\"modified_time\":{{\"unix_seconds\":{},\"subsec_nanos\":0}},\"content_hash\":\"{}\"}}]}}\n",
+        t2.unix_seconds(),
+        docs_v2[0].content_hash
+    );
+    fs::write(
+        fresh_index_dir.path().join(INDEX_METADATA_FILENAME),
+        &legacy_v1_payload,
+    )
+    .expect("write legacy v1 metadata");
+    let (rebuilt_meta, rebuilt_state) = fresh_index_dir
+        .sync_at(&docs_v2, false, t2)
+        .expect("sync rebuilds v1");
+    assert_eq!(rebuilt_state, IndexState::Rebuilt);
+    assert_eq!(rebuilt_meta.schema_version, INDEX_SCHEMA_VERSION);
+    assert_eq!(
+        rebuilt_meta.built_at.as_deref(),
+        Some("2026-06-02T00:00:00Z")
+    );
+
+    fs::write(
+        fresh_index_dir.path().join(INDEX_METADATA_FILENAME),
+        &legacy_v1_payload,
+    )
+    .expect("rewrite legacy v1 metadata");
+    let (_idx_from_v1, search_v1_state) = fresh_index_dir
+        .open_or_build_with_tokenizers_at(&docs_v2, &tokenizers, t2)
+        .expect("open_or_build rebuilds v1");
+    assert_eq!(search_v1_state, IndexState::Rebuilt);
+}
+
+#[test]
+fn index_cache_lists_orders_and_prunes_missing_corrupt_and_legacy_entries_safely() {
+    let temp = TestTempDir::new("index-cache-unit");
+    let cache_root = temp.path().join("cache");
+    let bundle_z = temp.path().join("z-bundle");
+    let bundle_a = temp.path().join("a-bundle");
+    fs::create_dir_all(&bundle_a).expect("create bundle_a");
+    fs::create_dir_all(&bundle_z).expect("create bundle_z");
+
+    // Empty cache does not create directories on disk.
+    let cache = IndexCache::new_in(&cache_root).expect("cache resolves read-only");
+    assert_eq!(cache.cache_dir(), cache_root.as_path());
+    assert_eq!(cache.index_root(), cache_root.join("index").as_path());
+    assert!(cache.list_indexes().expect("list empty").is_empty());
+    let empty_prune = cache.prune_indexes().expect("prune empty");
+    assert!(empty_prune.pruned.is_empty());
+    assert!(empty_prune.kept.is_empty());
+    assert!(!cache_root.exists());
+
+    // Build indexes for both bundles with deterministic timestamps.
+    let root_a = BundleRoot::new(&bundle_a).expect("root_a");
+    let root_z = BundleRoot::new(&bundle_z).expect("root_z");
+    let dir_a = IndexDirectory::new_in(&cache_root, &root_a).expect("dir_a");
+    let dir_z = IndexDirectory::new_in(&cache_root, &root_z).expect("dir_z");
+    let tokenizers = SearchTokenizers::new().expect("tokenizers");
+    let ts_a = UtcTimestamp::from_utc_ymd_hms(2026, 12, 13, 1, 2, 3).expect("ts_a");
+    let ts_z = UtcTimestamp::from_utc_ymd_hms(2026, 12, 13, 4, 5, 6).expect("ts_z");
+    let docs_a = vec![
+        doc_from_markdown("a.md", "---\ntype: Concept\ntitle: A\n---\nAlpha\n", None),
+        doc_from_markdown("b.md", "---\ntype: Concept\ntitle: B\n---\nBeta\n", None),
+    ];
+    let docs_z = vec![doc_from_markdown(
+        "z.md",
+        "---\ntype: Concept\ntitle: Z\n---\nZeta\n",
+        None,
+    )];
+    dir_z
+        .build_with_tokenizers_at(&docs_z, &tokenizers, ts_z)
+        .expect("build z");
+    dir_a
+        .build_with_tokenizers_at(&docs_a, &tokenizers, ts_a)
+        .expect("build a");
+
+    // Add stray file (ignored), corrupt index dir, and legacy v1 index dir.
+    fs::write(cache.index_root().join(".DS_Store"), b"ignored").expect("write stray file");
+    let corrupt_dir = cache.index_root().join("0000corrupt00000");
+    fs::create_dir_all(&corrupt_dir).expect("create corrupt dir");
+    fs::write(corrupt_dir.join(INDEX_METADATA_FILENAME), b"not json").expect("write corrupt");
+
+    let legacy_dir = cache.index_root().join("1111legacy111111");
+    fs::create_dir_all(&legacy_dir).expect("create legacy dir");
+    build_index_with_tokenizers(&legacy_dir, &docs_z, &tokenizers).expect("build raw base");
+    let legacy_v1 = format!(
+        "{{\"schema_version\":1,\"tokenizer_signature\":\"{CURRENT_TOKENIZER_SIGNATURE}\",\"documents\":[{{\"path\":\"z.md\",\"modified_time\":null,\"content_hash\":\"{}\"}}]}}\n",
+        docs_z[0].content_hash
+    );
+    fs::write(legacy_dir.join(INDEX_METADATA_FILENAME), legacy_v1).expect("write v1");
+
+    let listed = cache.list_indexes().expect("list populated");
+    assert_eq!(
+        listed,
+        vec![
+            CachedIndexEntry {
+                bundle: Some(root_a.canonical_path().to_string_lossy().into_owned()),
+                bundle_key: dir_a.bundle_key().to_owned(),
+                built_at: Some("2026-12-13T01:02:03Z".to_owned()),
+                concepts: Some(2),
+            },
+            CachedIndexEntry {
+                bundle: Some(root_z.canonical_path().to_string_lossy().into_owned()),
+                bundle_key: dir_z.bundle_key().to_owned(),
+                built_at: Some("2026-12-13T04:05:06Z".to_owned()),
+                concepts: Some(1),
+            },
+            CachedIndexEntry {
+                bundle: None,
+                bundle_key: "0000corrupt00000".to_owned(),
+                built_at: None,
+                concepts: None,
+            },
+            CachedIndexEntry {
+                bundle: None,
+                bundle_key: "1111legacy111111".to_owned(),
+                built_at: None,
+                concepts: Some(1),
+            },
+        ]
+    );
+
+    // Remove `bundle_z`, snapshot kept `dir_a` files & mtimes, and prune.
+    let kept_before = snapshot_dir_files_and_mtimes(dir_a.path());
+    fs::remove_dir_all(&bundle_z).expect("remove bundle_z");
+    let report = cache.prune_indexes().expect("prune succeeds");
+    assert_eq!(report.kept.len(), 1);
+    assert_eq!(report.kept[0].bundle_key, dir_a.bundle_key());
+    assert_eq!(
+        report
+            .pruned
+            .iter()
+            .map(|e| e.bundle_key.as_str())
+            .collect::<Vec<_>>(),
+        vec![dir_z.bundle_key(), "0000corrupt00000", "1111legacy111111"]
+    );
+    assert!(!dir_z.path().exists());
+    assert!(!corrupt_dir.exists());
+    assert!(!legacy_dir.exists());
+    assert_eq!(snapshot_dir_files_and_mtimes(dir_a.path()), kept_before);
+
+    // Invalid cache root rejection matches IndexDirectory.
+    assert!(matches!(
+        IndexCache::new_in("relative/cache"),
+        Err(IndexError::BoundaryViolation {
+            reason: IndexPathRejection::InvalidCacheRoot,
+            ..
+        })
+    ));
 }

@@ -11,22 +11,26 @@
 //! modifies, or deletes any file or directory under `&BundleRoot` and never invokes
 //! `std::fs::hard_link`, `std::fs::set_permissions`, or `std::env` directly.
 
+use std::cmp::Ordering;
 use std::ffi::OsString;
 use std::fs::{self, DirEntry};
 use std::io;
 use std::path::{Component, Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use etcetera::app_strategy::{AppStrategy, AppStrategyArgs, choose_native_strategy};
 
 use crate::bundle::BundleRoot;
-use crate::core::{SearchDocument, sha256_hex};
+use crate::core::{SearchDocument, UtcTimestamp, sha256_hex};
 use crate::index::engine::{
-    SearchHit, SearchIndex, build_index_with_tokenizers, open_index, open_index_with_tokenizers,
+    SearchHit, SearchIndex, build_index_with_context, open_index, open_index_with_tokenizers,
     read_index_metadata,
 };
 use crate::index::error::{IndexError, IndexPathRejection};
-use crate::index::metadata::{IndexMetadata, IndexState, compare_freshness};
+use crate::index::metadata::{INDEX_SCHEMA_VERSION, IndexMetadata, IndexState, compare_freshness};
 use crate::index::tokenizer::SearchTokenizers;
+
+const NANOS_PER_SECOND: u32 = 1_000_000_000;
 
 /// Length in lowercase hexadecimal characters of a derived `<bundle-key>` (`16` hex characters,
 /// representing the leading 64 bits of the SHA-256 digest of the canonical bundle root path).
@@ -97,14 +101,7 @@ impl IndexDirectory {
     /// existing component is not a directory, or [`IndexError::Io`] on filesystem inspection
     /// failure.
     pub fn for_bundle(root: &BundleRoot) -> Result<Self, IndexError> {
-        let strategy = choose_native_strategy(AppStrategyArgs {
-            top_level_domain: APP_TOP_LEVEL_DOMAIN.to_owned(),
-            author: APP_AUTHOR.to_owned(),
-            app_name: APP_NAME.to_owned(),
-        })
-        .map_err(|source| IndexError::CacheDirUnavailable { source })?;
-
-        let cache_dir = strategy.cache_dir();
+        let cache_dir = resolve_platform_cache_dir()?;
         Self::new_in(&cache_dir, root)
     }
 
@@ -265,9 +262,28 @@ impl IndexDirectory {
     /// Returns [`IndexError`] when containment verification fails, the cache or index directory
     /// cannot be created or written, tokenizer initialization fails, or Tantivy indexing fails.
     pub fn build(&self, documents: &[SearchDocument]) -> Result<IndexMetadata, IndexError> {
+        let built_at = current_utc_timestamp_io(&self.path)?;
+        self.build_at(documents, built_at)
+    }
+
+    /// Creates or replaces the per-bundle Tantivy index for `documents`, recording `built_at` as
+    /// the last-built UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`) and `&BundleRoot`'s canonical path in
+    /// `okfq-index-meta.json` (`docs/behaviors/build-index.md`).
+    ///
+    /// Never creates, modifies, or deletes any file or directory under `&BundleRoot`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IndexError`] when containment verification fails, the cache or index directory
+    /// cannot be created or written, tokenizer initialization fails, or Tantivy indexing fails.
+    pub fn build_at(
+        &self,
+        documents: &[SearchDocument],
+        built_at: UtcTimestamp,
+    ) -> Result<IndexMetadata, IndexError> {
         self.validate_boundary_readonly()?;
         let tokenizers = SearchTokenizers::new()?;
-        self.build_with_tokenizers(documents, &tokenizers)
+        self.build_with_tokenizers_at(documents, &tokenizers, built_at)
     }
 
     /// Creates or replaces the per-bundle Tantivy index for `documents` reusing caller-supplied
@@ -285,8 +301,33 @@ impl IndexDirectory {
         documents: &[SearchDocument],
         tokenizers: &SearchTokenizers,
     ) -> Result<IndexMetadata, IndexError> {
+        let built_at = current_utc_timestamp_io(&self.path)?;
+        self.build_with_tokenizers_at(documents, tokenizers, built_at)
+    }
+
+    /// Creates or replaces the per-bundle Tantivy index for `documents` reusing caller-supplied
+    /// `tokenizers` and recording explicit `built_at` UTC timestamp in `okfq-index-meta.json`.
+    ///
+    /// Never creates, modifies, or deletes any file or directory under `&BundleRoot`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IndexError`] when containment verification fails, the cache or index directory
+    /// cannot be created or cleared, or Tantivy indexing fails.
+    pub fn build_with_tokenizers_at(
+        &self,
+        documents: &[SearchDocument],
+        tokenizers: &SearchTokenizers,
+        built_at: UtcTimestamp,
+    ) -> Result<IndexMetadata, IndexError> {
         let canonical_dir = self.prepare_writable_index_dir()?;
-        build_index_with_tokenizers(&canonical_dir, documents, tokenizers)
+        build_index_with_context(
+            &canonical_dir,
+            documents,
+            tokenizers,
+            Some(&self.bundle_canonical_path),
+            Some(built_at),
+        )
     }
 
     /// Synchronizes this per-bundle index directory against `documents` using the freshness rule
@@ -318,7 +359,7 @@ impl IndexDirectory {
                 Ok((metadata, IndexState::Built))
             }
             Ok(Some(metadata)) => {
-                if force || compare_freshness(&metadata, documents).is_stale() {
+                if force || !self.is_metadata_fresh(&metadata, documents) {
                     let rebuilt = self.build(documents)?;
                     Ok((rebuilt, IndexState::Rebuilt))
                 } else {
@@ -327,6 +368,40 @@ impl IndexDirectory {
             }
             Err(error) if error.is_rebuildable() => {
                 let rebuilt = self.build(documents)?;
+                Ok((rebuilt, IndexState::Rebuilt))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Synchronizes this per-bundle index directory against `documents` like [`Self::sync`],
+    /// recording explicit `built_at` UTC timestamp whenever a build or rebuild occurs.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IndexError`] when containment verification fails, the cache or index directory is
+    /// inaccessible or unwritable when building/rebuilding, or Tantivy indexing fails.
+    pub fn sync_at(
+        &self,
+        documents: &[SearchDocument],
+        force: bool,
+        built_at: UtcTimestamp,
+    ) -> Result<(IndexMetadata, IndexState), IndexError> {
+        match self.read_metadata() {
+            Ok(None) => {
+                let metadata = self.build_at(documents, built_at)?;
+                Ok((metadata, IndexState::Built))
+            }
+            Ok(Some(metadata)) => {
+                if force || !self.is_metadata_fresh(&metadata, documents) {
+                    let rebuilt = self.build_at(documents, built_at)?;
+                    Ok((rebuilt, IndexState::Rebuilt))
+                } else {
+                    Ok((metadata, IndexState::UpToDate))
+                }
+            }
+            Err(error) if error.is_rebuildable() => {
+                let rebuilt = self.build_at(documents, built_at)?;
                 Ok((rebuilt, IndexState::Rebuilt))
             }
             Err(error) => Err(error),
@@ -352,7 +427,26 @@ impl IndexDirectory {
     ) -> Result<(SearchIndex, IndexState), IndexError> {
         let plan = self.plan_auto_refresh(documents)?;
         let tokenizers = SearchTokenizers::new()?;
-        self.execute_auto_refresh(plan, documents, &tokenizers)
+        self.execute_auto_refresh(plan, documents, &tokenizers, None)
+    }
+
+    /// Opens or automatically builds/rebuilds this per-bundle search index like
+    /// [`Self::open_or_build`], recording explicit `built_at` UTC timestamp whenever a build or
+    /// rebuild occurs.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IndexError`] when containment verification fails, the cache or index directory is
+    /// inaccessible or unwritable when building/rebuilding, tokenizer initialization fails, or
+    /// Tantivy indexing/opening fails.
+    pub fn open_or_build_at(
+        &self,
+        documents: &[SearchDocument],
+        built_at: UtcTimestamp,
+    ) -> Result<(SearchIndex, IndexState), IndexError> {
+        let plan = self.plan_auto_refresh(documents)?;
+        let tokenizers = SearchTokenizers::new()?;
+        self.execute_auto_refresh(plan, documents, &tokenizers, Some(built_at))
     }
 
     /// Opens or automatically builds/rebuilds this per-bundle search index like
@@ -369,7 +463,32 @@ impl IndexDirectory {
         tokenizers: &SearchTokenizers,
     ) -> Result<(SearchIndex, IndexState), IndexError> {
         let plan = self.plan_auto_refresh(documents)?;
-        self.execute_auto_refresh(plan, documents, tokenizers)
+        self.execute_auto_refresh(plan, documents, tokenizers, None)
+    }
+
+    /// Opens or automatically builds/rebuilds this per-bundle search index reusing caller-supplied
+    /// `tokenizers` and recording explicit `built_at` UTC timestamp whenever a build or rebuild
+    /// occurs.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IndexError`] when containment verification fails, the cache or index directory is
+    /// inaccessible or unwritable when building/rebuilding, or Tantivy indexing/opening fails.
+    pub fn open_or_build_with_tokenizers_at(
+        &self,
+        documents: &[SearchDocument],
+        tokenizers: &SearchTokenizers,
+        built_at: UtcTimestamp,
+    ) -> Result<(SearchIndex, IndexState), IndexError> {
+        let plan = self.plan_auto_refresh(documents)?;
+        self.execute_auto_refresh(plan, documents, tokenizers, Some(built_at))
+    }
+
+    fn is_metadata_fresh(&self, metadata: &IndexMetadata, documents: &[SearchDocument]) -> bool {
+        let expected_bundle_path = self.bundle_canonical_path.to_string_lossy();
+        compare_freshness(metadata, documents).is_up_to_date()
+            && metadata.bundle_path.as_deref() == Some(expected_bundle_path.as_ref())
+            && metadata.built_at.is_some()
     }
 
     fn plan_auto_refresh(
@@ -379,7 +498,7 @@ impl IndexDirectory {
         match self.read_metadata() {
             Ok(None) => Ok(AutoRefreshPlan::Build),
             Ok(Some(metadata)) => {
-                if compare_freshness(&metadata, documents).is_stale() {
+                if !self.is_metadata_fresh(&metadata, documents) {
                     Ok(AutoRefreshPlan::Rebuild)
                 } else {
                     Ok(AutoRefreshPlan::OpenExisting)
@@ -395,27 +514,36 @@ impl IndexDirectory {
         plan: AutoRefreshPlan,
         documents: &[SearchDocument],
         tokenizers: &SearchTokenizers,
+        explicit_built_at: Option<UtcTimestamp>,
     ) -> Result<(SearchIndex, IndexState), IndexError> {
+        let build_with = |this: &Self| -> Result<IndexMetadata, IndexError> {
+            let built_at = match explicit_built_at {
+                Some(ts) => ts,
+                None => current_utc_timestamp_io(&this.path)?,
+            };
+            this.build_with_tokenizers_at(documents, tokenizers, built_at)
+        };
+
         match plan {
             AutoRefreshPlan::Build => {
-                let _metadata = self.build_with_tokenizers(documents, tokenizers)?;
+                let _metadata = build_with(self)?;
                 let index = self.open_just_built(tokenizers)?;
                 Ok((index, IndexState::Built))
             }
             AutoRefreshPlan::Rebuild => {
-                let _metadata = self.build_with_tokenizers(documents, tokenizers)?;
+                let _metadata = build_with(self)?;
                 let index = self.open_just_built(tokenizers)?;
                 Ok((index, IndexState::Rebuilt))
             }
             AutoRefreshPlan::OpenExisting => match self.open_with_tokenizers(tokenizers) {
                 Ok(Some(index)) => Ok((index, IndexState::UpToDate)),
                 Ok(None) => {
-                    let _metadata = self.build_with_tokenizers(documents, tokenizers)?;
+                    let _metadata = build_with(self)?;
                     let index = self.open_just_built(tokenizers)?;
                     Ok((index, IndexState::Built))
                 }
                 Err(error) if error.is_rebuildable() => {
-                    let _metadata = self.build_with_tokenizers(documents, tokenizers)?;
+                    let _metadata = build_with(self)?;
                     let index = self.open_just_built(tokenizers)?;
                     Ok((index, IndexState::Rebuilt))
                 }
@@ -553,6 +681,557 @@ impl IndexDirectory {
         clear_verified_directory_contents(&canonical_index_dir, &self.path)?;
 
         Ok(canonical_index_dir)
+    }
+}
+
+/// Summary of one per-bundle search index directory under `<cache_dir>/index/` returned by
+/// [`IndexCache::list_indexes`] and [`IndexCache::prune_indexes`]
+/// (`docs/behaviors/build-index.md`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CachedIndexEntry {
+    /// Canonical absolute bundle root path recorded in `okfq-index-meta.json`, or `None` when
+    /// metadata is unreadable, corrupt, missing, or from an older schema version lacking a
+    /// recorded bundle path.
+    pub bundle: Option<String>,
+    /// Directory name (`<bundle-key>`) directly under `<cache_dir>/index/`.
+    pub bundle_key: String,
+    /// Last-built UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`) recorded in `okfq-index-meta.json`, or
+    /// `None` when unavailable.
+    pub built_at: Option<String>,
+    /// Number of indexed concepts recorded in `okfq-index-meta.json`, or `None` when metadata is
+    /// unreadable, corrupt, or missing.
+    pub concepts: Option<usize>,
+}
+
+impl CachedIndexEntry {
+    /// Compares two cached index entries in deterministic listing/pruning order: entries with a
+    /// recorded canonical bundle path first in ascending Unicode code point order (ties broken by
+    /// ascending `bundle_key`), followed by entries lacking a recorded bundle path sorted by
+    /// ascending `bundle_key`.
+    #[must_use]
+    pub fn cmp_order(&self, other: &Self) -> Ordering {
+        self.bundle
+            .is_none()
+            .cmp(&other.bundle.is_none())
+            .then_with(|| {
+                self.bundle
+                    .as_deref()
+                    .unwrap_or("")
+                    .cmp(other.bundle.as_deref().unwrap_or(""))
+            })
+            .then_with(|| self.bundle_key.cmp(&other.bundle_key))
+    }
+}
+
+/// Outcome of [`IndexCache::prune_indexes`] separating removed and retained per-bundle index
+/// directories (`docs/behaviors/build-index.md`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PruneReport {
+    /// Per-bundle index directories removed because their recorded canonical bundle path no
+    /// longer existed on disk as a directory or their metadata was unreadable, corrupt, missing,
+    /// or from an incompatible schema version, sorted by [`CachedIndexEntry::cmp_order`].
+    pub pruned: Vec<CachedIndexEntry>,
+    /// Per-bundle index directories retained untouched because their recorded canonical bundle
+    /// path still exists on disk as a directory, sorted by [`CachedIndexEntry::cmp_order`].
+    pub kept: Vec<CachedIndexEntry>,
+}
+
+/// Validated application search-index cache root (`<cache_dir>/index/`) resolved via `etcetera`
+/// (`choose_native_strategy` `cache_dir()`) or an explicit caller-supplied cache directory
+/// (`docs/behaviors/build-index.md`, `docs/designs/bundle-root-path-isolation.md`).
+///
+/// - [`Self::for_platform`], [`Self::new_in`], and [`Self::list_indexes`] are strictly read-only
+///   and never create, modify, or delete any filesystem entry.
+/// - [`Self::prune_indexes`] deletes only verified non-symlink per-bundle index directories
+///   strictly contained inside `<cache_dir>/index/` whose recorded canonical bundle path no
+///   longer exists on disk as a directory or whose metadata cannot be read; direct non-directory
+///   files and symlinked `<cache_dir>/index/<key>` entries are skipped without following or
+///   deleting symlink targets, and no file or directory under any bundle root is ever modified.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IndexCache {
+    cache_dir: PathBuf,
+    index_root: PathBuf,
+}
+
+impl IndexCache {
+    /// Resolves the platform search-index cache root via `etcetera` (`choose_native_strategy`
+    /// `cache_dir()` joined with `index`).
+    ///
+    /// Strictly read-only: creates no directories on disk.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IndexError::CacheDirUnavailable`] when `etcetera` cannot determine the home
+    /// directory, [`IndexError::BoundaryViolation`] when `<cache_dir>` or `<cache_dir>/index`
+    /// violates symlink containment, [`IndexError::NotADirectory`] when an existing component is
+    /// not a directory, or [`IndexError::Io`] on filesystem inspection failure.
+    pub fn for_platform() -> Result<Self, IndexError> {
+        let cache_dir = resolve_platform_cache_dir()?;
+        Self::new_in(&cache_dir)
+    }
+
+    /// Resolves the search-index cache root under an explicit application `cache_root`
+    /// (`<cache_root>/index/`) without consulting ambient environment variables.
+    ///
+    /// Strictly read-only: creates no directories on disk.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IndexError::BoundaryViolation`] when `cache_root` is empty, relative, contains
+    /// `..`, or `<cache_root>/index` is a symbolic link or escapes containment;
+    /// [`IndexError::NotADirectory`] when an existing component is not a directory; or
+    /// [`IndexError::Io`] when existing paths cannot be inspected.
+    pub fn new_in(cache_root: impl AsRef<Path>) -> Result<Self, IndexError> {
+        let cache_dir = cache_root.as_ref().to_path_buf();
+        validate_cache_root_lexically(&cache_dir)?;
+        let index_root = cache_dir.join(INDEX_CACHE_SUBDIR);
+        let cache = Self {
+            cache_dir,
+            index_root,
+        };
+        cache.validate_existing_index_root_readonly().map(|_| ())?;
+        Ok(cache)
+    }
+
+    /// Returns the application cache directory path (`<cache_dir>`).
+    #[must_use]
+    pub fn cache_dir(&self) -> &Path {
+        self.cache_dir.as_path()
+    }
+
+    /// Returns the cache index parent directory path (`<cache_dir>/index`).
+    #[must_use]
+    pub fn index_root(&self) -> &Path {
+        self.index_root.as_path()
+    }
+
+    /// Lists all verified non-symlink per-bundle index directories under `<cache_dir>/index/`
+    /// strictly read-only, sorted by [`CachedIndexEntry::cmp_order`].
+    ///
+    /// Returns `Ok(vec![])` when `<cache_dir>` or `<cache_dir>/index/` does not exist or contains
+    /// zero per-bundle index directories. Direct non-directory files and symlinked `index/<key>`
+    /// entries are skipped without following or reading symlink targets.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IndexError`] when `<cache_dir>/index/` cannot be inspected or listed, or when a
+    /// real per-bundle index directory is unreadable or contains a forbidden internal symbolic
+    /// link.
+    pub fn list_indexes(&self) -> Result<Vec<CachedIndexEntry>, IndexError> {
+        let Some(canonical_index_root) = self.validate_existing_index_root_readonly()? else {
+            return Ok(Vec::new());
+        };
+        let inspected = self.inspect_entries(&canonical_index_root)?;
+        let mut entries: Vec<CachedIndexEntry> =
+            inspected.into_iter().map(|item| item.entry).collect();
+        entries.sort_by(CachedIndexEntry::cmp_order);
+        Ok(entries)
+    }
+
+    /// Deletes verified non-symlink per-bundle index directories strictly contained inside
+    /// `<cache_dir>/index/` whose recorded canonical bundle path no longer exists on disk as a
+    /// directory or whose metadata cannot be read or lacks a current-schema bundle path.
+    ///
+    /// Direct non-directory files and symlinked `index/<key>` entries are skipped without
+    /// following or deleting symlink targets. Indexes of existing bundles remain untouched, and
+    /// no file or directory under any bundle root is ever created, modified, or deleted.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IndexError`] when `<cache_dir>/index/` cannot be inspected or listed, when a
+    /// real per-bundle index directory contains a forbidden internal symbolic link (rejected
+    /// before any deletions occur), or when removing a verified stale index directory fails.
+    pub fn prune_indexes(&self) -> Result<PruneReport, IndexError> {
+        let Some(canonical_index_root) = self.validate_existing_index_root_readonly()? else {
+            return Ok(PruneReport {
+                pruned: Vec::new(),
+                kept: Vec::new(),
+            });
+        };
+
+        // Pass 1: inspect and containment-verify every real per-bundle index directory before
+        // deleting anything so an unexpected internal symlink rejects cleanly with zero partial
+        // deletions.
+        let inspected = self.inspect_entries(&canonical_index_root)?;
+
+        let mut pruned = Vec::new();
+        let mut kept = Vec::new();
+
+        for item in inspected {
+            let should_keep = match (&item.entry.bundle, item.schema_version) {
+                (Some(bundle_path_str), Some(version)) if version == INDEX_SCHEMA_VERSION => {
+                    let bundle_path = Path::new(bundle_path_str);
+                    if !bundle_path.is_absolute() {
+                        false
+                    } else {
+                        bundle_directory_exists_or_indeterminate(bundle_path)
+                    }
+                }
+                _ => false,
+            };
+
+            if should_keep {
+                kept.push(item.entry);
+            } else {
+                remove_verified_cached_index_dir(
+                    &canonical_index_root,
+                    &item.canonical_dir,
+                    &item.diagnostic_path,
+                    item.entry.bundle.as_deref(),
+                )?;
+                pruned.push(item.entry);
+            }
+        }
+
+        pruned.sort_by(CachedIndexEntry::cmp_order);
+        kept.sort_by(CachedIndexEntry::cmp_order);
+
+        Ok(PruneReport { pruned, kept })
+    }
+
+    fn validate_existing_index_root_readonly(&self) -> Result<Option<PathBuf>, IndexError> {
+        let canonical_cache_dir = match inspect_cache_root_state(&self.cache_dir)? {
+            CacheRootState::Existing { canonical } => canonical,
+            CacheRootState::Missing { .. } => return Ok(None),
+        };
+
+        let candidate = canonical_cache_dir.join(INDEX_CACHE_SUBDIR);
+        let metadata = match fs::symlink_metadata(&candidate) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(err) if err.kind() == io::ErrorKind::NotADirectory => {
+                return Err(IndexError::NotADirectory {
+                    path: self.index_root.clone(),
+                });
+            }
+            Err(source) => {
+                return Err(IndexError::Io {
+                    path: self.index_root.clone(),
+                    operation: "inspect index directory",
+                    source,
+                });
+            }
+        };
+
+        let file_type = metadata.file_type();
+        if file_type.is_symlink() {
+            return Err(classify_cache_symlink_rejection(
+                &candidate,
+                &self.index_root,
+                &canonical_cache_dir,
+            ));
+        }
+        if !file_type.is_dir() {
+            return Err(IndexError::NotADirectory {
+                path: self.index_root.clone(),
+            });
+        }
+
+        let canonical = fs::canonicalize(&candidate).map_err(|source| IndexError::Io {
+            path: self.index_root.clone(),
+            operation: "canonicalize index directory",
+            source,
+        })?;
+
+        if !canonical.starts_with(&canonical_cache_dir)
+            || canonical.parent() != Some(canonical_cache_dir.as_path())
+        {
+            return Err(IndexError::BoundaryViolation {
+                path: self.index_root.clone(),
+                reason: IndexPathRejection::EscapesCacheRoot,
+                source: None,
+            });
+        }
+
+        Ok(Some(canonical))
+    }
+
+    fn inspect_entries(
+        &self,
+        canonical_index_root: &Path,
+    ) -> Result<Vec<InspectedCachedIndex>, IndexError> {
+        let dir_entries = read_sorted_dir_entries(canonical_index_root, &self.index_root)?;
+        let mut results = Vec::new();
+
+        for dir_entry in dir_entries {
+            let entry_name = dir_entry.file_name();
+            let entry_path = dir_entry.path();
+            let entry_diagnostic = self.index_root.join(&entry_name);
+
+            let file_type = fs::symlink_metadata(&entry_path)
+                .map_err(|source| IndexError::Io {
+                    path: entry_diagnostic.clone(),
+                    operation: "inspect index entry",
+                    source,
+                })?
+                .file_type();
+
+            // Skip symlinked `index/<key>` entries and non-directory files (such as `.DS_Store`)
+            // without following, reading, or deleting symlink targets.
+            if file_type.is_symlink() || !file_type.is_dir() {
+                continue;
+            }
+
+            let canonical_dir = fs::canonicalize(&entry_path).map_err(|source| IndexError::Io {
+                path: entry_diagnostic.clone(),
+                operation: "canonicalize index directory",
+                source,
+            })?;
+
+            if !canonical_dir.starts_with(canonical_index_root)
+                || canonical_dir.parent() != Some(canonical_index_root)
+            {
+                return Err(IndexError::BoundaryViolation {
+                    path: entry_diagnostic,
+                    reason: IndexPathRejection::EscapesCacheRoot,
+                    source: None,
+                });
+            }
+
+            verify_cache_entries_contained(&canonical_dir, &canonical_dir, &entry_diagnostic)?;
+
+            let bundle_key = entry_name.to_string_lossy().into_owned();
+            let (entry, schema_version) = match read_index_metadata(&canonical_dir) {
+                Ok(Some(meta)) => (
+                    CachedIndexEntry {
+                        bundle: meta.bundle_path,
+                        bundle_key,
+                        built_at: meta.built_at,
+                        concepts: Some(meta.documents.len()),
+                    },
+                    Some(meta.schema_version),
+                ),
+                Ok(None) => (
+                    CachedIndexEntry {
+                        bundle: None,
+                        bundle_key,
+                        built_at: None,
+                        concepts: None,
+                    },
+                    None,
+                ),
+                Err(error) if error.is_rebuildable() => (
+                    CachedIndexEntry {
+                        bundle: None,
+                        bundle_key,
+                        built_at: None,
+                        concepts: None,
+                    },
+                    None,
+                ),
+                Err(error) => return Err(error),
+            };
+
+            results.push(InspectedCachedIndex {
+                canonical_dir,
+                diagnostic_path: entry_diagnostic,
+                entry,
+                schema_version,
+            });
+        }
+
+        Ok(results)
+    }
+}
+
+struct InspectedCachedIndex {
+    canonical_dir: PathBuf,
+    diagnostic_path: PathBuf,
+    entry: CachedIndexEntry,
+    schema_version: Option<u32>,
+}
+
+fn resolve_platform_cache_dir() -> Result<PathBuf, IndexError> {
+    let strategy = choose_native_strategy(AppStrategyArgs {
+        top_level_domain: APP_TOP_LEVEL_DOMAIN.to_owned(),
+        author: APP_AUTHOR.to_owned(),
+        app_name: APP_NAME.to_owned(),
+    })
+    .map_err(|source| IndexError::CacheDirUnavailable { source })?;
+    Ok(strategy.cache_dir())
+}
+
+fn current_utc_timestamp_io(diagnostic_path: &Path) -> Result<UtcTimestamp, IndexError> {
+    let invalid_clock = || IndexError::Io {
+        path: diagnostic_path.to_path_buf(),
+        operation: "read current UTC timestamp",
+        source: io::Error::new(
+            io::ErrorKind::InvalidData,
+            "system clock timestamp is outside representable UTC range",
+        ),
+    };
+    let time = SystemTime::now();
+    match time.duration_since(UNIX_EPOCH) {
+        Ok(duration) => {
+            let unix_seconds = i64::try_from(duration.as_secs()).map_err(|_| invalid_clock())?;
+            UtcTimestamp::from_unix_secs_nanos(unix_seconds, duration.subsec_nanos())
+                .ok_or_else(invalid_clock)
+        }
+        Err(before_epoch) => {
+            let delta = before_epoch.duration();
+            let secs = delta.as_secs();
+            let nanos = delta.subsec_nanos();
+            let (unix_i128, subsec_nanos) = if nanos == 0 {
+                (-i128::from(secs), 0)
+            } else {
+                let subsec_nanos = NANOS_PER_SECOND
+                    .checked_sub(nanos)
+                    .ok_or_else(invalid_clock)?;
+                (-(i128::from(secs) + 1), subsec_nanos)
+            };
+            let unix_seconds = i64::try_from(unix_i128).map_err(|_| invalid_clock())?;
+            UtcTimestamp::from_unix_secs_nanos(unix_seconds, subsec_nanos).ok_or_else(invalid_clock)
+        }
+    }
+}
+
+fn bundle_directory_exists_or_indeterminate(bundle_path: &Path) -> bool {
+    match fs::metadata(bundle_path) {
+        Ok(meta) => meta.is_dir(),
+        Err(err)
+            if matches!(
+                err.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            false
+        }
+        // Preserve the cached index when a transient or permission I/O error prevents proving
+        // that the bundle path no longer exists.
+        Err(_) => true,
+    }
+}
+
+fn remove_verified_cached_index_dir(
+    canonical_index_root: &Path,
+    canonical_entry_dir: &Path,
+    diagnostic_path: &Path,
+    recorded_bundle: Option<&str>,
+) -> Result<(), IndexError> {
+    let file_type = fs::symlink_metadata(canonical_entry_dir)
+        .map_err(|source| IndexError::Io {
+            path: diagnostic_path.to_path_buf(),
+            operation: "inspect index directory",
+            source,
+        })?
+        .file_type();
+
+    if file_type.is_symlink() {
+        return Err(classify_cache_symlink_rejection(
+            canonical_entry_dir,
+            diagnostic_path,
+            canonical_index_root,
+        ));
+    }
+    if !file_type.is_dir() {
+        return Err(IndexError::NotADirectory {
+            path: diagnostic_path.to_path_buf(),
+        });
+    }
+    if !canonical_entry_dir.starts_with(canonical_index_root)
+        || canonical_entry_dir.parent() != Some(canonical_index_root)
+    {
+        return Err(IndexError::BoundaryViolation {
+            path: diagnostic_path.to_path_buf(),
+            reason: IndexPathRejection::EscapesCacheRoot,
+            source: None,
+        });
+    }
+    if let Some(bundle_str) = recorded_bundle
+        && paths_overlap(canonical_entry_dir, Path::new(bundle_str))
+    {
+        return Err(IndexError::BoundaryViolation {
+            path: diagnostic_path.to_path_buf(),
+            reason: IndexPathRejection::OverlapsBundleRoot,
+            source: None,
+        });
+    }
+
+    clear_verified_directory_contents(canonical_entry_dir, diagnostic_path)?;
+    fs::remove_dir(canonical_entry_dir).map_err(|source| IndexError::Io {
+        path: diagnostic_path.to_path_buf(),
+        operation: "remove stale index directory",
+        source,
+    })
+}
+
+fn verify_cache_entries_contained(
+    canonical_index_dir: &Path,
+    current_dir: &Path,
+    diagnostic_dir: &Path,
+) -> Result<(), IndexError> {
+    let entries = read_sorted_dir_entries(current_dir, diagnostic_dir)?;
+
+    for entry in entries {
+        let entry_name = entry.file_name();
+        let entry_path = entry.path();
+        let entry_diagnostic = diagnostic_dir.join(&entry_name);
+
+        let file_type = fs::symlink_metadata(&entry_path)
+            .map_err(|source| IndexError::Io {
+                path: entry_diagnostic.clone(),
+                operation: "inspect index entry",
+                source,
+            })?
+            .file_type();
+
+        if file_type.is_symlink() {
+            return Err(classify_cache_symlink_rejection(
+                &entry_path,
+                &entry_diagnostic,
+                canonical_index_dir,
+            ));
+        }
+
+        let canonical_entry = fs::canonicalize(&entry_path).map_err(|source| IndexError::Io {
+            path: entry_diagnostic.clone(),
+            operation: "canonicalize index entry",
+            source,
+        })?;
+
+        if !canonical_entry.starts_with(canonical_index_dir) {
+            return Err(IndexError::BoundaryViolation {
+                path: entry_diagnostic,
+                reason: IndexPathRejection::EscapesCacheRoot,
+                source: None,
+            });
+        }
+
+        if file_type.is_dir() {
+            verify_cache_entries_contained(
+                canonical_index_dir,
+                &canonical_entry,
+                &entry_diagnostic,
+            )?;
+        }
+    }
+
+    Ok(())
+}
+
+fn classify_cache_symlink_rejection(
+    symlink_path: &Path,
+    diagnostic_path: &Path,
+    containment_root: &Path,
+) -> IndexError {
+    match fs::canonicalize(symlink_path) {
+        Err(source) => IndexError::BoundaryViolation {
+            path: diagnostic_path.to_path_buf(),
+            reason: IndexPathRejection::UnresolvableSymlink,
+            source: Some(source),
+        },
+        Ok(resolved) => {
+            let reason = if !resolved.starts_with(containment_root) {
+                IndexPathRejection::EscapesCacheRoot
+            } else {
+                IndexPathRejection::SymlinkNotAllowed
+            };
+            IndexError::BoundaryViolation {
+                path: diagnostic_path.to_path_buf(),
+                reason,
+                source: None,
+            }
+        }
     }
 }
 

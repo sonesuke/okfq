@@ -19,7 +19,7 @@ use tantivy::{
 
 use crate::core::{
     DEFAULT_SNIPPET_MAX_COLUMNS, INDEXED_FIELD_SPECS, MatchedField, MatchedTermSpan,
-    SearchDocument, SearchLanguage, select_snippet_with_fallback,
+    SearchDocument, SearchLanguage, UtcTimestamp, select_snippet_with_fallback,
 };
 use crate::index::directory::{ReadOnlyDirectory, clone_io_error, open_writable_directory};
 use crate::index::error::IndexError;
@@ -277,9 +277,27 @@ pub fn build_index_with_tokenizers(
     documents: &[SearchDocument],
     tokenizers: &SearchTokenizers,
 ) -> Result<IndexMetadata, IndexError> {
+    build_index_with_context(index_dir, documents, tokenizers, None, None)
+}
+
+/// Builds a fresh Tantivy search index in `index_dir`, recording optional canonical `bundle_path`
+/// and last-built UTC timestamp `built_at` in `okfq-index-meta.json`.
+pub(crate) fn build_index_with_context(
+    index_dir: &Path,
+    documents: &[SearchDocument],
+    tokenizers: &SearchTokenizers,
+    bundle_path: Option<&Path>,
+    built_at: Option<UtcTimestamp>,
+) -> Result<IndexMetadata, IndexError> {
     let mmap_dir = open_writable_directory(index_dir)?;
-    let (_index, metadata) =
-        build_index_in_directory(Box::new(mmap_dir), index_dir, documents, tokenizers)?;
+    let (_index, metadata) = build_index_in_directory(
+        Box::new(mmap_dir),
+        index_dir,
+        documents,
+        tokenizers,
+        bundle_path,
+        built_at,
+    )?;
     Ok(metadata)
 }
 
@@ -295,8 +313,14 @@ pub fn build_index_in_ram(
 ) -> Result<SearchIndex, IndexError> {
     let ram_dir = RamDirectory::create();
     let virtual_path = Path::new(IN_MEMORY_INDEX_PATH);
-    let (index, metadata) =
-        build_index_in_directory(Box::new(ram_dir), virtual_path, documents, tokenizers)?;
+    let (index, metadata) = build_index_in_directory(
+        Box::new(ram_dir),
+        virtual_path,
+        documents,
+        tokenizers,
+        None,
+        None,
+    )?;
     let schema =
         IndexSchema::from_existing(&index.schema(), virtual_path, Some(metadata.schema_version))?;
     let reader = index
@@ -403,6 +427,8 @@ fn build_index_in_directory(
     index_path: &Path,
     documents: &[SearchDocument],
     tokenizers: &SearchTokenizers,
+    bundle_path: Option<&Path>,
+    built_at: Option<UtcTimestamp>,
 ) -> Result<(Index, IndexMetadata), IndexError> {
     let tantivy_meta_exists = check_entry_exists(
         directory.as_ref(),
@@ -452,7 +478,7 @@ fn build_index_in_directory(
         .wait_merging_threads()
         .map_err(|source| map_tantivy_write_error(index_path, "finalize index merges", source))?;
 
-    let metadata = IndexMetadata::from_documents(documents);
+    let metadata = IndexMetadata::from_documents_with_context(documents, bundle_path, built_at);
     let metadata_bytes = metadata.to_json_bytes(index_path)?;
     index
         .directory()

@@ -10,8 +10,8 @@ use std::io::{self, Write};
 use std::path::Path;
 
 use okfq::{
-    DeadLinkFinding, IndexError, IndexState, LinksQueryError, OperationalError, SearchHit, TocNode,
-    TocQueryError, TypeCount, ValidationFinding,
+    CachedIndexEntry, DeadLinkFinding, IndexError, IndexState, LinksQueryError, OperationalError,
+    PruneReport, SearchHit, TocNode, TocQueryError, TypeCount, ValidationFinding,
 };
 use serde::Serialize;
 
@@ -177,6 +177,42 @@ struct IndexReport {
     indexed: usize,
     index_dir: String,
     rebuilt: bool,
+}
+
+#[derive(Serialize)]
+struct CachedIndexJsonEntry<'a> {
+    bundle: Option<&'a str>,
+    bundle_key: &'a str,
+    built_at: Option<&'a str>,
+    concepts: Option<usize>,
+}
+
+impl<'a> CachedIndexJsonEntry<'a> {
+    fn from_entry(entry: &'a CachedIndexEntry) -> Self {
+        Self {
+            bundle: entry.bundle.as_deref(),
+            bundle_key: entry.bundle_key.as_str(),
+            built_at: entry.built_at.as_deref(),
+            concepts: entry.concepts,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct IndexListReport<'a> {
+    schema: u32,
+    command: &'static str,
+    status: &'static str,
+    indexes: Vec<CachedIndexJsonEntry<'a>>,
+}
+
+#[derive(Serialize)]
+struct IndexPruneReport<'a> {
+    schema: u32,
+    command: &'static str,
+    status: &'static str,
+    pruned: Vec<CachedIndexJsonEntry<'a>>,
+    kept: Vec<CachedIndexJsonEntry<'a>>,
 }
 
 #[derive(Serialize)]
@@ -423,6 +459,42 @@ pub(crate) fn serialize_index(
         rebuilt,
     };
     serde_json::to_string(&report)
+}
+
+/// Serializes `okfq index --list --format json` stdout payload as compact single-line JSON.
+pub(crate) fn serialize_index_list(
+    entries: &[CachedIndexEntry],
+) -> Result<String, serde_json::Error> {
+    let report = IndexListReport {
+        schema: JSON_SCHEMA_VERSION,
+        command: "index",
+        status: STATUS_OK,
+        indexes: entries
+            .iter()
+            .map(CachedIndexJsonEntry::from_entry)
+            .collect(),
+    };
+    serde_json::to_string(&report)
+}
+
+/// Serializes `okfq index --prune --format json` stdout payload as compact single-line JSON.
+pub(crate) fn serialize_index_prune(report: &PruneReport) -> Result<String, serde_json::Error> {
+    let payload = IndexPruneReport {
+        schema: JSON_SCHEMA_VERSION,
+        command: "index",
+        status: STATUS_OK,
+        pruned: report
+            .pruned
+            .iter()
+            .map(CachedIndexJsonEntry::from_entry)
+            .collect(),
+        kept: report
+            .kept
+            .iter()
+            .map(CachedIndexJsonEntry::from_entry)
+            .collect(),
+    };
+    serde_json::to_string(&payload)
 }
 
 /// Serializes `okfq search --format json` stdout payload as compact single-line JSON with raw

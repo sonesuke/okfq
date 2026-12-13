@@ -9,9 +9,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use okfq::{
-    BUNDLE_KEY_HEX_LEN, BundleRoot, INDEX_CACHE_SUBDIR, INDEX_METADATA_FILENAME, IndexDirectory,
-    IndexError, IndexPathRejection, SearchTokenizers, compare_freshness, derive_bundle_key,
-    extract_search_document, extract_search_documents, load_bundle,
+    BUNDLE_KEY_HEX_LEN, BundleRoot, CURRENT_TOKENIZER_SIGNATURE, CachedIndexEntry,
+    INDEX_CACHE_SUBDIR, INDEX_METADATA_FILENAME, INDEX_SCHEMA_VERSION, IndexCache, IndexDirectory,
+    IndexError, IndexFreshness, IndexPathRejection, IndexState, SearchTokenizers, StaleReason,
+    UtcTimestamp, compare_freshness, derive_bundle_key, extract_search_document,
+    extract_search_documents, is_utc_rfc3339_seconds, load_bundle,
 };
 
 use crate::common::{TempDir, create_dir, fingerprint_tree, write_file};
@@ -1281,4 +1283,273 @@ fn cache_dir_unavailable_and_path_rejection_errors_expose_display_path_and_sourc
         assert!(rendered.contains("/tmp/example-index"));
         assert!(rendered.contains(&reason.to_string()));
     }
+}
+
+#[test]
+fn index_cache_list_and_prune_respect_symlink_boundaries_and_preserve_bundles_and_kept_indexes() {
+    let temp = TempDir::new("index-cache-list-prune-boundary");
+    let cache_root = temp.child("cache");
+    let bundle_z = temp.child("z-bundle");
+    let bundle_a = temp.child("a-bundle");
+    let bundle_file = temp.child("becomes-file");
+    populate_sample_bundle(&bundle_a);
+    write_file(
+        &bundle_z.join("only.md"),
+        "---\ntype: Concept\ntitle: Zeta\n---\n\nZeta content.\n",
+    );
+    write_file(
+        &bundle_file.join("one.md"),
+        "---\ntype: Concept\ntitle: Transient\n---\n\nTransient content.\n",
+    );
+
+    // 1. Empty cache: read-only, creates no directories.
+    let cache = IndexCache::new_in(&cache_root).expect("cache resolves");
+    assert!(cache.list_indexes().expect("empty list").is_empty());
+    let empty_prune = cache.prune_indexes().expect("empty prune");
+    assert!(empty_prune.pruned.is_empty());
+    assert!(empty_prune.kept.is_empty());
+    assert!(!cache_root.exists());
+
+    // 2. Build three indexes with deterministic timestamps and verify persisted v2 metadata.
+    let root_a = BundleRoot::new(&bundle_a).expect("root_a");
+    let root_z = BundleRoot::new(&bundle_z).expect("root_z");
+    let root_f = BundleRoot::new(&bundle_file).expect("root_f");
+    let dir_a = IndexDirectory::new_in(&cache_root, &root_a).expect("dir_a");
+    let dir_z = IndexDirectory::new_in(&cache_root, &root_z).expect("dir_z");
+    let dir_f = IndexDirectory::new_in(&cache_root, &root_f).expect("dir_f");
+
+    let docs_a = extract_search_documents(&load_bundle(&root_a).expect("load a"));
+    let docs_z = extract_search_documents(&load_bundle(&root_z).expect("load z"));
+    let docs_f = extract_search_documents(&load_bundle(&root_f).expect("load f"));
+    let ts_a = UtcTimestamp::from_utc_ymd_hms(2026, 12, 13, 12, 0, 0).expect("ts_a");
+    let ts_z = UtcTimestamp::from_utc_ymd_hms(2026, 12, 13, 13, 0, 0).expect("ts_z");
+    let ts_f = UtcTimestamp::from_utc_ymd_hms(2026, 12, 13, 14, 0, 0).expect("ts_f");
+
+    let meta_z = dir_z.build_at(&docs_z, ts_z).expect("build z");
+    let meta_a = dir_a.build_at(&docs_a, ts_a).expect("build a");
+    let meta_f = dir_f.build_at(&docs_f, ts_f).expect("build f");
+    assert_eq!(meta_a.schema_version, INDEX_SCHEMA_VERSION);
+    assert_eq!(
+        meta_a.bundle_path.as_deref(),
+        Some(root_a.canonical_path().to_string_lossy().as_ref())
+    );
+    assert_eq!(meta_a.built_at.as_deref(), Some("2026-12-13T12:00:00Z"));
+    assert!(
+        meta_z
+            .built_at
+            .as_deref()
+            .is_some_and(is_utc_rfc3339_seconds)
+    );
+    assert!(
+        meta_f
+            .built_at
+            .as_deref()
+            .is_some_and(is_utc_rfc3339_seconds)
+    );
+
+    // 3. Add a stray file and (on Unix) a symlinked `index/<key>` pointing outside the cache.
+    write_file(&cache.index_root().join(".DS_Store"), "finder noise\n");
+    let external_target = temp.child("external-do-not-delete");
+    write_file(&external_target.join("sentinel.txt"), "precious\n");
+    let external_before = fingerprint_tree(&external_target);
+
+    #[cfg(unix)]
+    let symlink_entry = {
+        let link = cache.index_root().join("deadbeefdeadbeef");
+        symlink(&external_target, &link);
+        link
+    };
+
+    // Listing sorts by canonical bundle path (`a-bundle`, `becomes-file`, `z-bundle`) and skips
+    // `.DS_Store` and the symlinked `index/<key>` entry.
+    let listed = cache.list_indexes().expect("list succeeds");
+    assert_eq!(
+        listed,
+        vec![
+            CachedIndexEntry {
+                bundle: Some(root_a.canonical_path().to_string_lossy().into_owned()),
+                bundle_key: dir_a.bundle_key().to_owned(),
+                built_at: Some("2026-12-13T12:00:00Z".to_owned()),
+                concepts: Some(2),
+            },
+            CachedIndexEntry {
+                bundle: Some(root_f.canonical_path().to_string_lossy().into_owned()),
+                bundle_key: dir_f.bundle_key().to_owned(),
+                built_at: Some("2026-12-13T14:00:00Z".to_owned()),
+                concepts: Some(1),
+            },
+            CachedIndexEntry {
+                bundle: Some(root_z.canonical_path().to_string_lossy().into_owned()),
+                bundle_key: dir_z.bundle_key().to_owned(),
+                built_at: Some("2026-12-13T13:00:00Z".to_owned()),
+                concepts: Some(1),
+            },
+        ]
+    );
+
+    // 4. Delete `bundle_z`, replace `bundle_file` with a regular file, snapshot `bundle_a` and
+    //    its index directory, then prune.
+    fs::remove_dir_all(&bundle_z).expect("remove bundle_z");
+    fs::remove_dir_all(&bundle_file).expect("remove bundle_file");
+    write_file(&bundle_file, "now a regular file\n");
+
+    let bundle_a_before = fingerprint_tree(&bundle_a);
+    let kept_index_before = fingerprint_tree(dir_a.path());
+
+    let report = cache.prune_indexes().expect("prune succeeds");
+    assert_eq!(report.kept.len(), 1);
+    assert_eq!(report.kept[0].bundle_key, dir_a.bundle_key());
+    assert_eq!(report.pruned.len(), 2);
+    assert_eq!(report.pruned[0].bundle_key, dir_f.bundle_key());
+    assert_eq!(report.pruned[1].bundle_key, dir_z.bundle_key());
+
+    assert!(!dir_z.path().exists());
+    assert!(!dir_f.path().exists());
+    assert!(dir_a.path().is_dir());
+    assert_eq!(fingerprint_tree(&bundle_a), bundle_a_before);
+    assert_eq!(fingerprint_tree(dir_a.path()), kept_index_before);
+    assert_eq!(fingerprint_tree(&external_target), external_before);
+    #[cfg(unix)]
+    assert!(
+        fs::symlink_metadata(&symlink_entry)
+            .expect("skipped symlink remains intact")
+            .file_type()
+            .is_symlink()
+    );
+
+    // 5. Internal symlink inside a real index directory is rejected before any deletions occur.
+    #[cfg(unix)]
+    {
+        let evil_dir = cache.index_root().join("badinternal00000");
+        create_dir(&evil_dir);
+        symlink(&external_target, &evil_dir.join("escape"));
+
+        let list_err = cache
+            .list_indexes()
+            .expect_err("internal symlink rejected on list");
+        assert!(matches!(
+            list_err,
+            IndexError::BoundaryViolation {
+                reason: IndexPathRejection::EscapesCacheRoot,
+                ..
+            }
+        ));
+        let prune_err = cache
+            .prune_indexes()
+            .expect_err("internal symlink rejected on prune");
+        assert!(matches!(
+            prune_err,
+            IndexError::BoundaryViolation {
+                reason: IndexPathRejection::EscapesCacheRoot,
+                ..
+            }
+        ));
+        assert_eq!(fingerprint_tree(&external_target), external_before);
+        assert_eq!(fingerprint_tree(dir_a.path()), kept_index_before);
+
+        // Clean up the evil entry and verify non-directory / symlinked `<cache>/index` rejection.
+        fs::remove_file(evil_dir.join("escape")).expect("remove link");
+        fs::remove_dir(&evil_dir).expect("remove evil_dir");
+
+        let link_cache_root = temp.child("symlink-index-root-cache");
+        create_dir(&link_cache_root);
+        symlink(&external_target, &link_cache_root.join(INDEX_CACHE_SUBDIR));
+        let link_err =
+            IndexCache::new_in(&link_cache_root).expect_err("symlinked index root rejected");
+        assert!(matches!(
+            link_err,
+            IndexError::BoundaryViolation {
+                reason: IndexPathRejection::EscapesCacheRoot,
+                ..
+            }
+        ));
+    }
+
+    let file_cache_root = temp.child("file-index-root-cache");
+    write_file(&file_cache_root.join(INDEX_CACHE_SUBDIR), "not a dir\n");
+    let file_err = IndexCache::new_in(&file_cache_root).expect_err("file index root rejected");
+    assert!(matches!(file_err, IndexError::NotADirectory { .. }));
+}
+
+#[test]
+fn index_directory_rebuilds_legacy_v1_schema_metadata_and_persists_v2_fields() {
+    let temp = TempDir::new("index-dir-legacy-v1");
+    let bundle_dir = temp.child("bundle");
+    let cache_root = temp.child("cache");
+    populate_sample_bundle(&bundle_dir);
+    let root = BundleRoot::new(&bundle_dir).expect("root validates");
+    let docs = extract_search_documents(&load_bundle(&root).expect("load bundle"));
+    let index_dir = IndexDirectory::new_in(&cache_root, &root).expect("index dir resolves");
+
+    let initial = index_dir.build(&docs).expect("build v2");
+    assert_eq!(initial.schema_version, INDEX_SCHEMA_VERSION);
+    assert_eq!(INDEX_SCHEMA_VERSION, 2);
+
+    // Overwrite metadata with authentic schema_version 1 JSON (no `bundle_path` or `built_at`).
+    let mut v1_docs_json = Vec::new();
+    for doc in &docs {
+        let mut entry = serde_json::Map::new();
+        entry.insert(
+            "path".to_owned(),
+            serde_json::Value::String(doc.path.clone()),
+        );
+        entry.insert("modified_time".to_owned(), serde_json::Value::Null);
+        entry.insert(
+            "content_hash".to_owned(),
+            serde_json::Value::String(doc.content_hash.clone()),
+        );
+        v1_docs_json.push(serde_json::Value::Object(entry));
+    }
+    let v1_json = serde_json::json!({
+        "schema_version": 1,
+        "tokenizer_signature": CURRENT_TOKENIZER_SIGNATURE,
+        "documents": v1_docs_json,
+    })
+    .to_string();
+    write_file(
+        &index_dir.path().join(INDEX_METADATA_FILENAME),
+        format!("{v1_json}\n"),
+    );
+
+    let parsed_v1 = index_dir
+        .read_metadata()
+        .expect("v1 metadata parses")
+        .expect("v1 metadata present");
+    assert_eq!(parsed_v1.schema_version, 1);
+    assert_eq!(
+        compare_freshness(&parsed_v1, &docs),
+        IndexFreshness::Stale(StaleReason::SchemaVersionMismatch {
+            expected: INDEX_SCHEMA_VERSION,
+            found: 1,
+        })
+    );
+
+    let (rebuilt_meta, sync_state) = index_dir.sync(&docs, false).expect("sync rebuilds v1");
+    assert_eq!(sync_state, IndexState::Rebuilt);
+    assert_eq!(rebuilt_meta.schema_version, INDEX_SCHEMA_VERSION);
+    assert_eq!(
+        rebuilt_meta.bundle_path.as_deref(),
+        Some(root.canonical_path().to_string_lossy().as_ref())
+    );
+    assert!(
+        rebuilt_meta
+            .built_at
+            .as_deref()
+            .is_some_and(is_utc_rfc3339_seconds)
+    );
+
+    // Also verify `open_or_build` automatically upgrades a v1 index.
+    write_file(
+        &index_dir.path().join(INDEX_METADATA_FILENAME),
+        format!("{v1_json}\n"),
+    );
+    let (opened, search_state) = index_dir
+        .open_or_build(&docs)
+        .expect("open_or_build rebuilds v1");
+    assert_eq!(search_state, IndexState::Rebuilt);
+    assert_eq!(opened.metadata().schema_version, INDEX_SCHEMA_VERSION);
+    assert_eq!(
+        opened.metadata().bundle_path.as_deref(),
+        Some(root.canonical_path().to_string_lossy().as_ref())
+    );
 }
