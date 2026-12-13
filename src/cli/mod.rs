@@ -1,11 +1,11 @@
-//! Thin CLI adapter wiring `okfq deadlinks [--bundle <path> | <bundle>] [--quiet]`,
-//! `okfq validate [--bundle <path> | <bundle>] [--strict] [--quiet]`,
-//! `okfq format [--bundle <path> | <bundle>] [--check] [--quiet]`,
-//! `okfq find [--bundle <path> | <bundle>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale] [--list-types] [--quiet]`,
-//! `okfq links [--bundle <path>] <concept> [--depth <n>] [--direction <dir>] [--edge <kind>] [--quiet]`,
-//! `okfq toc [--bundle <path>] [<subdir>] [--depth <n>] [--quiet]`,
-//! `okfq index [--bundle <path> | <bundle>] [--force] [--quiet]`,
-//! `okfq search [--bundle <path> | <bundle>] <query> [--limit <n>] [--quiet]`,
+//! Thin CLI adapter wiring `okfq deadlinks [--bundle <path> | <bundle>] [--quiet] [--format <fmt>]`,
+//! `okfq validate [--bundle <path> | <bundle>] [--strict] [--quiet] [--format <fmt>]`,
+//! `okfq format [--bundle <path> | <bundle>] [--check] [--quiet] [--format <fmt>]`,
+//! `okfq find [--bundle <path> | <bundle>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale] [--list-types] [--quiet] [--format <fmt>]`,
+//! `okfq links [--bundle <path>] <concept> [--depth <n>] [--direction <dir>] [--edge <kind>] [--quiet] [--format <fmt>]`,
+//! `okfq toc [--bundle <path>] [<subdir>] [--depth <n>] [--quiet] [--format <fmt>]`,
+//! `okfq index [--bundle <path> | <bundle>] [--force] [--quiet] [--format <fmt>]`,
+//! `okfq search [--bundle <path> | <bundle>] <query> [--limit <n>] [--quiet] [--format <fmt>]`,
 //! `okfq help [<subcommand>]` / `--help` / `-h`,
 //! and `okfq version` / `--version` / `-V`
 //! to `okfq::bundle`, `okfq::core`, and `okfq::index`.
@@ -18,14 +18,17 @@
 //! `std::time::SystemTime::now()`, delegating read-only bundle loading, pure core checking /
 //! formatting / filtering / graph traversal / TOC rendering / search-document extraction, scoped
 //! bundle-confined writing (solely in `format` write mode), and per-bundle index building/reading
-//! (solely via `okfq::index`) to the library, formatting output to standard output and
-//! summaries/notices/errors to standard error (suppressing summaries, `note:` hints, and
-//! stale-index notices when `--quiet` is active), and mapping outcomes to exit statuses `0`, `1`,
-//! and `2` without panicking.
+//! (solely via `okfq::index`) to the library, formatting text or compact JSON (`--format json`)
+//! output to standard output and summaries/notices/errors (or structured JSON error objects on
+//! exit `2` in JSON mode) to standard error (suppressing summaries, `note:` hints, and stale-index
+//! notices when `--quiet` is active), and mapping outcomes to exit statuses `0`, `1`, and `2`
+//! without panicking.
 
 mod args;
 mod help;
+mod json;
 
+use std::collections::BTreeSet;
 use std::env;
 use std::error::Error;
 use std::ffi::OsString;
@@ -46,7 +49,7 @@ use okfq::{
     traverse_links, validate_bundle,
 };
 
-use crate::cli::args::{Command, USAGE_HINT, UsageError, parse_args};
+use crate::cli::args::{Command, OutputFormat, USAGE_HINT, UsageError, parse_args_with_context};
 use crate::cli::help::render_help;
 
 const NANOS_PER_SECOND: u32 = 1_000_000_000;
@@ -78,8 +81,8 @@ pub const EXIT_FINDINGS: u8 = 1;
 pub const EXIT_OPERATIONAL_ERROR: u8 = 2;
 
 /// Typed formatting finding emitted to standard output by `okfq format` (`REQ-FMT-06`,
-/// `REQ-FMT-08`).
-enum FormatFinding {
+/// `REQ-FMT-08`, `REQ-FMT-10`).
+pub(crate) enum FormatFinding {
     /// An in-bundle `.md` file that differs from its formatted output (reported in `--check` mode).
     Unformatted(FormatCheckFinding),
     /// An in-bundle `.md` file with invalid/duplicate-key YAML or illegal reserved-file
@@ -173,21 +176,31 @@ impl IndexOutcome {
     }
 }
 
-/// Single `<bundle-relative-path>: <snippet>` line emitted by `okfq search`
-/// (`docs/behaviors/search.md`).
-struct SearchHitLine(SearchHit);
+/// Single `<bundle-relative-path>: <snippet>` line emitted by `okfq search` in text mode,
+/// replacing `:` inside `<snippet>` with `\:` so consumers can split on the first unescaped `:`
+/// (`docs/behaviors/search.md`, `REQ-SRCH-04`).
+struct SearchHitLine<'a>(&'a SearchHit);
 
-impl fmt::Display for SearchHitLine {
+impl fmt::Display for SearchHitLine<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}: {}", self.0.path, self.0.snippet)
+        write!(
+            f,
+            "{}: {}",
+            self.0.path,
+            escape_search_snippet(&self.0.snippet)
+        )
     }
 }
 
-/// Single `<type>\t<count>` line rendered to stdout by `okfq find --list-types`
-/// (`docs/behaviors/find.md`, `REQ-FIND-08`).
-struct TypeCountLine(TypeCount);
+fn escape_search_snippet(snippet: &str) -> String {
+    snippet.replace(':', "\\:")
+}
 
-impl fmt::Display for TypeCountLine {
+/// Single `<type>\t<count>` line rendered to stdout by `okfq find --list-types` in text mode
+/// (`docs/behaviors/find.md`, `REQ-FIND-08`).
+struct TypeCountLine<'a>(&'a TypeCount);
+
+impl fmt::Display for TypeCountLine<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}\t{}", self.0.concept_type, self.0.count)
     }
@@ -217,55 +230,86 @@ impl fmt::Display for AbsentFilterNote {
 }
 
 /// Structured stdout payload for `okfq find`, kept distinct from stderr notes so pipelines and
-/// future structured output modes (such as `--format json`) keep stdout parseable.
+/// `--format json` keep stdout cleanly parseable.
 enum FindOutput {
     Paths(Vec<String>),
-    TypeCounts(Vec<TypeCountLine>),
+    TypeCounts(Vec<TypeCount>),
+}
+
+/// Typed result of executing `okfq search` (`docs/behaviors/search.md`).
+struct SearchOutcome {
+    bundle: PathBuf,
+    hits: Vec<SearchHit>,
+    stale: bool,
+    bundle_key: String,
+    quiet: bool,
+    format: OutputFormat,
 }
 
 /// Typed result of executing a parsed CLI subcommand.
 enum CommandOutcome {
     Deadlinks {
+        bundle: PathBuf,
         findings: Vec<DeadLinkFinding>,
         concept_count: usize,
         quiet: bool,
+        format: OutputFormat,
     },
     Validate {
+        bundle: PathBuf,
         findings: Vec<ValidationFinding>,
         concept_count: usize,
         strict: bool,
         quiet: bool,
+        format: OutputFormat,
     },
     Format {
+        bundle: PathBuf,
+        changed: Vec<String>,
+        unchanged: Vec<String>,
+        invalid: Vec<String>,
         findings: Vec<FormatFinding>,
         summary: FormatSummary,
         quiet: bool,
+        format: OutputFormat,
     },
     Find {
+        bundle: PathBuf,
         output: FindOutput,
         notes: Vec<AbsentFilterNote>,
         quiet: bool,
+        format: OutputFormat,
     },
     Links {
+        bundle: PathBuf,
         paths: Vec<String>,
         quiet: bool,
+        format: OutputFormat,
     },
     Toc {
-        rendered: String,
+        bundle: PathBuf,
+        nodes: Vec<TocNode>,
         concept_count: usize,
         quiet: bool,
+        format: OutputFormat,
     },
     Index {
+        bundle: PathBuf,
         outcome: IndexOutcome,
         quiet: bool,
+        format: OutputFormat,
     },
-    Search {
-        hits: Vec<SearchHitLine>,
-        stale: bool,
-        quiet: bool,
-    },
+    Search(SearchOutcome),
     Help(&'static str),
     Version(&'static str),
+}
+
+/// Operational or CLI usage failure paired with the active command and output format so stderr
+/// rendering can emit a structured JSON error object in `--format json` mode.
+struct CliFailure {
+    command: Option<&'static str>,
+    format: OutputFormat,
+    error: CliError,
 }
 
 /// Validated bundle root and in-memory snapshot loaded for one CLI invocation.
@@ -277,7 +321,7 @@ struct LoadedBundle {
 
 /// Operational failure while converting the host system clock into a [`UtcTimestamp`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SystemClockError {
+pub(crate) enum SystemClockError {
     /// System clock value lies outside the representable UTC timestamp range.
     OutOfRange,
 }
@@ -296,7 +340,7 @@ impl Error for SystemClockError {}
 
 /// Operational or CLI usage failure surfaced by the thin CLI adapter (exit status `2`).
 #[derive(Debug)]
-enum CliError {
+pub(crate) enum CliError {
     /// Invalid CLI invocation.
     Usage(UsageError),
     /// Invalid `find` filter query arguments (`docs/behaviors/find.md`, `REQ-FIND-06`).
@@ -466,45 +510,75 @@ where
 {
     let outcome = match execute(args, get_cwd, get_now, resolve_index_dir) {
         Ok(outcome) => outcome,
-        Err(error) => {
-            writeln!(stderr, "{error}")?;
-            stderr.flush()?;
+        Err(failure) => {
+            match (failure.format, failure.command) {
+                (OutputFormat::Json, Some(command)) => {
+                    json::write_cli_error(command, &failure.error, stderr)?;
+                }
+                _ => {
+                    writeln!(stderr, "{}", failure.error)?;
+                    stderr.flush()?;
+                }
+            }
             return Ok(ExitCode::from(EXIT_OPERATIONAL_ERROR));
         }
     };
 
     match outcome {
         CommandOutcome::Deadlinks {
+            bundle,
             findings,
             concept_count,
             quiet,
+            format,
         } => {
             let summary = format!(
                 "okfq deadlinks: {concept_count} concepts, {} dead links",
                 findings.len()
             );
-            emit_lines_with_summary(
-                &findings,
-                EXIT_FINDINGS,
-                "findings",
-                &summary,
-                quiet,
-                stdout,
-                stderr,
-            )
+            match format {
+                OutputFormat::Text => emit_lines_with_summary(
+                    &findings,
+                    EXIT_FINDINGS,
+                    "findings",
+                    &summary,
+                    quiet,
+                    stdout,
+                    stderr,
+                ),
+                OutputFormat::Json => {
+                    let exit_code = if findings.is_empty() {
+                        EXIT_OK
+                    } else {
+                        EXIT_FINDINGS
+                    };
+                    emit_json_with_summary(
+                        "deadlinks",
+                        json::serialize_deadlinks(&bundle, &findings),
+                        exit_code,
+                        &summary,
+                        quiet,
+                        stdout,
+                        stderr,
+                    )
+                }
+            }
         }
         CommandOutcome::Validate {
+            bundle,
             findings,
             concept_count,
             strict,
             quiet,
+            format,
         } => {
             let error_count = findings.iter().filter(|finding| finding.is_error()).count();
             let warning_count = findings
                 .iter()
                 .filter(|finding| finding.is_warning())
                 .count();
-            let exit_code = if error_count > 0 || (strict && warning_count > 0) {
+            let has_blocking_findings = error_count > 0 || (strict && warning_count > 0);
+            let exit_code = if has_blocking_findings {
                 EXIT_FINDINGS
             } else {
                 EXIT_OK
@@ -518,73 +592,162 @@ where
                     "okfq validate: {concept_count} concepts, {error_count} errors, {warning_count} warnings"
                 )
             };
-            emit_lines_with_summary(
-                &findings, exit_code, "findings", &summary, quiet, stdout, stderr,
-            )
+            match format {
+                OutputFormat::Text => emit_lines_with_summary(
+                    &findings, exit_code, "findings", &summary, quiet, stdout, stderr,
+                ),
+                OutputFormat::Json => emit_json_with_summary(
+                    "validate",
+                    json::serialize_validate(&bundle, &findings, has_blocking_findings),
+                    exit_code,
+                    &summary,
+                    quiet,
+                    stdout,
+                    stderr,
+                ),
+            }
         }
         CommandOutcome::Format {
+            bundle,
+            changed,
+            unchanged,
+            invalid,
             findings,
             summary,
             quiet,
+            format,
         } => {
             let summary_line = summary.to_string();
-            emit_lines_with_summary(
-                &findings,
-                EXIT_FINDINGS,
-                "findings",
-                &summary_line,
-                quiet,
-                stdout,
-                stderr,
-            )
+            match format {
+                OutputFormat::Text => emit_lines_with_summary(
+                    &findings,
+                    EXIT_FINDINGS,
+                    "findings",
+                    &summary_line,
+                    quiet,
+                    stdout,
+                    stderr,
+                ),
+                OutputFormat::Json => {
+                    let exit_code = if findings.is_empty() {
+                        EXIT_OK
+                    } else {
+                        EXIT_FINDINGS
+                    };
+                    emit_json_with_summary(
+                        "format",
+                        json::serialize_format(&bundle, &changed, &unchanged, &invalid, &findings),
+                        exit_code,
+                        &summary_line,
+                        quiet,
+                        stdout,
+                        stderr,
+                    )
+                }
+            }
         }
         CommandOutcome::Find {
+            bundle,
             output,
             notes,
             quiet,
-        } => emit_find_results(&output, &notes, quiet, stdout, stderr),
-        CommandOutcome::Links { paths, quiet } => {
+            format,
+        } => emit_find_results(&bundle, &output, &notes, quiet, format, stdout, stderr),
+        CommandOutcome::Links {
+            bundle,
+            paths,
+            quiet,
+            format,
+        } => {
             let summary = format!("okfq links: {} results", paths.len());
-            emit_lines_with_summary(
-                &paths,
-                EXIT_OK,
-                "concept paths",
-                &summary,
-                quiet,
-                stdout,
-                stderr,
-            )
+            match format {
+                OutputFormat::Text => emit_lines_with_summary(
+                    &paths,
+                    EXIT_OK,
+                    "concept paths",
+                    &summary,
+                    quiet,
+                    stdout,
+                    stderr,
+                ),
+                OutputFormat::Json => emit_json_with_summary(
+                    "links",
+                    json::serialize_links(&bundle, &paths),
+                    EXIT_OK,
+                    &summary,
+                    quiet,
+                    stdout,
+                    stderr,
+                ),
+            }
         }
         CommandOutcome::Toc {
-            rendered,
+            bundle,
+            nodes,
             concept_count,
             quiet,
+            format,
         } => {
             let summary = format!("okfq toc: {concept_count} concepts");
-            emit_text_with_summary(
-                &rendered,
-                "table of contents",
-                &summary,
-                quiet,
-                stdout,
-                stderr,
-            )
+            match format {
+                OutputFormat::Text => {
+                    let rendered = render_toc(&nodes);
+                    emit_text_with_summary(
+                        &rendered,
+                        "table of contents",
+                        &summary,
+                        quiet,
+                        stdout,
+                        stderr,
+                    )
+                }
+                OutputFormat::Json => emit_json_with_summary(
+                    "toc",
+                    json::serialize_toc(&bundle, &nodes),
+                    EXIT_OK,
+                    &summary,
+                    quiet,
+                    stdout,
+                    stderr,
+                ),
+            }
         }
-        CommandOutcome::Index { outcome, quiet } => {
-            let stdout_summary = outcome.render_summary();
+        CommandOutcome::Index {
+            bundle,
+            outcome,
+            quiet,
+            format,
+        } => {
             let stderr_summary = format!("okfq index: {} concepts", outcome.indexed_count);
-            emit_text_with_summary(
-                &stdout_summary,
-                "index summary",
-                &stderr_summary,
-                quiet,
-                stdout,
-                stderr,
-            )
+            match format {
+                OutputFormat::Text => {
+                    let stdout_summary = outcome.render_summary();
+                    emit_text_with_summary(
+                        &stdout_summary,
+                        "index summary",
+                        &stderr_summary,
+                        quiet,
+                        stdout,
+                        stderr,
+                    )
+                }
+                OutputFormat::Json => emit_json_with_summary(
+                    "index",
+                    json::serialize_index(
+                        &bundle,
+                        outcome.indexed_count,
+                        &outcome.index_path,
+                        outcome.rebuilt,
+                    ),
+                    EXIT_OK,
+                    &stderr_summary,
+                    quiet,
+                    stdout,
+                    stderr,
+                ),
+            }
         }
-        CommandOutcome::Search { hits, stale, quiet } => {
-            emit_search_results(&hits, stale, quiet, stdout, stderr)
-        }
+        CommandOutcome::Search(outcome) => emit_search_results(&outcome, stdout, stderr),
         CommandOutcome::Help(rendered) => emit_text(rendered, "help text", stdout, stderr),
         CommandOutcome::Version(rendered) => emit_text(rendered, "version output", stdout, stderr),
     }
@@ -595,50 +758,98 @@ fn execute<I, FCwd, FNow, FIndexDir>(
     get_cwd: FCwd,
     get_now: FNow,
     resolve_index_dir: FIndexDir,
-) -> Result<CommandOutcome, CliError>
+) -> Result<CommandOutcome, CliFailure>
 where
     I: IntoIterator<Item = OsString>,
     FCwd: FnOnce() -> io::Result<PathBuf>,
     FNow: FnOnce() -> Result<UtcTimestamp, SystemClockError>,
     FIndexDir: FnOnce(&BundleRoot) -> Result<IndexDirectory, IndexError>,
 {
-    let command = parse_args(args).map_err(CliError::Usage)?;
+    let command = parse_args_with_context(args).map_err(|parse_err| CliFailure {
+        command: parse_err.command,
+        format: parse_err.format,
+        error: CliError::Usage(parse_err.error),
+    })?;
+    let command_name = command.name();
+    let output_format = command.output_format();
+    execute_command(command, get_cwd, get_now, resolve_index_dir).map_err(|error| CliFailure {
+        command: Some(command_name),
+        format: output_format,
+        error,
+    })
+}
 
+fn execute_command<FCwd, FNow, FIndexDir>(
+    command: Command,
+    get_cwd: FCwd,
+    get_now: FNow,
+    resolve_index_dir: FIndexDir,
+) -> Result<CommandOutcome, CliError>
+where
+    FCwd: FnOnce() -> io::Result<PathBuf>,
+    FNow: FnOnce() -> Result<UtcTimestamp, SystemClockError>,
+    FIndexDir: FnOnce(&BundleRoot) -> Result<IndexDirectory, IndexError>,
+{
     match command {
-        Command::Deadlinks { bundle, quiet } => {
+        Command::Deadlinks {
+            bundle,
+            quiet,
+            format,
+        } => {
             let loaded = load_command_bundle(bundle, get_cwd)?;
             let concept_count = ConceptGraph::build(&loaded.snapshot).node_count();
             Ok(CommandOutcome::Deadlinks {
+                bundle: loaded.root.canonical_path().to_path_buf(),
                 findings: check_deadlinks(&loaded.snapshot),
                 concept_count,
                 quiet,
+                format,
             })
         }
         Command::Validate {
             bundle,
             strict,
             quiet,
+            format,
         } => {
             let loaded = load_command_bundle(bundle, get_cwd)?;
             let concept_count = ConceptGraph::build(&loaded.snapshot).node_count();
             Ok(CommandOutcome::Validate {
+                bundle: loaded.root.canonical_path().to_path_buf(),
                 findings: validate_bundle(&loaded.snapshot),
                 concept_count,
                 strict,
                 quiet,
+                format,
             })
         }
         Command::Format {
             bundle,
             check,
             quiet,
+            format,
         } => {
             let loaded = load_command_bundle(bundle, get_cwd)?;
+            let bundle_canonical = loaded.root.canonical_path().to_path_buf();
             let formatted = format_bundle(&loaded.snapshot);
             if check {
-                let need_formatting = formatted.files.iter().filter(|file| file.changed).count();
-                let already_formatted = formatted.files.len().saturating_sub(need_formatting);
-                let invalid = formatted.errors.len();
+                let mut changed = Vec::new();
+                let mut unchanged = Vec::new();
+                for file in &formatted.files {
+                    if file.changed {
+                        changed.push(file.path.clone());
+                    } else {
+                        unchanged.push(file.path.clone());
+                    }
+                }
+                let invalid: Vec<String> = formatted
+                    .errors
+                    .iter()
+                    .map(|error| error.path.clone())
+                    .collect();
+                let need_formatting = changed.len();
+                let already_formatted = unchanged.len();
+                let invalid_count = invalid.len();
                 let mut findings = Vec::new();
                 for finding in formatted.check_findings() {
                     findings.push(FormatFinding::Unformatted(finding));
@@ -648,33 +859,55 @@ where
                 }
                 findings.sort_by(|left, right| left.path().cmp(right.path()));
                 Ok(CommandOutcome::Format {
+                    bundle: bundle_canonical,
+                    changed,
+                    unchanged,
+                    invalid,
                     findings,
                     summary: FormatSummary::Check {
                         formatted: already_formatted,
                         need_formatting,
-                        invalid,
+                        invalid: invalid_count,
                     },
                     quiet,
+                    format,
                 })
             } else {
                 let written = write_formatted_bundle(&loaded.root, &formatted)
                     .map_err(|error| map_bundle_error(error, loaded.used_default_cwd))?;
+                let written_set: BTreeSet<&str> = written.iter().map(String::as_str).collect();
+                let unchanged: Vec<String> = formatted
+                    .files
+                    .iter()
+                    .filter(|file| !written_set.contains(file.path.as_str()))
+                    .map(|file| file.path.clone())
+                    .collect();
+                let invalid: Vec<String> = formatted
+                    .errors
+                    .iter()
+                    .map(|error| error.path.clone())
+                    .collect();
                 let formatted_count = written.len();
-                let unchanged = formatted.files.len().saturating_sub(formatted_count);
-                let invalid = formatted.errors.len();
+                let unchanged_count = unchanged.len();
+                let invalid_count = invalid.len();
                 let findings = formatted
                     .errors
                     .into_iter()
                     .map(FormatFinding::Error)
                     .collect();
                 Ok(CommandOutcome::Format {
+                    bundle: bundle_canonical,
+                    changed: written,
+                    unchanged,
+                    invalid,
                     findings,
                     summary: FormatSummary::Write {
                         formatted: formatted_count,
-                        unchanged,
-                        invalid,
+                        unchanged: unchanged_count,
+                        invalid: invalid_count,
                     },
                     quiet,
+                    format,
                 })
             }
         }
@@ -683,6 +916,7 @@ where
             query,
             list_types,
             quiet,
+            format,
         } => {
             // Validate filter arguments from the command line before touching the filesystem
             // (`docs/behaviors/find.md`).
@@ -691,7 +925,7 @@ where
             let now = get_now().map_err(CliError::SystemClock)?;
             let report = evaluate_find(&loaded.snapshot, &query, now);
             let output = if list_types {
-                FindOutput::TypeCounts(report.type_counts.into_iter().map(TypeCountLine).collect())
+                FindOutput::TypeCounts(report.type_counts)
             } else {
                 FindOutput::Paths(report.paths)
             };
@@ -701,15 +935,18 @@ where
                 .map(AbsentFilterNote)
                 .collect();
             Ok(CommandOutcome::Find {
+                bundle: loaded.root.canonical_path().to_path_buf(),
                 output,
                 notes,
                 quiet,
+                format,
             })
         }
         Command::Links {
             bundle,
             query,
             quiet,
+            format,
         } => {
             // Validate traversal options from the command line before touching the filesystem
             // (`docs/behaviors/links.md`).
@@ -717,12 +954,18 @@ where
             let loaded = load_command_bundle(bundle, get_cwd)?;
             let query = resolve_links_query(&loaded, query)?;
             let paths = traverse_links(&loaded.snapshot, &query).map_err(CliError::LinksQuery)?;
-            Ok(CommandOutcome::Links { paths, quiet })
+            Ok(CommandOutcome::Links {
+                bundle: loaded.root.canonical_path().to_path_buf(),
+                paths,
+                quiet,
+                format,
+            })
         }
         Command::Toc {
             bundle,
             query,
             quiet,
+            format,
         } => {
             // Validate TOC options from the command line before touching the filesystem
             // (`docs/behaviors/toc.md`).
@@ -730,7 +973,6 @@ where
             let loaded = load_command_bundle(bundle, get_cwd)?;
             let query = resolve_toc_query(&loaded, query)?;
             let nodes = build_toc(&loaded.snapshot, &query).map_err(CliError::TocQuery)?;
-            let rendered = render_toc(&nodes);
             let concept_count = if query.depth.is_some() {
                 let full_query = TocQuery {
                     subdir: query.subdir,
@@ -743,15 +985,18 @@ where
                 count_toc_concepts(&nodes)
             };
             Ok(CommandOutcome::Toc {
-                rendered,
+                bundle: loaded.root.canonical_path().to_path_buf(),
+                nodes,
                 concept_count,
                 quiet,
+                format,
             })
         }
         Command::Index {
             bundle,
             force,
             quiet,
+            format,
         } => {
             let loaded = load_command_bundle(bundle, get_cwd)?;
             let documents = extract_search_documents(&loaded.snapshot);
@@ -773,12 +1018,14 @@ where
                 documents.len()
             };
             Ok(CommandOutcome::Index {
+                bundle: loaded.root.canonical_path().to_path_buf(),
                 outcome: IndexOutcome {
                     indexed_count,
                     index_path: index_dir.path().to_path_buf(),
                     rebuilt: needs_build,
                 },
                 quiet,
+                format,
             })
         }
         Command::Search {
@@ -786,6 +1033,7 @@ where
             query,
             limit,
             quiet,
+            format,
         } => {
             let loaded = load_command_bundle(bundle, get_cwd)?;
             let current_documents = extract_search_documents(&loaded.snapshot);
@@ -797,13 +1045,15 @@ where
                 });
             };
             let stale = compare_freshness(index.metadata(), &current_documents).is_stale();
-            let hits = index
-                .search(&query, limit.get())
-                .map_err(CliError::Index)?
-                .into_iter()
-                .map(SearchHitLine)
-                .collect();
-            Ok(CommandOutcome::Search { hits, stale, quiet })
+            let hits = index.search(&query, limit.get()).map_err(CliError::Index)?;
+            Ok(CommandOutcome::Search(SearchOutcome {
+                bundle: loaded.root.canonical_path().to_path_buf(),
+                hits,
+                stale,
+                bundle_key: index_dir.bundle_key().to_owned(),
+                quiet,
+                format,
+            }))
         }
         Command::Help { topic } => Ok(CommandOutcome::Help(render_help(topic))),
         Command::Version => Ok(CommandOutcome::Version(VERSION_OUTPUT)),
@@ -1249,9 +1499,52 @@ fn write_text(stdout: &mut impl Write, text: &str) -> io::Result<()> {
     stdout.flush()
 }
 
-fn emit_find_results<WOut, WErr>(
-    output: &FindOutput,
-    notes: &[AbsentFilterNote],
+fn emit_json_payload<WOut, WErr>(
+    command: &'static str,
+    serialized: Result<String, serde_json::Error>,
+    stdout: &mut WOut,
+    stderr: &mut WErr,
+) -> Result<bool, io::Error>
+where
+    WOut: Write,
+    WErr: Write,
+{
+    let json_line = match serialized {
+        Ok(text) => text,
+        Err(ser_err) => {
+            json::write_error_envelope(
+                command,
+                "json_serialization",
+                &format!("failed to serialize JSON output: {ser_err}"),
+                None,
+                stderr,
+            )?;
+            return Ok(false);
+        }
+    };
+    if let Err(io_err) = write_json_line(stdout, &json_line) {
+        json::write_error_envelope(
+            command,
+            "stdout_write",
+            &format!("failed to write JSON output to standard output: {io_err}"),
+            None,
+            stderr,
+        )?;
+        return Ok(false);
+    }
+    Ok(true)
+}
+
+fn write_json_line(stdout: &mut impl Write, json_line: &str) -> io::Result<()> {
+    writeln!(stdout, "{json_line}")?;
+    stdout.flush()
+}
+
+fn emit_json_with_summary<WOut, WErr>(
+    command: &'static str,
+    serialized: Result<String, serde_json::Error>,
+    exit_code: u8,
+    summary: &str,
     quiet: bool,
     stdout: &mut WOut,
     stderr: &mut WErr,
@@ -1260,25 +1553,62 @@ where
     WOut: Write,
     WErr: Write,
 {
-    let (result_count, write_result) = match output {
-        FindOutput::Paths(paths) if paths.is_empty() => (0, Ok(())),
-        FindOutput::Paths(paths) => (
-            paths.len(),
-            write_lines(stdout, paths).map_err(|io_err| ("concept paths", io_err)),
-        ),
-        FindOutput::TypeCounts(counts) if counts.is_empty() => (0, Ok(())),
-        FindOutput::TypeCounts(counts) => (
-            counts.len(),
-            write_lines(stdout, counts).map_err(|io_err| ("concept type counts", io_err)),
-        ),
-    };
-    if let Err((kind_label, io_err)) = write_result {
-        writeln!(
-            stderr,
-            "error: failed to write {kind_label} to standard output: {io_err}"
-        )?;
-        stderr.flush()?;
+    if !emit_json_payload(command, serialized, stdout, stderr)? {
         return Ok(ExitCode::from(EXIT_OPERATIONAL_ERROR));
+    }
+    emit_summary(stderr, summary, quiet)?;
+    Ok(ExitCode::from(exit_code))
+}
+
+fn emit_find_results<WOut, WErr>(
+    bundle: &Path,
+    output: &FindOutput,
+    notes: &[AbsentFilterNote],
+    quiet: bool,
+    format: OutputFormat,
+    stdout: &mut WOut,
+    stderr: &mut WErr,
+) -> Result<ExitCode, io::Error>
+where
+    WOut: Write,
+    WErr: Write,
+{
+    let result_count = match output {
+        FindOutput::Paths(paths) => paths.len(),
+        FindOutput::TypeCounts(counts) => counts.len(),
+    };
+
+    match format {
+        OutputFormat::Text => {
+            let write_result = match output {
+                FindOutput::Paths(paths) if paths.is_empty() => Ok(()),
+                FindOutput::Paths(paths) => {
+                    write_lines(stdout, paths).map_err(|io_err| ("concept paths", io_err))
+                }
+                FindOutput::TypeCounts(counts) if counts.is_empty() => Ok(()),
+                FindOutput::TypeCounts(counts) => {
+                    let lines: Vec<TypeCountLine<'_>> = counts.iter().map(TypeCountLine).collect();
+                    write_lines(stdout, &lines).map_err(|io_err| ("concept type counts", io_err))
+                }
+            };
+            if let Err((kind_label, io_err)) = write_result {
+                writeln!(
+                    stderr,
+                    "error: failed to write {kind_label} to standard output: {io_err}"
+                )?;
+                stderr.flush()?;
+                return Ok(ExitCode::from(EXIT_OPERATIONAL_ERROR));
+            }
+        }
+        OutputFormat::Json => {
+            let serialized = match output {
+                FindOutput::Paths(paths) => json::serialize_find_paths(bundle, paths),
+                FindOutput::TypeCounts(counts) => json::serialize_find_types(bundle, counts),
+            };
+            if !emit_json_payload("find", serialized, stdout, stderr)? {
+                return Ok(ExitCode::from(EXIT_OPERATIONAL_ERROR));
+            }
+        }
     }
 
     if !quiet {
@@ -1293,9 +1623,7 @@ where
 }
 
 fn emit_search_results<WOut, WErr>(
-    hits: &[SearchHitLine],
-    stale: bool,
-    quiet: bool,
+    outcome: &SearchOutcome,
     stdout: &mut WOut,
     stderr: &mut WErr,
 ) -> Result<ExitCode, io::Error>
@@ -1303,26 +1631,43 @@ where
     WOut: Write,
     WErr: Write,
 {
-    if !hits.is_empty()
-        && let Err(io_err) = write_lines(stdout, hits)
-    {
-        writeln!(
-            stderr,
-            "error: failed to write search results to standard output: {io_err}"
-        )?;
-        stderr.flush()?;
-        return Ok(ExitCode::from(EXIT_OPERATIONAL_ERROR));
+    match outcome.format {
+        OutputFormat::Text => {
+            if !outcome.hits.is_empty() {
+                let lines: Vec<SearchHitLine<'_>> =
+                    outcome.hits.iter().map(SearchHitLine).collect();
+                if let Err(io_err) = write_lines(stdout, &lines) {
+                    writeln!(
+                        stderr,
+                        "error: failed to write search results to standard output: {io_err}"
+                    )?;
+                    stderr.flush()?;
+                    return Ok(ExitCode::from(EXIT_OPERATIONAL_ERROR));
+                }
+            }
+        }
+        OutputFormat::Json => {
+            let serialized = json::serialize_search(
+                &outcome.bundle,
+                &outcome.hits,
+                outcome.stale,
+                &outcome.bundle_key,
+            );
+            if !emit_json_payload("search", serialized, stdout, stderr)? {
+                return Ok(ExitCode::from(EXIT_OPERATIONAL_ERROR));
+            }
+        }
     }
 
-    if !quiet {
-        if stale {
+    if !outcome.quiet {
+        if outcome.stale {
             stderr.write_all(STALE_INDEX_NOTICE.as_bytes())?;
         }
-        let freshness = if stale { "stale" } else { "up to date" };
+        let freshness = if outcome.stale { "stale" } else { "up to date" };
         writeln!(
             stderr,
             "okfq search: {} results (index: {freshness})",
-            hits.len()
+            outcome.hits.len()
         )?;
         stderr.flush()?;
     }
@@ -3369,5 +3714,122 @@ mod tests {
         );
         assert!(err_fail.is_err());
         assert!(ok_out.is_empty());
+    }
+
+    #[test]
+    fn json_mode_handles_broken_stdout_unresolvable_cwd_and_search_colon_escaping() {
+        let base = std::env::temp_dir().join(format!("okfq-cli-json-unit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let bundle_dir = base.join("bundle");
+        let cache_dir = base.join("cache");
+        std::fs::create_dir_all(&bundle_dir).expect("bundle dir creatable");
+        std::fs::write(
+            bundle_dir.join("note.md"),
+            "---\ntype: Note\ntitle: Colon Example\n---\n\nCheck key: value and foo:bar here.\n",
+        )
+        .expect("concept writable");
+
+        // 1. Broken stdout in JSON mode emits structured JSON error on stderr and exits 2.
+        let mut broken_err = Vec::new();
+        let broken_code = run_with_cwd(
+            os_args(&["okfq", "validate", "--format", "json"]),
+            || Ok(bundle_dir.clone()),
+            &mut FailingWriter,
+            &mut broken_err,
+        )
+        .expect("stderr writable");
+        assert_eq!(broken_code, ExitCode::from(EXIT_OPERATIONAL_ERROR));
+        let broken_text = String::from_utf8(broken_err).expect("UTF-8 stderr");
+        assert!(broken_text.ends_with('\n'));
+        assert_eq!(broken_text.lines().count(), 1);
+        let broken_json: serde_json::Value =
+            serde_json::from_str(&broken_text).expect("valid JSON error");
+        assert_eq!(broken_json["schema"], 1);
+        assert_eq!(broken_json["command"], "validate");
+        assert_eq!(broken_json["status"], "error");
+        assert_eq!(broken_json["error"]["kind"], "stdout_write");
+        assert!(
+            broken_json["error"]["message"]
+                .as_str()
+                .expect("message string")
+                .contains("standard output")
+        );
+
+        // 2. Unresolvable CWD in JSON mode emits structured JSON error on stderr and empty stdout.
+        let mut cwd_out = Vec::new();
+        let mut cwd_err = Vec::new();
+        let cwd_code = run_with_cwd(
+            os_args(&["okfq", "deadlinks", "--format", "json", "--quiet"]),
+            || Err(io::Error::new(io::ErrorKind::NotFound, "removed cwd")),
+            &mut cwd_out,
+            &mut cwd_err,
+        )
+        .expect("stderr writable");
+        assert_eq!(cwd_code, ExitCode::from(EXIT_OPERATIONAL_ERROR));
+        assert!(cwd_out.is_empty());
+        let cwd_json: serde_json::Value =
+            serde_json::from_slice(&cwd_err).expect("valid JSON error");
+        assert_eq!(cwd_json["schema"], 1);
+        assert_eq!(cwd_json["command"], "deadlinks");
+        assert_eq!(cwd_json["status"], "error");
+        assert_eq!(cwd_json["error"]["kind"], "current_dir_unresolvable");
+
+        // 3. `search` escapes `:` as `\:` in text mode while keeping raw `:` in JSON mode.
+        let mut idx_out = Vec::new();
+        let mut idx_err = Vec::new();
+        let idx_code = run_with_deps(
+            os_args(&["okfq", "index", "--format", "json"]),
+            || Ok(bundle_dir.clone()),
+            || Err(SystemClockError::OutOfRange),
+            |root| IndexDirectory::new_in(&cache_dir, root),
+            &mut idx_out,
+            &mut idx_err,
+        )
+        .expect("index writable");
+        assert_eq!(idx_code, ExitCode::from(EXIT_OK));
+
+        let mut text_out = Vec::new();
+        let mut text_err = Vec::new();
+        let text_code = run_with_deps(
+            os_args(&["okfq", "search", "foo"]),
+            || Ok(bundle_dir.clone()),
+            || Err(SystemClockError::OutOfRange),
+            |root| IndexDirectory::new_in(&cache_dir, root),
+            &mut text_out,
+            &mut text_err,
+        )
+        .expect("search writable");
+        assert_eq!(text_code, ExitCode::from(EXIT_OK));
+        let text_stdout = String::from_utf8(text_out).expect("UTF-8 stdout");
+        assert!(
+            text_stdout.contains("key\\: value") && text_stdout.contains("foo\\:bar"),
+            "text snippet must escape ':' as '\\:': {text_stdout:?}"
+        );
+
+        let mut json_out = Vec::new();
+        let mut json_err = Vec::new();
+        let json_code = run_with_deps(
+            os_args(&["okfq", "search", "--format", "json", "foo"]),
+            || Ok(bundle_dir.clone()),
+            || Err(SystemClockError::OutOfRange),
+            |root| IndexDirectory::new_in(&cache_dir, root),
+            &mut json_out,
+            &mut json_err,
+        )
+        .expect("search writable");
+        assert_eq!(json_code, ExitCode::from(EXIT_OK));
+        let json_val: serde_json::Value =
+            serde_json::from_slice(&json_out).expect("valid search JSON");
+        let snippet = json_val["results"][0]["snippet"]
+            .as_str()
+            .expect("snippet string");
+        assert!(
+            snippet.contains("key: value")
+                && snippet.contains("foo:bar")
+                && !snippet.contains("\\:"),
+            "JSON snippet must stay raw unescaped: {snippet:?}"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

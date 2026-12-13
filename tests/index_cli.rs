@@ -1883,3 +1883,135 @@ fn quiet_suppresses_stderr_summary_while_preserving_stdout_and_errors() {
         assert_eq!(out.stderr.lines().count(), 2);
     }
 }
+
+#[test]
+fn format_json_fixture_covers_build_noop_force_quiet_and_structured_errors() {
+    let temp = TempDir::new("index-json-fixture");
+    let cache = IsolatedCache::new(&temp);
+    let bundle_dir = temp.child("bundle");
+    write_file(
+        &bundle_dir.join("a.md"),
+        "---\ntype: Concept\ntitle: Alpha\n---\n\nAlpha body.\n",
+    );
+    write_file(
+        &bundle_dir.join("b.md"),
+        "---\ntype: Concept\ntitle: Beta\n---\n\nBeta body.\n",
+    );
+    let canonical = fs::canonicalize(&bundle_dir).expect("bundle canonicalizes");
+    let expected_idx = cache.expected_index_dir(&bundle_dir);
+
+    // 1. Initial build -> rebuilt: true, indexed: 2, exact index_dir, stderr summary present.
+    let build_json = run_okfq(
+        [
+            OsStr::new("index"),
+            bundle_dir.as_os_str(),
+            OsStr::new("--format"),
+            OsStr::new("json"),
+        ],
+        None,
+        &cache,
+    );
+    assert_eq!(build_json.code, Some(0));
+    assert_eq!(build_json.stderr, "okfq index: 2 concepts\n");
+    assert!(build_json.stdout.ends_with('\n') && !build_json.stdout.contains('\r'));
+    assert_eq!(build_json.stdout.lines().count(), 1);
+    let build_val: serde_json::Value =
+        serde_json::from_str(&build_json.stdout).expect("valid index JSON");
+    assert_eq!(build_val.as_object().expect("object").len(), 7);
+    assert_eq!(build_val["schema"], 1);
+    assert_eq!(build_val["command"], "index");
+    assert_eq!(build_val["bundle"], canonical.to_string_lossy().as_ref());
+    assert_eq!(build_val["status"], "ok");
+    assert_eq!(build_val["indexed"], 2);
+    assert_eq!(
+        build_val["index_dir"],
+        expected_idx.to_string_lossy().as_ref()
+    );
+    assert_eq!(build_val["rebuilt"], true);
+
+    // 2. Second run without changes -> rebuilt: false; text run reports same count and path.
+    let noop_json = run_okfq(
+        [
+            OsStr::new("index"),
+            bundle_dir.as_os_str(),
+            OsStr::new("--format=json"),
+        ],
+        None,
+        &cache,
+    );
+    let noop_text = run_okfq([OsStr::new("index"), bundle_dir.as_os_str()], None, &cache);
+    assert_eq!(noop_json.code, Some(0));
+    assert_eq!(noop_json.stderr, noop_text.stderr);
+    let noop_val: serde_json::Value =
+        serde_json::from_str(&noop_json.stdout).expect("valid noop index JSON");
+    assert_eq!(noop_val["indexed"], 2);
+    assert_eq!(noop_val["rebuilt"], false);
+    assert!(noop_text.stdout.contains("2 concepts"));
+    assert!(
+        noop_text
+            .stdout
+            .contains(&expected_idx.display().to_string())
+    );
+
+    // 3. `--force --quiet` -> rebuilt: true, empty stderr.
+    let force_quiet = run_okfq(
+        [
+            OsStr::new("index"),
+            bundle_dir.as_os_str(),
+            OsStr::new("--force"),
+            OsStr::new("--quiet"),
+            OsStr::new("--format"),
+            OsStr::new("json"),
+        ],
+        None,
+        &cache,
+    );
+    assert_eq!(force_quiet.code, Some(0));
+    assert!(force_quiet.stderr.is_empty());
+    let force_val: serde_json::Value =
+        serde_json::from_str(&force_quiet.stdout).expect("valid force index JSON");
+    assert_eq!(force_val["rebuilt"], true);
+    assert_eq!(force_val["indexed"], 2);
+
+    // 4. Structured JSON errors for missing path & usage error, plus invalid `--format yaml`.
+    let missing = temp.child("missing");
+    let missing_json = run_okfq(
+        [
+            OsStr::new("index"),
+            OsStr::new("--format"),
+            OsStr::new("json"),
+            missing.as_os_str(),
+        ],
+        None,
+        &cache,
+    );
+    assert_eq!(missing_json.code, Some(2));
+    assert!(missing_json.stdout.is_empty());
+    let err_val: serde_json::Value =
+        serde_json::from_str(&missing_json.stderr).expect("valid missing bundle JSON error");
+    assert_eq!(err_val["schema"], 1);
+    assert_eq!(err_val["command"], "index");
+    assert_eq!(err_val["status"], "error");
+    assert_eq!(err_val["error"]["kind"], "bundle_not_found");
+    assert_eq!(err_val["error"]["path"], missing.to_string_lossy().as_ref());
+
+    let usage_json = run_okfq(["index", "--format", "json", "--unknown"], None, &cache);
+    assert_eq!(usage_json.code, Some(2));
+    assert!(usage_json.stdout.is_empty());
+    let usage_val: serde_json::Value =
+        serde_json::from_str(&usage_json.stderr).expect("valid usage JSON error");
+    assert_eq!(usage_val["error"]["kind"], "usage");
+
+    let bad_fmt = run_okfq(
+        [
+            OsStr::new("index"),
+            bundle_dir.as_os_str(),
+            OsStr::new("--format"),
+            OsStr::new("yaml"),
+        ],
+        None,
+        &cache,
+    );
+    assert_operational_error(&bad_fmt, &["invalid --format value 'yaml'", "okfq help"]);
+    assert_eq!(bad_fmt.stderr.lines().count(), 2);
+}

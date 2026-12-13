@@ -2203,3 +2203,137 @@ fn quiet_suppresses_stderr_summary_while_preserving_results_and_errors() {
         assert_eq!(out.stderr.lines().count(), 2);
     }
 }
+
+#[test]
+fn format_json_fixture_round_trips_counts_and_emits_structured_errors() {
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let docs_canonical = std::fs::canonicalize(repo_root.join("docs")).expect("docs canonicalizes");
+
+    // 1. Populated traversal: text↔json count round-trip + exact keys.
+    let text_out = run_okfq(
+        ["links", "--bundle", "docs", "use-cases/validate-bundle"],
+        Some(&repo_root),
+    );
+    let json_out = run_okfq(
+        [
+            "links",
+            "--bundle",
+            "docs",
+            "use-cases/validate-bundle",
+            "--format",
+            "json",
+        ],
+        Some(&repo_root),
+    );
+    assert_eq!(text_out.code, Some(0));
+    assert_eq!(json_out.code, Some(0));
+    assert_eq!(json_out.stderr, text_out.stderr);
+    assert!(json_out.stdout.ends_with('\n') && !json_out.stdout.contains('\r'));
+    assert_eq!(json_out.stdout.lines().count(), 1);
+    let val: serde_json::Value = serde_json::from_str(&json_out.stdout).expect("valid links JSON");
+    assert_eq!(val.as_object().expect("object").len(), 5);
+    assert_eq!(val["schema"], 1);
+    assert_eq!(val["command"], "links");
+    assert_eq!(val["bundle"], docs_canonical.to_string_lossy().as_ref());
+    assert_eq!(val["status"], "ok");
+    let results = val["results"].as_array().expect("results array");
+    let text_lines: Vec<&str> = text_out.stdout.lines().collect();
+    assert_eq!(results.len(), text_lines.len());
+    assert!(!results.is_empty());
+    for (item, expected_path) in results.iter().zip(text_lines.iter()) {
+        let obj = item.as_object().expect("result object");
+        assert_eq!(obj.len(), 1);
+        assert_eq!(obj["path"], *expected_path);
+    }
+
+    // 2. Zero results + `--quiet`: empty results array, empty stderr.
+    let zero_json = run_okfq(
+        [
+            "links",
+            "--bundle",
+            "docs",
+            "--direction",
+            "out",
+            "--edge",
+            "path-field",
+            "actors/developer",
+            "--format=json",
+            "--quiet",
+        ],
+        Some(&repo_root),
+    );
+    assert_eq!(zero_json.code, Some(0));
+    assert!(zero_json.stderr.is_empty());
+    let zero_val: serde_json::Value =
+        serde_json::from_str(&zero_json.stdout).expect("valid zero links JSON");
+    assert_eq!(zero_val["results"], serde_json::json!([]));
+
+    // 3. Structured JSON errors for unknown concept, usage error, and missing bundle path.
+    let unknown_concept = run_okfq(
+        [
+            "links",
+            "--bundle",
+            "docs",
+            "no-such-concept",
+            "--format",
+            "json",
+        ],
+        Some(&repo_root),
+    );
+    assert_eq!(unknown_concept.code, Some(2));
+    assert!(unknown_concept.stdout.is_empty());
+    let err_val: serde_json::Value =
+        serde_json::from_str(&unknown_concept.stderr).expect("valid links JSON error");
+    assert_eq!(err_val["schema"], 1);
+    assert_eq!(err_val["command"], "links");
+    assert_eq!(err_val["status"], "error");
+    assert_eq!(err_val["error"]["kind"], "unknown_concept");
+    assert_eq!(err_val["error"]["path"], "no-such-concept");
+
+    let missing_concept = run_okfq(
+        ["links", "--bundle", "docs", "--format", "json"],
+        Some(&repo_root),
+    );
+    assert_eq!(missing_concept.code, Some(2));
+    assert!(missing_concept.stdout.is_empty());
+    let usage_val: serde_json::Value =
+        serde_json::from_str(&missing_concept.stderr).expect("valid links usage JSON error");
+    assert_eq!(usage_val["error"]["kind"], "usage");
+
+    let temp = TempDir::new("links-json-missing");
+    let missing = temp.child("missing");
+    let missing_bundle = run_okfq(
+        [
+            OsStr::new("links"),
+            OsStr::new("--bundle"),
+            missing.as_os_str(),
+            OsStr::new("a"),
+            OsStr::new("--format"),
+            OsStr::new("json"),
+        ],
+        None,
+    );
+    assert_eq!(missing_bundle.code, Some(2));
+    assert!(missing_bundle.stdout.is_empty());
+    let bundle_val: serde_json::Value =
+        serde_json::from_str(&missing_bundle.stderr).expect("valid missing bundle JSON error");
+    assert_eq!(bundle_val["error"]["kind"], "bundle_not_found");
+    assert_eq!(
+        bundle_val["error"]["path"],
+        missing.to_string_lossy().as_ref()
+    );
+
+    let bad_fmt = run_okfq(
+        [
+            "links",
+            "--bundle",
+            "docs",
+            "actors/developer",
+            "--format",
+            "yaml",
+        ],
+        Some(&repo_root),
+    );
+    assert_operational_error(&bad_fmt, &["invalid --format value 'yaml'", "okfq help"]);
+    assert_eq!(bad_fmt.stderr.lines().count(), 2);
+}

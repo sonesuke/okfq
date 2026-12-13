@@ -2720,3 +2720,172 @@ fn strict_fails_on_warnings_only_passes_on_clean_and_quiet_suppresses_summary_on
     );
     assert!(!missing_quiet.stderr.contains("okfq validate:"));
 }
+
+#[test]
+fn format_json_fixture_round_trips_counts_and_emits_structured_errors() {
+    let temp = TempDir::new("validate-json-fixture");
+    let clean_dir = temp.child("clean");
+    write_file(
+        &clean_dir.join("ok.md"),
+        "---\ntype: Concept\ntitle: Clean\n---\n\n# Clean\n",
+    );
+    let clean_canonical = std::fs::canonicalize(&clean_dir).expect("clean bundle canonicalizes");
+
+    // 1. Clean bundle: status = "ok", findings = [], exit 0.
+    let clean_json = run_okfq(
+        [
+            OsStr::new("validate"),
+            clean_dir.as_os_str(),
+            OsStr::new("--format"),
+            OsStr::new("json"),
+        ],
+        None,
+    );
+    assert_eq!(clean_json.code, Some(0));
+    assert_eq!(
+        clean_json.stderr,
+        "okfq validate: 1 concepts, 0 errors, 0 warnings\n"
+    );
+    assert!(clean_json.stdout.ends_with('\n') && !clean_json.stdout.contains('\r'));
+    assert_eq!(clean_json.stdout.lines().count(), 1);
+    let clean_val: serde_json::Value =
+        serde_json::from_str(&clean_json.stdout).expect("valid validate JSON");
+    assert_eq!(clean_val.as_object().expect("object").len(), 5);
+    assert_eq!(clean_val["schema"], 1);
+    assert_eq!(clean_val["command"], "validate");
+    assert_eq!(
+        clean_val["bundle"],
+        clean_canonical.to_string_lossy().as_ref()
+    );
+    assert_eq!(clean_val["status"], "ok");
+    assert_eq!(clean_val["findings"].as_array().expect("array").len(), 0);
+
+    // 2. Warnings-only: non-strict -> exit 0 & status "ok"; --strict -> exit 1 & status "findings".
+    let warn_dir = temp.child("warn");
+    write_file(&warn_dir.join("README.md"), "# Non-concept\n");
+    write_file(
+        &warn_dir.join("bad-ts.md"),
+        "---\ntype: Concept\nstale_after: not-a-date\n---\n\nBody.\n",
+    );
+    let warn_text = run_okfq([OsStr::new("validate"), warn_dir.as_os_str()], None);
+    let warn_json = run_okfq(
+        [
+            OsStr::new("validate"),
+            warn_dir.as_os_str(),
+            OsStr::new("--format=json"),
+        ],
+        None,
+    );
+    assert_eq!(warn_text.code, Some(0));
+    assert_eq!(warn_json.code, Some(0));
+    let warn_val: serde_json::Value =
+        serde_json::from_str(&warn_json.stdout).expect("valid warnings JSON");
+    assert_eq!(warn_val["status"], "ok");
+    let warn_findings = warn_val["findings"].as_array().expect("findings array");
+    assert_eq!(warn_findings.len(), warn_text.stdout.lines().count());
+    assert_eq!(warn_findings.len(), 2);
+    for finding in warn_findings {
+        let obj = finding.as_object().expect("finding object");
+        assert_eq!(obj.len(), 7);
+        assert!(obj["path"].is_string());
+        assert!(obj["line"].as_u64().expect("line int") >= 1);
+        assert!(obj["column"].as_u64().expect("column int") >= 1);
+        assert_eq!(obj["severity"], "warning");
+        assert!(obj["rule"].is_string());
+        assert!(obj["message"].is_string());
+        assert!(obj["detail"].is_string());
+    }
+
+    let strict_json = run_okfq(
+        [
+            OsStr::new("validate"),
+            OsStr::new("--strict"),
+            OsStr::new("--format"),
+            OsStr::new("json"),
+            warn_dir.as_os_str(),
+        ],
+        None,
+    );
+    assert_eq!(strict_json.code, Some(1));
+    assert_eq!(
+        strict_json.stderr,
+        "okfq validate: 1 concepts, 0 errors, 2 warnings (--strict: warnings fail)\n"
+    );
+    let strict_val: serde_json::Value =
+        serde_json::from_str(&strict_json.stdout).expect("valid strict JSON");
+    assert_eq!(strict_val["status"], "findings");
+    assert_eq!(
+        strict_val["findings"].as_array().expect("findings").len(),
+        warn_findings.len()
+    );
+
+    // 3. Mixed errors + warnings + `--quiet`.
+    let mixed_dir = temp.child("mixed");
+    write_file(&mixed_dir.join("README.md"), "# Warning\n");
+    write_file(&mixed_dir.join("broken.md"), "---\ntype: Concept\n");
+    let mixed_text = run_okfq([OsStr::new("validate"), mixed_dir.as_os_str()], None);
+    let mixed_json = run_okfq(
+        [
+            OsStr::new("validate"),
+            mixed_dir.as_os_str(),
+            OsStr::new("--format"),
+            OsStr::new("json"),
+            OsStr::new("--quiet"),
+        ],
+        None,
+    );
+    assert_eq!(mixed_text.code, Some(1));
+    assert_eq!(mixed_json.code, Some(1));
+    assert!(mixed_json.stderr.is_empty());
+    let mixed_val: serde_json::Value =
+        serde_json::from_str(&mixed_json.stdout).expect("valid mixed JSON");
+    assert_eq!(mixed_val["status"], "findings");
+    assert_eq!(
+        mixed_val["findings"].as_array().expect("findings").len(),
+        mixed_text.stdout.lines().count()
+    );
+
+    // 4. Structured stderr JSON errors for missing path & usage error, plus invalid `--format yaml`.
+    let missing = temp.child("missing");
+    let missing_json = run_okfq(
+        [
+            OsStr::new("validate"),
+            OsStr::new("--format"),
+            OsStr::new("json"),
+            missing.as_os_str(),
+        ],
+        None,
+    );
+    assert_eq!(missing_json.code, Some(2));
+    assert!(missing_json.stdout.is_empty());
+    assert_eq!(missing_json.stderr.lines().count(), 1);
+    let err_val: serde_json::Value =
+        serde_json::from_str(&missing_json.stderr).expect("valid JSON error");
+    assert_eq!(err_val["schema"], 1);
+    assert_eq!(err_val["command"], "validate");
+    assert_eq!(err_val["status"], "error");
+    assert_eq!(err_val["error"]["kind"], "bundle_not_found");
+    assert_eq!(err_val["error"]["path"], missing.to_string_lossy().as_ref());
+
+    let usage_json = run_okfq(["validate", "--unknown", "--format", "json"], None);
+    assert_eq!(usage_json.code, Some(2));
+    assert!(usage_json.stdout.is_empty());
+    let usage_val: serde_json::Value =
+        serde_json::from_str(&usage_json.stderr).expect("valid JSON usage error");
+    assert_eq!(usage_val["schema"], 1);
+    assert_eq!(usage_val["command"], "validate");
+    assert_eq!(usage_val["status"], "error");
+    assert_eq!(usage_val["error"]["kind"], "usage");
+
+    let bad_fmt = run_okfq(
+        [
+            OsStr::new("validate"),
+            clean_dir.as_os_str(),
+            OsStr::new("--format"),
+            OsStr::new("yaml"),
+        ],
+        None,
+    );
+    assert_operational_error(&bad_fmt, &["invalid --format value 'yaml'", "okfq help"]);
+    assert_eq!(bad_fmt.stderr.lines().count(), 2);
+}

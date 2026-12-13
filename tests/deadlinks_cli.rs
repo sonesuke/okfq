@@ -1028,3 +1028,171 @@ fn quiet_suppresses_stderr_summary_preserves_findings_and_errors_and_rejects_inv
         assert_eq!(out.stderr.lines().count(), 2);
     }
 }
+
+#[test]
+fn format_json_fixture_round_trips_counts_and_emits_structured_errors() {
+    let temp = TempDir::new("deadlinks-json-fixture");
+    let bundle_dir = temp.child("bundle");
+    write_file(
+        &bundle_dir.join("valid.md"),
+        "---\ntype: Concept\ntitle: Valid\n---\n\nClean body.\n",
+    );
+    let canonical = std::fs::canonicalize(&bundle_dir).expect("bundle canonicalizes");
+
+    // 1. Clean bundle: status = "ok", findings = [], stderr summary preserved, --quiet empties stderr.
+    let clean_text = run_okfq(
+        [
+            OsStr::new("deadlinks"),
+            OsStr::new("--format"),
+            OsStr::new("text"),
+            bundle_dir.as_os_str(),
+        ],
+        None,
+    );
+    let clean_json = run_okfq(
+        [
+            OsStr::new("deadlinks"),
+            OsStr::new("--format"),
+            OsStr::new("json"),
+            bundle_dir.as_os_str(),
+        ],
+        None,
+    );
+    assert_eq!(clean_text.code, Some(0));
+    assert!(clean_text.stdout.is_empty());
+    assert_eq!(clean_json.code, Some(0));
+    assert_eq!(
+        clean_json.stderr,
+        "okfq deadlinks: 1 concepts, 0 dead links\n"
+    );
+    assert!(clean_json.stdout.ends_with('\n') && !clean_json.stdout.contains('\r'));
+    assert_eq!(clean_json.stdout.lines().count(), 1);
+    let clean_val: serde_json::Value =
+        serde_json::from_str(&clean_json.stdout).expect("clean deadlinks stdout is valid JSON");
+    let clean_obj = clean_val.as_object().expect("top-level JSON object");
+    assert_eq!(clean_obj.len(), 5);
+    assert_eq!(clean_obj["schema"], 1);
+    assert_eq!(clean_obj["command"], "deadlinks");
+    assert_eq!(clean_obj["bundle"], canonical.to_string_lossy().as_ref());
+    assert_eq!(clean_obj["status"], "ok");
+    assert_eq!(
+        clean_obj["findings"]
+            .as_array()
+            .expect("findings array")
+            .len(),
+        0
+    );
+
+    // 2. Broken Markdown link and broken OKF path field: text↔json count round-trip + line/column ints.
+    write_file(
+        &bundle_dir.join("broken.md"),
+        "---\ntype: Concept\ntitle: Broken\nresource: /missing/asset.sql\n---\n\nSee [nope](missing.md).\n",
+    );
+    let broken_text = run_okfq([OsStr::new("deadlinks"), bundle_dir.as_os_str()], None);
+    let broken_json = run_okfq(
+        [
+            OsStr::new("deadlinks"),
+            bundle_dir.as_os_str(),
+            OsStr::new("--format=json"),
+        ],
+        None,
+    );
+    assert_eq!(broken_text.code, Some(1));
+    assert_eq!(broken_json.code, Some(1));
+    assert_eq!(
+        broken_json.stderr,
+        "okfq deadlinks: 2 concepts, 2 dead links\n"
+    );
+    assert_eq!(broken_json.stdout.lines().count(), 1);
+    let broken_val: serde_json::Value =
+        serde_json::from_str(&broken_json.stdout).expect("broken deadlinks stdout is valid JSON");
+    assert_eq!(broken_val["schema"], 1);
+    assert_eq!(broken_val["command"], "deadlinks");
+    assert_eq!(broken_val["bundle"], canonical.to_string_lossy().as_ref());
+    assert_eq!(broken_val["status"], "findings");
+    let findings = broken_val["findings"].as_array().expect("findings array");
+    assert_eq!(findings.len(), broken_text.stdout.lines().count());
+    assert_eq!(findings.len(), 2);
+    for finding in findings {
+        let obj = finding.as_object().expect("finding object");
+        assert_eq!(obj.len(), 6);
+        assert_eq!(obj["path"], "broken.md");
+        assert!(obj["line"].as_u64().expect("integer line") >= 1);
+        assert!(obj["column"].as_u64().expect("integer column") >= 1);
+        assert!(obj["kind"].is_string());
+        assert!(obj["message"].is_string());
+        assert!(obj["detail"].is_string());
+    }
+    assert_eq!(findings[0]["kind"], "resource");
+    assert_eq!(findings[0]["line"], 4);
+    assert_eq!(findings[0]["column"], 1);
+    assert_eq!(findings[0]["detail"], "/missing/asset.sql");
+    assert_eq!(findings[1]["kind"], "markdown link");
+    assert_eq!(findings[1]["line"], 7);
+    assert_eq!(findings[1]["column"], 5);
+    assert_eq!(findings[1]["detail"], "missing.md");
+
+    // 3. `--quiet` suppresses stderr summary in JSON mode while preserving stdout JSON.
+    let quiet_json = run_okfq(
+        [
+            OsStr::new("deadlinks"),
+            bundle_dir.as_os_str(),
+            OsStr::new("--format"),
+            OsStr::new("json"),
+            OsStr::new("--quiet"),
+        ],
+        None,
+    );
+    assert_eq!(quiet_json.code, Some(1));
+    assert_eq!(quiet_json.stdout, broken_json.stdout);
+    assert!(quiet_json.stderr.is_empty());
+
+    // 4. Operational error (missing path) in JSON mode emits structured JSON on stderr, empty stdout.
+    let missing = temp.child("no-such-bundle");
+    let missing_json = run_okfq(
+        [
+            OsStr::new("deadlinks"),
+            OsStr::new("--format"),
+            OsStr::new("json"),
+            OsStr::new("--quiet"),
+            missing.as_os_str(),
+        ],
+        None,
+    );
+    assert_eq!(missing_json.code, Some(2));
+    assert!(missing_json.stdout.is_empty());
+    assert_eq!(missing_json.stderr.lines().count(), 1);
+    let err_val: serde_json::Value =
+        serde_json::from_str(&missing_json.stderr).expect("valid JSON error on stderr");
+    assert_eq!(err_val["schema"], 1);
+    assert_eq!(err_val["command"], "deadlinks");
+    assert_eq!(err_val["status"], "error");
+    assert_eq!(err_val["error"]["kind"], "bundle_not_found");
+    assert!(err_val["error"]["message"].is_string());
+    assert_eq!(err_val["error"]["path"], missing.to_string_lossy().as_ref());
+
+    // 5. Usage error in JSON mode emits structured JSON on stderr; invalid `--format yaml` emits text.
+    let usage_json = run_okfq(["deadlinks", "--format", "json", "--unknown"], None);
+    assert_eq!(usage_json.code, Some(2));
+    assert!(usage_json.stdout.is_empty());
+    assert_eq!(usage_json.stderr.lines().count(), 1);
+    let usage_val: serde_json::Value =
+        serde_json::from_str(&usage_json.stderr).expect("valid JSON usage error");
+    assert_eq!(usage_val["schema"], 1);
+    assert_eq!(usage_val["command"], "deadlinks");
+    assert_eq!(usage_val["status"], "error");
+    assert_eq!(usage_val["error"]["kind"], "usage");
+    assert!(usage_val["error"].get("path").is_none());
+
+    let bad_fmt = run_okfq(
+        [
+            OsStr::new("deadlinks"),
+            bundle_dir.as_os_str(),
+            OsStr::new("--format"),
+            OsStr::new("yaml"),
+        ],
+        None,
+    );
+    assert_operational_error(&bad_fmt, &["invalid --format value 'yaml'", "okfq help"]);
+    assert_eq!(bad_fmt.stderr.lines().count(), 2);
+}

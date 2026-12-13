@@ -207,12 +207,14 @@ fn subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands() {
         (
             "deadlinks",
             &[
-                "okfq deadlinks [--bundle <path> | <bundle>] [--quiet]",
+                "okfq deadlinks [--bundle <path> | <bundle>] [--quiet] [--format <fmt>]",
                 "<bundle>",
                 "--bundle <path>",
                 "default: .",
                 "--quiet",
                 "default: disabled",
+                "--format <fmt>",
+                "Output format: text or json (default: text)",
                 "-h, --help",
                 "Read-only",
                 "<path>:<line>: <kind>: <target>",
@@ -228,13 +230,15 @@ fn subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands() {
         (
             "validate",
             &[
-                "okfq validate [--bundle <path> | <bundle>] [--strict] [--quiet]",
+                "okfq validate [--bundle <path> | <bundle>] [--strict] [--quiet] [--format <fmt>]",
                 "<bundle>",
                 "--bundle <path>",
                 "default: .",
                 "--strict",
                 "--quiet",
                 "default: disabled",
+                "--format <fmt>",
+                "Output format: text or json (default: text)",
                 "--strict: warnings fail",
                 "-h, --help",
                 "OKF v0.3",
@@ -253,13 +257,15 @@ fn subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands() {
         (
             "format",
             &[
-                "okfq format [--bundle <path> | <bundle>] [--check] [--quiet]",
+                "okfq format [--bundle <path> | <bundle>] [--check] [--quiet] [--format <fmt>]",
                 "<bundle>",
                 "--bundle <path>",
                 "default: .",
                 "--check",
                 "--quiet",
                 "default: disabled",
+                "--format <fmt>",
+                "Output format: text or json (default: text)",
                 "write mode",
                 "check mode",
                 "YAML 1.2",
@@ -278,7 +284,7 @@ fn subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands() {
         (
             "find",
             &[
-                "okfq find [--bundle <path> | <bundle>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale] [--list-types] [--quiet]",
+                "okfq find [--bundle <path> | <bundle>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale] [--list-types] [--quiet] [--format <fmt>]",
                 "<bundle>",
                 "--bundle <path>",
                 "default: .",
@@ -292,6 +298,8 @@ fn subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands() {
                 "--stale",
                 "--list-types",
                 "--quiet",
+                "--format <fmt>",
+                "Output format: text or json (default: text)",
                 "note: no concept has type '<value>'; see 'okfq find --list-types'.",
                 "-h, --help",
                 "Read-only",
@@ -308,8 +316,8 @@ fn subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands() {
         (
             "links",
             &[
-                "okfq links [--bundle <path>] <concept> [--depth <n>] [--direction <dir>] [--edge <kind>] [--quiet]",
-                "Pass the bundle root with --bundle only because the positional\n  slot is reserved for <concept>.",
+                "okfq links [--bundle <path>] <concept> [--depth <n>] [--direction <dir>] [--edge <kind>] [--quiet] [--format <fmt>]",
+                "Pass the\n  bundle root with --bundle only because the positional slot is reserved for\n  <concept>.",
                 "<concept>",
                 "host path inside the bundle root",
                 "required",
@@ -323,6 +331,8 @@ fn subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands() {
                 "default: all",
                 "--quiet",
                 "default: disabled",
+                "--format <fmt>",
+                "Output format: text or json (default: text)",
                 "-h, --help",
                 "Read-only",
                 "  0  ",
@@ -336,8 +346,8 @@ fn subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands() {
         (
             "toc",
             &[
-                "okfq toc [--bundle <path>] [<subdir>] [--depth <n>] [--quiet]",
-                "Pass the bundle root with --bundle\n  only because the positional slot is reserved for <subdir>.",
+                "okfq toc [--bundle <path>] [<subdir>] [--depth <n>] [--quiet] [--format <fmt>]",
+                "Pass the bundle root with --bundle only because the positional slot is\n  reserved for <subdir>.",
                 "<subdir>",
                 "host path inside the bundle root",
                 "default: bundle root",
@@ -347,6 +357,8 @@ fn subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands() {
                 "0 = names only (default: unlimited)",
                 "--quiet",
                 "default: disabled",
+                "--format <fmt>",
+                "Output format: text or json (default: text)",
                 "With --depth 0",
                 "-h, --help",
                 "Read-only",
@@ -361,13 +373,15 @@ fn subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands() {
         (
             "index",
             &[
-                "okfq index [--bundle <path> | <bundle>] [--force] [--quiet]",
+                "okfq index [--bundle <path> | <bundle>] [--force] [--quiet] [--format <fmt>]",
                 "<bundle>",
                 "--bundle <path>",
                 "default: .",
                 "--force",
                 "--quiet",
                 "default: disabled",
+                "--format <fmt>",
+                "Output format: text or json (default: text)",
                 "vaporetto",
                 "en_stem",
                 "cache directory",
@@ -383,7 +397,7 @@ fn subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands() {
         (
             "search",
             &[
-                "okfq search [--bundle <path> | <bundle>] <query> [--limit <n>] [--quiet]",
+                "okfq search [--bundle <path> | <bundle>] <query> [--limit <n>] [--quiet] [--format <fmt>]",
                 "<bundle>",
                 "<query>",
                 "required",
@@ -393,6 +407,9 @@ fn subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands() {
                 "default: 20",
                 "--quiet",
                 "default: disabled",
+                "--format <fmt>",
+                "Output format: text or json (default: text)",
+                "escaped as \\:",
                 "read-only",
                 "<bundle-relative-path>: <snippet>",
                 "stale",
@@ -1140,4 +1157,53 @@ fn domain_subcommands_do_not_regress_after_adding_help() {
     assert_eq!(match_out.code, Some(0));
     assert_eq!(match_out.stdout, "cli.md\n");
     assert_eq!(match_out.stderr, "okfq find: 1 results\n");
+}
+
+#[test]
+fn help_lists_format_on_domain_commands_and_rejects_format_on_help() {
+    for subcommand in [
+        "deadlinks",
+        "validate",
+        "format",
+        "find",
+        "links",
+        "toc",
+        "index",
+        "search",
+    ] {
+        let out = run_okfq(["help", subcommand], None);
+        assert_help_success(&out);
+        assert!(
+            out.stdout.contains("--format <fmt>")
+                && out
+                    .stdout
+                    .contains("Output format: text or json (default: text)"),
+            "help for {subcommand} must document --format <fmt> (default: text):\n{}",
+            out.stdout
+        );
+    }
+
+    for argv in [
+        vec!["help", "--format", "json"],
+        vec!["help", "--format=json"],
+        vec!["help", "--format", "text"],
+        vec!["help", "validate", "--format", "json"],
+        vec!["--help", "--format", "json"],
+        vec!["-h", "--format", "json"],
+        vec!["validate", "--help", "--format", "json"],
+    ] {
+        let out = run_okfq(argv.clone(), None);
+        assert_eq!(out.code, Some(2), "{argv:?} must exit 2");
+        assert!(out.stdout.is_empty(), "{argv:?} must leave stdout empty");
+        assert_eq!(
+            out.stderr.lines().count(),
+            2,
+            "{argv:?} must emit two-line diagnostic on stderr: {:?}",
+            out.stderr
+        );
+        assert!(out.stderr.contains("error: unexpected argument '--format"));
+        assert!(out.stderr.contains(
+            "Run 'okfq help' for the full synopsis, or 'okfq help <subcommand>' for details."
+        ));
+    }
 }

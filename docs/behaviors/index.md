@@ -13,7 +13,7 @@
 
 ## Shared System State
 
-Every behavior under `docs/behaviors/` is an operation on the same five system state factors: `--bundle path`, `bundle content`, `exit status`, `standard output`, and `standard error`. Per-command flags and operands (`--check`, `--tag`, `<concept>`, `<subdir>`, `<query>`, `--depth`, `--limit`, `--force`, and so on) are argument factors defined in each behavior document, not state factors.
+Every behavior under `docs/behaviors/` is an operation on the same five system state factors: `--bundle path`, `bundle content`, `exit status`, `standard output`, and `standard error`. Per-command flags and operands (`--check`, `--format`, `--quiet`, `--strict`, `--tag`, `<concept>`, `<subdir>`, `<query>`, `--depth`, `--limit`, `--force`, and so on) are argument factors defined in each behavior document, not state factors.
 
 The tables below are the single source of truth for the shared state factors and their shared base levels. Individual behavior documents name these five state factors and define only their own level narrowings and argument factors.
 
@@ -54,7 +54,7 @@ The tables below are the single source of truth for the shared state factors and
 | `not run` | Initial state before command invocation. |
 | `empty`   | Zero bytes written to standard output.   |
 
-- Each behavior document narrows `standard output` with the non-empty output levels emitted by that operation.
+- Each behavior document narrows `standard output` with the non-empty output levels emitted by that operation (including `JSON report` on the eight domain commands when `--format` is `json`).
 
 ### State factor: `standard error`
 
@@ -63,4 +63,4 @@ The tables below are the single source of truth for the shared state factors and
 | `not run` | Initial state before command invocation. |
 | `empty`   | Zero bytes written to standard error.    |
 
-- Each behavior document narrows `standard error` with the non-empty summary, notice, note, or diagnostic levels emitted by that operation.
+- Each behavior document narrows `standard error` with the non-empty summary, notice, note, or diagnostic levels emitted by that operation (including `JSON error object` on the eight domain commands when exit status is `2` and `--format` is `json`).

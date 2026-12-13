@@ -1971,3 +1971,168 @@ fn quiet_suppresses_stderr_summary_and_counts_all_concepts_under_target_dir() {
         assert_eq!(out.stderr.lines().count(), 2);
     }
 }
+
+fn count_json_toc_nodes(nodes: &[serde_json::Value]) -> usize {
+    let mut total = 0usize;
+    for node in nodes {
+        let obj = node.as_object().expect("toc node must be object");
+        assert!(obj["name"].is_string(), "toc node must have string name");
+        let children = obj["children"]
+            .as_array()
+            .expect("toc node must have children array");
+        if let Some(path) = obj.get("path") {
+            assert!(path.is_string(), "concept path must be string");
+            assert!(children.is_empty(), "concept node must have empty children");
+            assert!(obj.len() == 3 || (obj.len() == 4 && obj["description"].is_string()));
+        } else {
+            assert!(
+                obj.get("description").is_none(),
+                "directory node must omit description"
+            );
+            assert_eq!(obj.len(), 2, "directory node has only name and children");
+        }
+        total += 1 + count_json_toc_nodes(children);
+    }
+    total
+}
+
+#[test]
+fn format_json_fixture_emits_nested_tree_round_trips_counts_and_structured_errors() {
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let docs_canonical = std::fs::canonicalize(repo_root.join("docs")).expect("docs canonicalizes");
+
+    // 1. Full nested tree on `docs/`: recursive node count equals text line count.
+    let full_text = run_okfq(["toc", "--bundle", "docs"], Some(&repo_root));
+    let full_json = run_okfq(
+        ["toc", "--bundle", "docs", "--format", "json"],
+        Some(&repo_root),
+    );
+    assert_eq!(full_text.code, Some(0));
+    assert_eq!(full_json.code, Some(0));
+    assert_eq!(full_json.stderr, "okfq toc: 29 concepts\n");
+    assert!(full_json.stdout.ends_with('\n') && !full_json.stdout.contains('\r'));
+    assert_eq!(full_json.stdout.lines().count(), 1);
+    let full_val: serde_json::Value =
+        serde_json::from_str(&full_json.stdout).expect("valid toc JSON");
+    assert_eq!(full_val.as_object().expect("object").len(), 5);
+    assert_eq!(full_val["schema"], 1);
+    assert_eq!(full_val["command"], "toc");
+    assert_eq!(
+        full_val["bundle"],
+        docs_canonical.to_string_lossy().as_ref()
+    );
+    assert_eq!(full_val["status"], "ok");
+    let tree = full_val["tree"].as_array().expect("tree array");
+    assert_eq!(count_json_toc_nodes(tree), full_text.stdout.lines().count());
+    // Confirm nested structure: top-level `actors` directory contains `Developer` concept child.
+    let actors = tree
+        .iter()
+        .find(|node| node["name"] == "actors")
+        .expect("actors directory node present");
+    assert!(actors.get("path").is_none());
+    let actors_children = actors["children"].as_array().expect("actors children");
+    assert_eq!(actors_children.len(), 1);
+    assert_eq!(actors_children[0]["name"], "Developer");
+    assert_eq!(actors_children[0]["path"], "actors/developer.md");
+    assert!(actors_children[0]["description"].is_string());
+    assert_eq!(actors_children[0]["children"], serde_json::json!([]));
+
+    // 2. `--depth 0 --format=json`: directory nodes have empty children, count equals text lines.
+    let depth0_text = run_okfq(
+        ["toc", "--bundle", "docs", "--depth", "0"],
+        Some(&repo_root),
+    );
+    let depth0_json = run_okfq(
+        ["toc", "--bundle", "docs", "--depth", "0", "--format=json"],
+        Some(&repo_root),
+    );
+    assert_eq!(depth0_json.code, Some(0));
+    assert_eq!(depth0_json.stderr, "okfq toc: 29 concepts\n");
+    let depth0_val: serde_json::Value =
+        serde_json::from_str(&depth0_json.stdout).expect("valid depth 0 toc JSON");
+    let depth0_tree = depth0_val["tree"].as_array().expect("tree array");
+    assert_eq!(
+        count_json_toc_nodes(depth0_tree),
+        depth0_text.stdout.lines().count()
+    );
+    assert_eq!(depth0_tree.len(), 5);
+    for dir in depth0_tree {
+        assert_eq!(dir["children"], serde_json::json!([]));
+    }
+
+    // 3. Empty bundle + `--quiet`: `"tree": []`, empty stderr.
+    let temp = TempDir::new("toc-json-empty");
+    let empty_dir = temp.child("empty");
+    create_dir(&empty_dir);
+    let empty_json = run_okfq(
+        [
+            OsStr::new("toc"),
+            OsStr::new("--bundle"),
+            empty_dir.as_os_str(),
+            OsStr::new("--format"),
+            OsStr::new("json"),
+            OsStr::new("--quiet"),
+        ],
+        None,
+    );
+    assert_eq!(empty_json.code, Some(0));
+    assert!(empty_json.stderr.is_empty());
+    let empty_val: serde_json::Value =
+        serde_json::from_str(&empty_json.stdout).expect("valid empty toc JSON");
+    assert_eq!(empty_val["tree"], serde_json::json!([]));
+
+    // 4. Structured stderr JSON errors for invalid subdir, invalid depth, missing bundle.
+    let bad_subdir = run_okfq(
+        ["toc", "--bundle", "docs", "no-such-dir", "--format", "json"],
+        Some(&repo_root),
+    );
+    assert_eq!(bad_subdir.code, Some(2));
+    assert!(bad_subdir.stdout.is_empty());
+    let subdir_err: serde_json::Value =
+        serde_json::from_str(&bad_subdir.stderr).expect("valid subdir JSON error");
+    assert_eq!(subdir_err["schema"], 1);
+    assert_eq!(subdir_err["command"], "toc");
+    assert_eq!(subdir_err["status"], "error");
+    assert_eq!(subdir_err["error"]["kind"], "invalid_subdir");
+    assert_eq!(subdir_err["error"]["path"], "no-such-dir");
+
+    let bad_depth = run_okfq(
+        [
+            "toc", "--bundle", "docs", "--depth", "-1", "--format", "json",
+        ],
+        Some(&repo_root),
+    );
+    assert_eq!(bad_depth.code, Some(2));
+    assert!(bad_depth.stdout.is_empty());
+    let depth_err: serde_json::Value =
+        serde_json::from_str(&bad_depth.stderr).expect("valid depth JSON error");
+    assert_eq!(depth_err["error"]["kind"], "invalid_query");
+
+    let missing = temp.child("missing");
+    let missing_json = run_okfq(
+        [
+            OsStr::new("toc"),
+            OsStr::new("--bundle"),
+            missing.as_os_str(),
+            OsStr::new("--format"),
+            OsStr::new("json"),
+        ],
+        None,
+    );
+    assert_eq!(missing_json.code, Some(2));
+    assert!(missing_json.stdout.is_empty());
+    let missing_err: serde_json::Value =
+        serde_json::from_str(&missing_json.stderr).expect("valid missing bundle JSON error");
+    assert_eq!(missing_err["error"]["kind"], "bundle_not_found");
+    assert_eq!(
+        missing_err["error"]["path"],
+        missing.to_string_lossy().as_ref()
+    );
+
+    let bad_fmt = run_okfq(
+        ["toc", "--bundle", "docs", "--format", "yaml"],
+        Some(&repo_root),
+    );
+    assert_operational_error(&bad_fmt, &["invalid --format value 'yaml'", "okfq help"]);
+    assert_eq!(bad_fmt.stderr.lines().count(), 2);
+}

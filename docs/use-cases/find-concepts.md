@@ -25,7 +25,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`find`](../beha
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`find`](../behaviors/find.md) with `filter arguments` = `none`.
+  1. `alice` runs [`find`](../behaviors/find.md) with `filter arguments` = `none`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `matching concepts`
@@ -43,7 +43,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`find`](../beha
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`find`](../behaviors/find.md) with `filter arguments` = `none`.
+  1. `alice` runs [`find`](../behaviors/find.md) with `filter arguments` = `none`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `no concepts`
@@ -61,7 +61,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`find`](../beha
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`find`](../behaviors/find.md) with `filter arguments` = `--tag`.
+  1. `alice` runs [`find`](../behaviors/find.md) with `filter arguments` = `--tag`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `matching concepts`
@@ -79,7 +79,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`find`](../beha
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`find`](../behaviors/find.md) with `filter arguments` = `--tag`.
+  1. `alice` runs [`find`](../behaviors/find.md) with `filter arguments` = `--tag`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `no matching concepts`
@@ -97,7 +97,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`find`](../beha
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`find`](../behaviors/find.md) with `filter arguments` = `--match --regex`.
+  1. `alice` runs [`find`](../behaviors/find.md) with `filter arguments` = `--match --regex`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `matching concepts`
@@ -115,7 +115,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`find`](../beha
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`find`](../behaviors/find.md) with `filter arguments` = `--trust unverified`.
+  1. `alice` runs [`find`](../behaviors/find.md) with `filter arguments` = `--trust unverified`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `stale verification only`
@@ -133,7 +133,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`find`](../beha
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`find`](../behaviors/find.md) with `filter arguments` = `--trust human-reviewed`.
+  1. `alice` runs [`find`](../behaviors/find.md) with `filter arguments` = `--trust human-reviewed`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `stale verification only`
@@ -151,7 +151,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`find`](../beha
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`find`](../behaviors/find.md) with `filter arguments` = `--stale`.
+  1. `alice` runs [`find`](../behaviors/find.md) with `filter arguments` = `--stale`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `malformed stale_after only`
@@ -169,7 +169,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`find`](../beha
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`find`](../behaviors/find.md) with `filter arguments` = `combined filters`.
+  1. `alice` runs [`find`](../behaviors/find.md) with `filter arguments` = `combined filters`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `matching concepts`
@@ -187,7 +187,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`find`](../beha
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`find`](../behaviors/find.md) with `filter arguments` = `--tag`.
+  1. `alice` runs [`find`](../behaviors/find.md) with `filter arguments` = `--tag`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `positional existing directory`
   - `bundle content` = `matching concepts`
@@ -205,7 +205,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`find`](../beha
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`find`](../behaviors/find.md) with `filter arguments` = `--list-types`.
+  1. `alice` runs [`find`](../behaviors/find.md) with `filter arguments` = `--list-types`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `positional existing directory`
   - `bundle content` = `matching concepts`
@@ -223,7 +223,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`find`](../beha
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`find`](../behaviors/find.md) with `filter arguments` = `--list-types with filters`.
+  1. `alice` runs [`find`](../behaviors/find.md) with `filter arguments` = `--list-types with filters`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `matching concepts`
@@ -241,7 +241,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`find`](../beha
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`find`](../behaviors/find.md) with `filter arguments` = `--type`.
+  1. `alice` runs [`find`](../behaviors/find.md) with `filter arguments` = `--type`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `no matching concepts`
@@ -259,7 +259,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`find`](../beha
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`find`](../behaviors/find.md) with `filter arguments` = `--status`.
+  1. `alice` runs [`find`](../behaviors/find.md) with `filter arguments` = `--status`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `no matching concepts`
@@ -277,7 +277,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`find`](../beha
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`find`](../behaviors/find.md) with `filter arguments` = `--type`.
+  1. `alice` runs [`find`](../behaviors/find.md) with `filter arguments` = `--type`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `matching concepts with absent filter value`
@@ -295,13 +295,31 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`find`](../beha
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`find`](../behaviors/find.md) with `filter arguments` = `--quiet with filters`.
+  1. `alice` runs [`find`](../behaviors/find.md) with `filter arguments` = `--quiet with filters`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `matching concepts with absent filter value`
   - `exit status` = `0`
   - `standard output` = `sorted concept paths`
   - `standard error` = `empty`
+
+### List matching concepts as a JSON report with `--format json`
+
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `matching concepts`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`find`](../behaviors/find.md) with `filter arguments` = `none`, `--format` = `json`.
+- **Expected ending state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `matching concepts`
+  - `exit status` = `0`
+  - `standard output` = `JSON report`
+  - `standard error` = `summary line`
 
 ### Emit no stderr note when a present filter value is excluded by another filter
 
@@ -313,7 +331,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`find`](../beha
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`find`](../behaviors/find.md) with `filter arguments` = `combined filters`.
+  1. `alice` runs [`find`](../behaviors/find.md) with `filter arguments` = `combined filters`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `no matching concepts`
@@ -331,7 +349,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`find`](../beha
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`find`](../behaviors/find.md) with `filter arguments` = `none`.
+  1. `alice` runs [`find`](../behaviors/find.md) with `filter arguments` = `none`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `omitted`
   - `bundle content` = `matching concepts`
@@ -349,7 +367,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`find`](../beha
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`find`](../behaviors/find.md) with `filter arguments` = `invalid --trust`.
+  1. `alice` runs [`find`](../behaviors/find.md) with `filter arguments` = `invalid --trust`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `not applicable`
@@ -367,7 +385,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`find`](../beha
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`find`](../behaviors/find.md) with `filter arguments` = `not applicable`.
+  1. `alice` runs [`find`](../behaviors/find.md) with `filter arguments` = `not applicable`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `missing path`
   - `bundle content` = `not applicable`
@@ -385,7 +403,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`find`](../beha
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`find`](../behaviors/find.md) with `filter arguments` = `none`.
+  1. `alice` runs [`find`](../behaviors/find.md) with `filter arguments` = `none`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `unreadable file`
@@ -403,8 +421,8 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`find`](../beha
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`find`](../behaviors/find.md) with `filter arguments` = `--tag`.
-  2. `bob` ([`Developer`](../actors/developer.md)) runs [`find`](../behaviors/find.md) with `filter arguments` = `--tag`.
+  1. `alice` runs [`find`](../behaviors/find.md) with `filter arguments` = `--tag`, `--format` = `text`.
+  2. `bob` ([`Developer`](../actors/developer.md)) runs [`find`](../behaviors/find.md) with `filter arguments` = `--tag`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `matching concepts`

@@ -26,7 +26,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`format`](../be
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`format`](../behaviors/format.md) with `mode` = `write`.
+  1. `alice` runs [`format`](../behaviors/format.md) with `mode` = `write`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `already formatted`
@@ -44,7 +44,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`format`](../be
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`format`](../behaviors/format.md) with `mode` = `write`.
+  1. `alice` runs [`format`](../behaviors/format.md) with `mode` = `write`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `already formatted`
@@ -62,7 +62,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`format`](../be
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`format`](../behaviors/format.md) with `mode` = `write`.
+  1. `alice` runs [`format`](../behaviors/format.md) with `mode` = `write`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `invalid YAML frontmatter`
@@ -80,7 +80,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`format`](../be
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`format`](../behaviors/format.md) with `mode` = `write`.
+  1. `alice` runs [`format`](../behaviors/format.md) with `mode` = `write`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `invalid YAML frontmatter`
@@ -98,7 +98,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`format`](../be
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`format`](../behaviors/format.md) with `mode` = `check`.
+  1. `alice` runs [`format`](../behaviors/format.md) with `mode` = `check`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `already formatted`
@@ -116,7 +116,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`format`](../be
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`format`](../behaviors/format.md) with `mode` = `check`.
+  1. `alice` runs [`format`](../behaviors/format.md) with `mode` = `check`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `needs GFM table alignment`
@@ -134,7 +134,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`format`](../be
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`format`](../behaviors/format.md) with `mode` = `check`.
+  1. `alice` runs [`format`](../behaviors/format.md) with `mode` = `check`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `needs frontmatter formatting`
@@ -152,7 +152,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`format`](../be
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`format`](../behaviors/format.md) with `mode` = `check`.
+  1. `alice` runs [`format`](../behaviors/format.md) with `mode` = `check`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `duplicate frontmatter keys`
@@ -170,7 +170,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`format`](../be
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`format`](../behaviors/format.md) with `mode` = `check`.
+  1. `alice` runs [`format`](../behaviors/format.md) with `mode` = `check`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `needs formatting and invalid YAML frontmatter`
@@ -188,7 +188,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`format`](../be
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`format`](../behaviors/format.md) with `mode` = `check`.
+  1. `alice` runs [`format`](../behaviors/format.md) with `mode` = `check`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `positional existing directory`
   - `bundle content` = `already formatted`
@@ -206,13 +206,31 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`format`](../be
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`format`](../behaviors/format.md) with `mode` = `check --quiet`.
+  1. `alice` runs [`format`](../behaviors/format.md) with `mode` = `check --quiet`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `needs GFM table alignment`
   - `exit status` = `1`
   - `standard output` = `unformatted files`
   - `standard error` = `empty`
+
+### Check a bundle and emit a JSON report with `--format json`
+
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `needs formatting and invalid YAML frontmatter`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`format`](../behaviors/format.md) with `mode` = `check`, `--format` = `json`.
+- **Expected ending state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `needs formatting and invalid YAML frontmatter`
+  - `exit status` = `1`
+  - `standard output` = `JSON report`
+  - `standard error` = `summary line`
 
 ### Format the current working directory when `--bundle` is omitted
 
@@ -224,7 +242,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`format`](../be
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`format`](../behaviors/format.md) with `mode` = `write`.
+  1. `alice` runs [`format`](../behaviors/format.md) with `mode` = `write`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `omitted`
   - `bundle content` = `already formatted`
@@ -242,9 +260,9 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`format`](../be
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`format`](../behaviors/format.md) with `mode` = `write`.
-  2. `alice` runs [`format`](../behaviors/format.md) with `mode` = `write`.
-  3. `bob` ([`Developer`](../actors/developer.md)) runs [`format`](../behaviors/format.md) with `mode` = `check`.
+  1. `alice` runs [`format`](../behaviors/format.md) with `mode` = `write`, `--format` = `text`.
+  2. `alice` runs [`format`](../behaviors/format.md) with `mode` = `write`, `--format` = `text`.
+  3. `bob` ([`Developer`](../actors/developer.md)) runs [`format`](../behaviors/format.md) with `mode` = `check`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `already formatted`
@@ -262,8 +280,8 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`format`](../be
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`format`](../behaviors/format.md) with `mode` = `check`.
-  2. `bob` ([`Developer`](../actors/developer.md)) runs [`format`](../behaviors/format.md) with `mode` = `check`.
+  1. `alice` runs [`format`](../behaviors/format.md) with `mode` = `check`, `--format` = `text`.
+  2. `bob` ([`Developer`](../actors/developer.md)) runs [`format`](../behaviors/format.md) with `mode` = `check`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `needs GFM table alignment`
@@ -281,7 +299,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`format`](../be
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`format`](../behaviors/format.md) with `mode` = `write`.
+  1. `alice` runs [`format`](../behaviors/format.md) with `mode` = `write`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `missing path`
   - `bundle content` = `not applicable`
@@ -299,7 +317,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`format`](../be
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`format`](../behaviors/format.md) with `mode` = `write`.
+  1. `alice` runs [`format`](../behaviors/format.md) with `mode` = `write`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `unwritable file needing formatting`

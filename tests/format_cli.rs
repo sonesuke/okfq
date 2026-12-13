@@ -1671,3 +1671,162 @@ fn quiet_suppresses_stderr_summary_in_write_and_check_modes_while_preserving_fin
         assert_eq!(out.stderr.lines().count(), 2);
     }
 }
+
+#[test]
+fn format_json_fixture_round_trips_counts_for_check_and_write_modes_and_emits_structured_errors() {
+    let temp = TempDir::new("format-json-fixture");
+    let bundle_dir = temp.child("bundle");
+    write_file(
+        &bundle_dir.join("clean.md"),
+        "---\ntype: Concept\ntitle: Clean\n---\n\n# Clean\n",
+    );
+    write_file(
+        &bundle_dir.join("dirty.md"),
+        "---\ntype: Concept\ntitle: Dirty\n---\n\nTrailing spaces   \n",
+    );
+    write_file(&bundle_dir.join("invalid.md"), "---\ntype: Concept\n");
+    let canonical = fs::canonicalize(&bundle_dir).expect("bundle canonicalizes");
+
+    // 1. Check mode: changed/unchanged/invalid path arrays + findings match text lines.
+    let check_text = run_okfq(
+        [
+            OsStr::new("format"),
+            OsStr::new("--check"),
+            bundle_dir.as_os_str(),
+        ],
+        None,
+    );
+    let check_json = run_okfq(
+        [
+            OsStr::new("format"),
+            OsStr::new("--check"),
+            OsStr::new("--format"),
+            OsStr::new("json"),
+            bundle_dir.as_os_str(),
+        ],
+        None,
+    );
+    assert_eq!(check_text.code, Some(1));
+    assert_eq!(check_json.code, Some(1));
+    assert_eq!(
+        check_json.stderr,
+        "okfq format: 1 formatted, 1 need formatting, 1 invalid\n"
+    );
+    assert!(check_json.stdout.ends_with('\n') && !check_json.stdout.contains('\r'));
+    assert_eq!(check_json.stdout.lines().count(), 1);
+    let check_val: serde_json::Value =
+        serde_json::from_str(&check_json.stdout).expect("valid format check JSON");
+    assert_eq!(check_val.as_object().expect("object").len(), 8);
+    assert_eq!(check_val["schema"], 1);
+    assert_eq!(check_val["command"], "format");
+    assert_eq!(check_val["bundle"], canonical.to_string_lossy().as_ref());
+    assert_eq!(check_val["status"], "findings");
+    assert_eq!(check_val["changed"], serde_json::json!(["dirty.md"]));
+    assert_eq!(check_val["unchanged"], serde_json::json!(["clean.md"]));
+    assert_eq!(check_val["invalid"], serde_json::json!(["invalid.md"]));
+    let check_findings = check_val["findings"].as_array().expect("findings array");
+    assert_eq!(check_findings.len(), check_text.stdout.lines().count());
+    assert_eq!(check_findings.len(), 2);
+    assert_eq!(check_findings[0]["path"], "dirty.md");
+    assert_eq!(check_findings[0]["kind"], "unformatted");
+    assert_eq!(check_findings[0]["message"], "trailing whitespace");
+    assert!(check_findings[0]["line"].as_u64().expect("line") >= 1);
+    assert!(check_findings[0]["column"].as_u64().expect("column") >= 1);
+    assert!(check_findings[0].get("detail").is_none());
+    assert_eq!(check_findings[1]["path"], "invalid.md");
+    assert_eq!(check_findings[1]["kind"], "invalid");
+    assert_eq!(check_findings[1]["line"], 1);
+    assert_eq!(check_findings[1]["column"], 1);
+    assert!(check_findings[1]["detail"].is_string());
+
+    // 2. Write mode with invalid file: formats dirty.md, reports invalid.md finding, exit 1.
+    let write_json = run_okfq(
+        [
+            OsStr::new("format"),
+            OsStr::new("--format=json"),
+            bundle_dir.as_os_str(),
+        ],
+        None,
+    );
+    assert_eq!(write_json.code, Some(1));
+    assert_eq!(
+        write_json.stderr,
+        "okfq format: 1 formatted, 1 unchanged, 1 invalid\n"
+    );
+    let write_val: serde_json::Value =
+        serde_json::from_str(&write_json.stdout).expect("valid format write JSON");
+    assert_eq!(write_val["status"], "findings");
+    assert_eq!(write_val["changed"], serde_json::json!(["dirty.md"]));
+    assert_eq!(write_val["unchanged"], serde_json::json!(["clean.md"]));
+    assert_eq!(write_val["invalid"], serde_json::json!(["invalid.md"]));
+    assert_eq!(write_val["findings"].as_array().expect("findings").len(), 1);
+
+    // 3. Remove invalid file -> clean write/check exit 0 with status "ok" and --quiet empty stderr.
+    fs::remove_file(bundle_dir.join("invalid.md")).expect("invalid file removable");
+    let clean_json = run_okfq(
+        [
+            OsStr::new("format"),
+            OsStr::new("--check"),
+            OsStr::new("--format"),
+            OsStr::new("json"),
+            OsStr::new("--quiet"),
+            bundle_dir.as_os_str(),
+        ],
+        None,
+    );
+    assert_eq!(clean_json.code, Some(0));
+    assert!(clean_json.stderr.is_empty());
+    let clean_val: serde_json::Value =
+        serde_json::from_str(&clean_json.stdout).expect("valid clean format JSON");
+    assert_eq!(clean_val["status"], "ok");
+    assert_eq!(clean_val["changed"], serde_json::json!([]));
+    assert_eq!(
+        clean_val["unchanged"],
+        serde_json::json!(["clean.md", "dirty.md"])
+    );
+    assert_eq!(clean_val["invalid"], serde_json::json!([]));
+    assert_eq!(clean_val["findings"], serde_json::json!([]));
+
+    // 4. Structured JSON errors on missing path and usage error.
+    let missing = temp.child("missing");
+    let missing_json = run_okfq(
+        [
+            OsStr::new("format"),
+            OsStr::new("--format"),
+            OsStr::new("json"),
+            missing.as_os_str(),
+        ],
+        None,
+    );
+    assert_eq!(missing_json.code, Some(2));
+    assert!(missing_json.stdout.is_empty());
+    let err_val: serde_json::Value =
+        serde_json::from_str(&missing_json.stderr).expect("valid JSON error");
+    assert_eq!(err_val["schema"], 1);
+    assert_eq!(err_val["command"], "format");
+    assert_eq!(err_val["status"], "error");
+    assert_eq!(err_val["error"]["kind"], "bundle_not_found");
+    assert_eq!(err_val["error"]["path"], missing.to_string_lossy().as_ref());
+
+    let usage_json = run_okfq(["format", "--format", "json", "--check", "--check"], None);
+    assert_eq!(usage_json.code, Some(2));
+    assert!(usage_json.stdout.is_empty());
+    let usage_val: serde_json::Value =
+        serde_json::from_str(&usage_json.stderr).expect("valid JSON usage error");
+    assert_eq!(usage_val["command"], "format");
+    assert_eq!(usage_val["status"], "error");
+    assert_eq!(usage_val["error"]["kind"], "usage");
+
+    let bad_fmt = run_okfq(
+        [
+            OsStr::new("format"),
+            OsStr::new("--check"),
+            bundle_dir.as_os_str(),
+            OsStr::new("--format"),
+            OsStr::new("yaml"),
+        ],
+        None,
+    );
+    assert_operational_error(&bad_fmt, &["invalid --format value 'yaml'", "okfq help"]);
+    assert_eq!(bad_fmt.stderr.lines().count(), 2);
+}

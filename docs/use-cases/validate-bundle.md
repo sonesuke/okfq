@@ -26,7 +26,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`validate`](../
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`validate`](../behaviors/validate.md) with `validate options` = `default`.
+  1. `alice` runs [`validate`](../behaviors/validate.md) with `validate options` = `default`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `conformant`
@@ -44,7 +44,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`validate`](../
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`validate`](../behaviors/validate.md) with `validate options` = `default`.
+  1. `alice` runs [`validate`](../behaviors/validate.md) with `validate options` = `default`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `conformant with matching schema`
@@ -62,7 +62,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`validate`](../
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`validate`](../behaviors/validate.md) with `validate options` = `default`.
+  1. `alice` runs [`validate`](../behaviors/validate.md) with `validate options` = `default`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `conformant with unmatched type under .schema/`
@@ -80,7 +80,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`validate`](../
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`validate`](../behaviors/validate.md) with `validate options` = `default`.
+  1. `alice` runs [`validate`](../behaviors/validate.md) with `validate options` = `default`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `non-concept .md file`
@@ -98,7 +98,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`validate`](../
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`validate`](../behaviors/validate.md) with `validate options` = `--strict`.
+  1. `alice` runs [`validate`](../behaviors/validate.md) with `validate options` = `--strict`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `non-concept .md file`
@@ -116,7 +116,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`validate`](../
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`validate`](../behaviors/validate.md) with `validate options` = `--strict`.
+  1. `alice` runs [`validate`](../behaviors/validate.md) with `validate options` = `--strict`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `conformant`
@@ -134,13 +134,31 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`validate`](../
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`validate`](../behaviors/validate.md) with `validate options` = `--strict --quiet`.
+  1. `alice` runs [`validate`](../behaviors/validate.md) with `validate options` = `--strict --quiet`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `non-concept .md file`
   - `exit status` = `1`
   - `standard output` = `warnings only`
   - `standard error` = `empty`
+
+### Validate a bundle and emit a JSON report with `--format json`
+
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `conformance error and warning`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`validate`](../behaviors/validate.md) with `validate options` = `default`, `--format` = `json`.
+- **Expected ending state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `conformance error and warning`
+  - `exit status` = `1`
+  - `standard output` = `JSON report`
+  - `standard error` = `summary line`
 
 ### Validate a bundle with invalid YAML frontmatter
 
@@ -152,7 +170,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`validate`](../
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`validate`](../behaviors/validate.md) with `validate options` = `default`.
+  1. `alice` runs [`validate`](../behaviors/validate.md) with `validate options` = `default`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `invalid YAML frontmatter`
@@ -170,7 +188,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`validate`](../
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`validate`](../behaviors/validate.md) with `validate options` = `default`.
+  1. `alice` runs [`validate`](../behaviors/validate.md) with `validate options` = `default`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `duplicate frontmatter keys`
@@ -188,7 +206,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`validate`](../
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`validate`](../behaviors/validate.md) with `validate options` = `default`.
+  1. `alice` runs [`validate`](../behaviors/validate.md) with `validate options` = `default`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `frontmatter schema violation`
@@ -206,7 +224,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`validate`](../
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`validate`](../behaviors/validate.md) with `validate options` = `default`.
+  1. `alice` runs [`validate`](../behaviors/validate.md) with `validate options` = `default`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `duplicate schema x-okf-type`
@@ -224,7 +242,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`validate`](../
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`validate`](../behaviors/validate.md) with `validate options` = `default`.
+  1. `alice` runs [`validate`](../behaviors/validate.md) with `validate options` = `default`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `conformance error and warning`
@@ -242,7 +260,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`validate`](../
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`validate`](../behaviors/validate.md) with `validate options` = `default`.
+  1. `alice` runs [`validate`](../behaviors/validate.md) with `validate options` = `default`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `positional existing directory`
   - `bundle content` = `conformant`
@@ -260,7 +278,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`validate`](../
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`validate`](../behaviors/validate.md) with `validate options` = `default`.
+  1. `alice` runs [`validate`](../behaviors/validate.md) with `validate options` = `default`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `omitted`
   - `bundle content` = `conformant with matching schema`
@@ -278,7 +296,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`validate`](../
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`validate`](../behaviors/validate.md) with `validate options` = `not applicable`.
+  1. `alice` runs [`validate`](../behaviors/validate.md) with `validate options` = `not applicable`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `missing path`
   - `bundle content` = `not applicable`
@@ -296,7 +314,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`validate`](../
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`validate`](../behaviors/validate.md) with `validate options` = `not applicable`.
+  1. `alice` runs [`validate`](../behaviors/validate.md) with `validate options` = `not applicable`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `omitted (unresolvable current working directory)`
   - `bundle content` = `not applicable`
@@ -314,8 +332,8 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`validate`](../
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`validate`](../behaviors/validate.md) with `validate options` = `default`.
-  2. `bob` ([`Developer`](../actors/developer.md)) runs [`validate`](../behaviors/validate.md) with `validate options` = `default`.
+  1. `alice` runs [`validate`](../behaviors/validate.md) with `validate options` = `default`, `--format` = `text`.
+  2. `bob` ([`Developer`](../actors/developer.md)) runs [`validate`](../behaviors/validate.md) with `validate options` = `default`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `conformant`

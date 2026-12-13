@@ -25,7 +25,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`links`](../beh
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`links`](../behaviors/links.md) with `traversal options` = `default`, `<concept>` = `concept file path`.
+  1. `alice` runs [`links`](../behaviors/links.md) with `traversal options` = `default`, `<concept>` = `concept file path`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `adjacent concepts`
@@ -43,7 +43,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`links`](../beh
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`links`](../behaviors/links.md) with `traversal options` = `default`, `<concept>` = `concept ID`.
+  1. `alice` runs [`links`](../behaviors/links.md) with `traversal options` = `default`, `<concept>` = `concept ID`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `adjacent concepts`
@@ -61,7 +61,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`links`](../beh
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`links`](../behaviors/links.md) with `traversal options` = `default`, `<concept>` = `concept file path`.
+  1. `alice` runs [`links`](../behaviors/links.md) with `traversal options` = `default`, `<concept>` = `concept file path`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `isolated concept`
@@ -79,7 +79,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`links`](../beh
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`links`](../behaviors/links.md) with `traversal options` = `--direction out`, `<concept>` = `concept file path`.
+  1. `alice` runs [`links`](../behaviors/links.md) with `traversal options` = `--direction out`, `<concept>` = `concept file path`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `incoming edges only`
@@ -97,7 +97,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`links`](../beh
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`links`](../behaviors/links.md) with `traversal options` = `--direction in`, `<concept>` = `concept file path`.
+  1. `alice` runs [`links`](../behaviors/links.md) with `traversal options` = `--direction in`, `<concept>` = `concept file path`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `adjacent concepts`
@@ -115,7 +115,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`links`](../beh
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`links`](../behaviors/links.md) with `traversal options` = `--depth 2`, `<concept>` = `concept ID`.
+  1. `alice` runs [`links`](../behaviors/links.md) with `traversal options` = `--depth 2`, `<concept>` = `concept ID`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `multi-hop chain`
@@ -133,7 +133,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`links`](../beh
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`links`](../behaviors/links.md) with `traversal options` = `--depth 2`, `<concept>` = `concept file path`.
+  1. `alice` runs [`links`](../behaviors/links.md) with `traversal options` = `--depth 2`, `<concept>` = `concept file path`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `cyclic graph`
@@ -151,7 +151,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`links`](../beh
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`links`](../behaviors/links.md) with `traversal options` = `--depth 2 --direction out --edge link`, `<concept>` = `concept file path`.
+  1. `alice` runs [`links`](../behaviors/links.md) with `traversal options` = `--depth 2 --direction out --edge link`, `<concept>` = `concept file path`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `multi-hop chain`
@@ -169,7 +169,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`links`](../beh
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`links`](../behaviors/links.md) with `traversal options` = `default`, `<concept>` = `host path inside bundle`.
+  1. `alice` runs [`links`](../behaviors/links.md) with `traversal options` = `default`, `<concept>` = `host path inside bundle`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `adjacent concepts`
@@ -187,13 +187,31 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`links`](../beh
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`links`](../behaviors/links.md) with `traversal options` = `--quiet`, `<concept>` = `concept file path`.
+  1. `alice` runs [`links`](../behaviors/links.md) with `traversal options` = `--quiet`, `<concept>` = `concept file path`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `adjacent concepts`
   - `exit status` = `0`
   - `standard output` = `sorted concept paths`
   - `standard error` = `empty`
+
+### Traverse 1-hop links and emit a JSON report with `--format json`
+
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `adjacent concepts`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`links`](../behaviors/links.md) with `traversal options` = `default`, `<concept>` = `concept file path`, `--format` = `json`.
+- **Expected ending state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `adjacent concepts`
+  - `exit status` = `0`
+  - `standard output` = `JSON report`
+  - `standard error` = `summary line`
 
 ### Traverse links in the current working directory when `--bundle` is omitted
 
@@ -205,7 +223,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`links`](../beh
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`links`](../behaviors/links.md) with `traversal options` = `default`, `<concept>` = `concept ID`.
+  1. `alice` runs [`links`](../behaviors/links.md) with `traversal options` = `default`, `<concept>` = `concept ID`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `omitted`
   - `bundle content` = `adjacent concepts`
@@ -223,7 +241,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`links`](../beh
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`links`](../behaviors/links.md) with `traversal options` = `default`, `<concept>` = `missing concept`.
+  1. `alice` runs [`links`](../behaviors/links.md) with `traversal options` = `default`, `<concept>` = `missing concept`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `not applicable`
@@ -241,7 +259,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`links`](../beh
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`links`](../behaviors/links.md) with `traversal options` = `invalid --depth`, `<concept>` = `not applicable`.
+  1. `alice` runs [`links`](../behaviors/links.md) with `traversal options` = `invalid --depth`, `<concept>` = `not applicable`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `not applicable`
@@ -259,7 +277,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`links`](../beh
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`links`](../behaviors/links.md) with `traversal options` = `not applicable`, `<concept>` = `not applicable`.
+  1. `alice` runs [`links`](../behaviors/links.md) with `traversal options` = `not applicable`, `<concept>` = `not applicable`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `missing path`
   - `bundle content` = `not applicable`
@@ -277,8 +295,8 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`links`](../beh
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`links`](../behaviors/links.md) with `traversal options` = `--depth 2`, `<concept>` = `concept ID`.
-  2. `bob` ([`Developer`](../actors/developer.md)) runs [`links`](../behaviors/links.md) with `traversal options` = `--depth 2`, `<concept>` = `concept ID`.
+  1. `alice` runs [`links`](../behaviors/links.md) with `traversal options` = `--depth 2`, `<concept>` = `concept ID`, `--format` = `text`.
+  2. `bob` ([`Developer`](../actors/developer.md)) runs [`links`](../behaviors/links.md) with `traversal options` = `--depth 2`, `<concept>` = `concept ID`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `multi-hop chain`
