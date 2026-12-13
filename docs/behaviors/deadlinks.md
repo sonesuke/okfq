@@ -11,11 +11,20 @@ tags:
 
 # deadlinks
 
-`okfq deadlinks [--bundle <path>]` checks in-bundle Markdown links and OKF path fields under the bundle root without modifying files. When `--bundle <path>` is provided, `<path>` is used as the bundle root; when `--bundle` is omitted, the current working directory (`.`) is used as the bundle root (equivalent to `--bundle .`).
+`okfq deadlinks [--bundle <path> | <bundle>]` checks in-bundle Markdown links and OKF path fields under the bundle root without modifying files. When `--bundle <path>` or an optional positional `<bundle>` is provided, that path is used as the bundle root (passing both is a usage error); when neither is provided, the current working directory (`.`) is used as the bundle root (equivalent to `--bundle .`).
 
 ## Factors and Levels
 
 `deadlinks` operates on the shared system state (`--bundle path`, `bundle content`, `exit status`, `standard output`, `standard error`) defined in [Shared System State](index.md), and takes no command-specific argument factors beyond `--bundle path`. Shared definitions for `--bundle path`, `exit status`, and the base levels `not applicable`, `not run`, and `empty` live in [Shared System State](index.md); the tables below define only the level narrowings used by `deadlinks`.
+
+### State factor: `--bundle path`
+
+Includes all base levels from [Shared System State](index.md) and the following levels:
+
+| Level                                          | Meaning                                                                                                                                     |
+| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `positional existing directory`                | Positional `<bundle>` (without `--bundle`) resolves to an existing directory used as the bundle root (equivalent to `--bundle <path>`).     |
+| `conflicting --bundle and positional <bundle>` | Both `--bundle <path>` and a positional `<bundle>` are provided (or more than one positional argument is provided), which is a usage error. |
 
 ### State factor: `bundle content`
 
@@ -65,16 +74,16 @@ Includes `not run` and `empty` from [Shared System State](index.md) and the foll
 
 Includes `not run` and `empty` from [Shared System State](index.md) and the following level:
 
-| Level                          | Meaning                                                                                                                                                                                 |
-| ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `operational error diagnostic` | LF-terminated UTF-8 diagnostic naming `--bundle path` for `missing path` or `non-directory path`, or identifying the unresolvable current working directory when `--bundle` is omitted. |
+| Level                          | Meaning                                                                                                                                                                                                                                                                 |
+| ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `operational error diagnostic` | LF-terminated UTF-8 diagnostic naming `--bundle path` for `missing path` or `non-directory path`, identifying the unresolvable current working directory when `--bundle` is omitted, or a two-line usage diagnostic for `conflicting --bundle and positional <bundle>`. |
 
 ## Guard
 
-| Operation   | `--bundle path`                                                                          | `bundle content`                                                               | `exit status`            | `standard output`             | `standard error`             |
-| ----------- | ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ | ------------------------ | ----------------------------- | ---------------------------- |
-| `deadlinks` | `missing path`, `non-directory path`, `omitted (unresolvable current working directory)` | `not applicable`                                                               | `not run`, `0`, `1`, `2` | `not run` or any output level | `not run` or any error level |
-| `deadlinks` | `existing directory`, `omitted`                                                          | any in-bundle level (every `bundle content` level other than `not applicable`) | `not run`, `0`, `1`, `2` | `not run` or any output level | `not run` or any error level |
+| Operation   | `--bundle path`                                                                                                                          | `bundle content`                                                               | `exit status`            | `standard output`             | `standard error`             |
+| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ | ------------------------ | ----------------------------- | ---------------------------- |
+| `deadlinks` | `missing path`, `non-directory path`, `omitted (unresolvable current working directory)`, `conflicting --bundle and positional <bundle>` | `not applicable`                                                               | `not run`, `0`, `1`, `2` | `not run` or any output level | `not run` or any error level |
+| `deadlinks` | `existing directory`, `positional existing directory`, `omitted`                                                                         | any in-bundle level (every `bundle content` level other than `not applicable`) | `not run`, `0`, `1`, `2` | `not run` or any output level | `not run` or any error level |
 
 - Combinations outside this table do not satisfy the guard and have no expected value.
 - `deadlinks` may run from initial state (`exit status` = `not run`, `standard output` = `not run`, `standard error` = `not run`) or after an earlier operation; it overwrites `exit status`, `standard output`, and `standard error` solely from `--bundle path` and `bundle content`.
@@ -88,6 +97,7 @@ Includes `not run` and `empty` from [Shared System State](index.md) and the foll
 | `missing path`                                     | `not applicable`                                               | `2`                     | `empty`                     | `operational error diagnostic` |
 | `non-directory path`                               | `not applicable`                                               | `2`                     | `empty`                     | `operational error diagnostic` |
 | `omitted (unresolvable current working directory)` | `not applicable`                                               | `2`                     | `empty`                     | `operational error diagnostic` |
+| `conflicting --bundle and positional <bundle>`     | `not applicable`                                               | `2`                     | `empty`                     | `operational error diagnostic` |
 | `existing directory`                               | `no references`                                                | `0`                     | `empty`                     | `empty`                        |
 | `existing directory`                               | `valid root-relative targets`                                  | `0`                     | `empty`                     | `empty`                        |
 | `existing directory`                               | `valid file-relative targets`                                  | `0`                     | `empty`                     | `empty`                        |
@@ -106,9 +116,11 @@ Includes `not run` and `empty` from [Shared System State](index.md) and the foll
 | `omitted`                                          | `valid root-relative targets`                                  | `0`                     | `empty`                     | `empty`                        |
 | `omitted`                                          | `valid file-relative targets`                                  | `0`                     | `empty`                     | `empty`                        |
 | `omitted`                                          | `broken Markdown link target`                                  | `1`                     | `dead-link findings`        | `empty`                        |
+| `positional existing directory`                    | `valid file-relative targets`                                  | `0`                     | `empty`                     | `empty`                        |
+| `positional existing directory`                    | `broken Markdown link target`                                  | `1`                     | `dead-link findings`        | `empty`                        |
 
 - In every row, `--bundle path` and `bundle content` remain unchanged because `deadlinks` is strictly read-only.
-- For every in-bundle level of `bundle content` (not only the representative `omitted` rows shown above), `omitted` uses the current working directory (`.`) as the bundle root (equivalent to `--bundle .`) and yields the same `exit status`, `standard output`, and `standard error` as `existing directory`.
+- For every in-bundle level of `bundle content` (not only the representative `omitted` and `positional existing directory` rows shown above), `omitted` uses the current working directory (`.`) as the bundle root (equivalent to `--bundle .`) and `positional existing directory` uses the positional `<bundle>` as the bundle root (equivalent to `--bundle <path>`), both yielding the same `exit status`, `standard output`, and `standard error` as `existing directory`.
 - Each finding in `dead-link findings` on `standard output` uses `<path>:<line>: <kind>: <target>`, where `<path>` is the bundle-relative source file path, `<line>` is the 1-based line number counted from the beginning of the file including frontmatter (LF and CRLF each end one line), `<kind>` is the reference kind (`markdown link` or the specific OKF path field name), and `<target>` is the unresolved target value.
 - Each finding value records both a mandatory 1-based `line` and a 1-based `column` counting Unicode scalar values from the start of the line (located from `pulldown-cmark` byte offsets plus the frontmatter line offset for Markdown links and from `saphyr` markers for OKF path-field keys); default text output prints the line only and omits the column.
 - For `mixed valid, external, and broken targets`, `dead-link findings` reports only the broken in-bundle targets and omits valid in-bundle targets, `external URLs`, `scope descriptors`, and `paths resolving outside bundle root`.
@@ -116,8 +128,8 @@ Includes `not run` and `empty` from [Shared System State](index.md) and the foll
 
 ## Requirements
 
-- **`REQ-DL-01` (Bundle root selection via `--bundle`):** `okfq deadlinks [--bundle <path>]` accepts an optional `--bundle <path>` selecting `<path>` as the bundle root or omits `--bundle` to use the current working directory (`.`) as the bundle root (equivalent to `--bundle .`); when `--bundle path` is `missing path`, `non-directory path`, or `omitted (unresolvable current working directory)`, `deadlinks` produces `exit status` `2`, `standard output` `empty`, and `standard error` `operational error diagnostic`.
-- **`REQ-DL-02` (In-bundle link and path-field verification):** When `--bundle path` is `existing directory` or `omitted`, `deadlinks` checks all in-bundle Markdown links and OKF path fields in `bundle content`, producing `exit status` `0`, `standard output` `empty`, and `standard error` `empty` when no in-bundle target is broken, and `exit status` `1`, `standard output` `dead-link findings`, and `standard error` `empty` when any in-bundle target is broken.
+- **`REQ-DL-01` (Bundle root selection via `--bundle` or positional `<bundle>`):** `okfq deadlinks [--bundle <path> | <bundle>]` accepts an optional `--bundle <path>` or equivalent positional `<bundle>` selecting `<path>` as the bundle root, or omits both to use the current working directory (`.`) as the bundle root (equivalent to `--bundle .`); when `--bundle path` is `missing path`, `non-directory path`, `omitted (unresolvable current working directory)`, or `conflicting --bundle and positional <bundle>`, `deadlinks` produces `exit status` `2`, `standard output` `empty`, and `standard error` `operational error diagnostic`.
+- **`REQ-DL-02` (In-bundle link and path-field verification):** When `--bundle path` is `existing directory`, `positional existing directory`, or `omitted`, `deadlinks` checks all in-bundle Markdown links and OKF path fields in `bundle content`, producing `exit status` `0`, `standard output` `empty`, and `standard error` `empty` when no in-bundle target is broken, and `exit status` `1`, `standard output` `dead-link findings`, and `standard error` `empty` when any in-bundle target is broken.
 - **`REQ-DL-03` (In-bundle target resolution and case sensitivity):** `deadlinks` resolves in-bundle references per OKF v0.3 §6, §6.1, and §6.2 with case-sensitive path matching and RFC 3986 normalization and percent-decoding, reporting `broken Markdown link target`, `broken OKF path field target`, `case-mismatched target`, `percent-decoded missing target`, and `target inside dot-path` in `dead-link findings`.
 - **`REQ-DL-04` (Exclusion of external and non-path references):** `deadlinks` never reads paths outside the bundle root from the local filesystem and omits `external URLs`, `scope descriptors`, and `paths resolving outside bundle root` from `dead-link findings`.
 - **`REQ-DL-05` (Actionable dead-link reporting):** Every line in `dead-link findings` on `standard output` uses `<path>:<line>: <kind>: <target>` identifying the bundle-relative source file path, 1-based line number, reference kind, and unresolved target value without printing the column, and every `operational error diagnostic` on `standard error` identifies `--bundle path` (or the unresolvable current working directory when `--bundle` is omitted).

@@ -24,14 +24,16 @@ The tables below are the single source of truth for the shared state factors and
 | `existing directory`                               | `--bundle <path>` resolves to an existing directory used as the bundle root.                                                                          |
 | `omitted`                                          | `--bundle` is omitted and the current working directory (`.`) resolves to an existing directory used as the bundle root (equivalent to `--bundle .`). |
 | `omitted (unresolvable current working directory)` | `--bundle` is omitted and the current working directory cannot be resolved (for example, a removed or inaccessible current working directory).        |
-| `missing path`                                     | `--bundle <path>` does not exist.                                                                                                                     |
-| `non-directory path`                               | `--bundle <path>` exists and is not a directory (such as a regular file).                                                                             |
+| `missing path`                                     | `--bundle <path>` (or positional `<bundle>` where supported) does not exist.                                                                          |
+| `non-directory path`                               | `--bundle <path>` (or positional `<bundle>` where supported) exists and is not a directory (such as a regular file).                                  |
+
+- `deadlinks`, `validate`, `format`, `find`, `build-index`, and `search` narrow `--bundle path` with `positional existing directory` (optional positional `<bundle>` equivalent to `--bundle <path>`) and `conflicting --bundle and positional <bundle>` (passing both forms); `links` and `toc` accept `--bundle <path>` only because their positional slots are `<concept>` and `<subdir>`.
 
 ### State factor: `bundle content`
 
-| Level            | Meaning                                                                                                                                                              |
-| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `not applicable` | No bundle content is inspected because `--bundle path` is neither `existing directory` nor `omitted`, or because CLI arguments fail validation before bundle access. |
+| Level            | Meaning                                                                                                                                                                                                             |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `not applicable` | No bundle content is inspected because `--bundle path` is not `existing directory`, `positional existing directory` (where supported), or `omitted`, or because CLI arguments fail validation before bundle access. |
 
 - The full level set of `bundle content` is the union of `not applicable` and the in-bundle content situations narrowed in each behavior document, covering OKF v0.3 bundle files, frontmatter, schemas, links, graph edges, directory hierarchy, and any associated per-bundle search index stored under the platform cache directory.
 - Filesystem-independent behaviors (`help` and `version`) accept any level of `--bundle path` and `bundle content` without reading or modifying the filesystem.

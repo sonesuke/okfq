@@ -348,8 +348,16 @@ fn invalid_cli_usage_exits_2_without_panicking() {
             &["unexpected argument", "--now"],
         ),
         (
-            &["validate", "extra-positional"],
-            &["unexpected argument", "extra-positional"],
+            &["validate", "--bundle", "docs", "extra-positional"],
+            &["cannot specify both --bundle", "extra-positional"],
+        ),
+        (
+            &["validate", "docs", "--bundle", "other"],
+            &["cannot specify both --bundle", "docs"],
+        ),
+        (
+            &["validate", "docs", "extra-positional"],
+            &["extra-positional", "at most one <bundle>"],
         ),
         (&["validate", "--bundle", ""], &["--bundle path"]),
     ];
@@ -2463,4 +2471,47 @@ fn reports_exact_path_line_text_without_column_for_key_paths_duplicates_crlf_and
             "concepts/unclosed.md:1: error: invalid YAML frontmatter: frontmatter: unclosed frontmatter block: missing closing `---` line",
         ]
     );
+}
+
+#[test]
+fn positional_bundle_matches_explicit_bundle_and_rejects_conflict_with_two_line_diagnostic() {
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    assert_no_findings(&run_okfq(["validate", "docs"], Some(&repo_root)));
+
+    let temp = TempDir::new("validate-positional-bundle");
+    let bundle_dir = temp.child("bundle");
+    write_file(&bundle_dir.join("README.md"), "# Non-concept\n");
+    write_file(&bundle_dir.join("dup.md"), "---\ntype: A\ntype: B\n---\n");
+
+    let explicit = run_validate_bundle(&bundle_dir);
+    let positional = run_okfq([OsStr::new("validate"), bundle_dir.as_os_str()], None);
+    assert_eq!(positional.code, explicit.code);
+    assert_eq!(positional.stdout, explicit.stdout);
+    assert_eq!(positional.stderr, explicit.stderr);
+
+    // Passing both `--bundle` and positional `<bundle>` exits 2 with a two-line usage diagnostic.
+    for args in [
+        vec![
+            OsStr::new("validate"),
+            OsStr::new("--bundle"),
+            bundle_dir.as_os_str(),
+            bundle_dir.as_os_str(),
+        ],
+        vec![
+            OsStr::new("validate"),
+            bundle_dir.as_os_str(),
+            OsStr::new("--bundle"),
+            bundle_dir.as_os_str(),
+        ],
+    ] {
+        let conflict = run_okfq(args, None);
+        assert_operational_error(
+            &conflict,
+            &[
+                "cannot specify both --bundle",
+                "Run 'okfq help' for the full synopsis, or 'okfq help <subcommand>' for details.",
+            ],
+        );
+        assert_eq!(conflict.stderr.lines().count(), 2);
+    }
 }

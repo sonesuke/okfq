@@ -178,6 +178,24 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`format`](../be
   - `standard output` = `unformatted files and formatting errors`
   - `standard error` = `empty`
 
+### Check an already formatted bundle using a positional `<bundle>`
+
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `positional existing directory`
+  - `bundle content` = `already formatted`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`format`](../behaviors/format.md) with `mode` = `check`.
+- **Expected ending state:**
+  - `--bundle path` = `positional existing directory`
+  - `bundle content` = `already formatted`
+  - `exit status` = `0`
+  - `standard output` = `empty`
+  - `standard error` = `empty`
+
 ### Format the current working directory when `--bundle` is omitted
 
 - **Subject:** `alice` ([`Developer`](../actors/developer.md))

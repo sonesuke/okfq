@@ -159,6 +159,24 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`deadlinks`](..
   - `standard output` = `dead-link findings`
   - `standard error` = `empty`
 
+### Check a bundle using a positional `<bundle>`
+
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `positional existing directory`
+  - `bundle content` = `valid file-relative targets`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`deadlinks`](../behaviors/deadlinks.md).
+- **Expected ending state:**
+  - `--bundle path` = `positional existing directory`
+  - `bundle content` = `valid file-relative targets`
+  - `exit status` = `0`
+  - `standard output` = `empty`
+  - `standard error` = `empty`
+
 ### Check the current working directory when `--bundle` is omitted
 
 - **Subject:** `alice` ([`Developer`](../actors/developer.md))

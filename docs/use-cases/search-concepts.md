@@ -141,6 +141,24 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`search`](../be
   - `standard output` = `empty`
   - `standard error` = `stale index notice`
 
+### Search an up-to-date index using a positional `<bundle>`
+
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `positional existing directory`
+  - `bundle content` = `index up to date, matching body or heading passage`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`search`](../behaviors/search.md) with `search options` = `default`, `<query>` = `English query`.
+- **Expected ending state:**
+  - `--bundle path` = `positional existing directory`
+  - `bundle content` = `index up to date, matching body or heading passage`
+  - `exit status` = `0`
+  - `standard output` = `ranked results`
+  - `standard error` = `empty`
+
 ### Search the current working directory with a mixed-language query when `--bundle` is omitted
 
 - **Subject:** `alice` ([`Developer`](../actors/developer.md))

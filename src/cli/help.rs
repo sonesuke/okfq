@@ -81,7 +81,7 @@ const DEADLINKS_HELP: &str = "\
 okfq deadlinks - Check in-bundle Markdown links and OKF path fields
 
 Usage:
-  okfq deadlinks [--bundle <path>]
+  okfq deadlinks [--bundle <path> | <bundle>]
   okfq deadlinks <--help|-h>
 
 Summary:
@@ -92,8 +92,11 @@ Summary:
   external-target symbolic links are excluded. Broken targets are printed to
   stdout as <path>:<line>: <kind>: <target>.
 
+Arguments:
+  <bundle>  Optional bundle root directory, equivalent to --bundle <path> (default: .)
+
 Options:
-  --bundle <path>  Bundle root directory (default: .)
+  --bundle <path>  Bundle root directory, cannot combine with <bundle> (default: .)
   -h, --help       Display help for deadlinks and exit
 
 Exit Status:
@@ -105,15 +108,15 @@ Examples:
   # Check in-bundle links in the current working directory (default bundle root)
   okfq deadlinks
 
-  # Check in-bundle links in the docs/ bundle
-  okfq deadlinks --bundle docs
+  # Check in-bundle links in the docs/ bundle using a positional bundle root
+  okfq deadlinks docs
 ";
 
 const VALIDATE_HELP: &str = "\
 okfq validate - Check OKF v0.3 bundle conformance
 
 Usage:
-  okfq validate [--bundle <path>]
+  okfq validate [--bundle <path> | <bundle>]
   okfq validate <--help|-h>
 
 Summary:
@@ -123,8 +126,11 @@ Summary:
   field shapes, and vocabulary values) under the bundle root. Findings are
   printed to stdout as <path>:<line>: <severity>: <rule>: <target>: <message>.
 
+Arguments:
+  <bundle>  Optional bundle root directory, equivalent to --bundle <path> (default: .)
+
 Options:
-  --bundle <path>  Bundle root directory (default: .)
+  --bundle <path>  Bundle root directory, cannot combine with <bundle> (default: .)
   -h, --help       Display help for validate and exit
 
 Exit Status:
@@ -136,15 +142,15 @@ Examples:
   # Validate the OKF bundle in the current working directory (default bundle root)
   okfq validate
 
-  # Validate the docs/ bundle
-  okfq validate --bundle docs
+  # Validate the docs/ bundle using a positional bundle root
+  okfq validate docs
 ";
 
 const FORMAT_HELP: &str = "\
 okfq format - Format YAML 1.2 frontmatter and Markdown bodies in an OKF bundle
 
 Usage:
-  okfq format [--bundle <path>] [--check]
+  okfq format [--bundle <path> | <bundle>] [--check]
   okfq format <--help|-h>
 
 Summary:
@@ -156,8 +162,11 @@ Summary:
   and reports <path>:<line>: <reason> (or <path>:<line>: <cause> for invalid
   files) on stdout.
 
+Arguments:
+  <bundle>  Optional bundle root directory, equivalent to --bundle <path> (default: .)
+
 Options:
-  --bundle <path>  Bundle root directory (default: .)
+  --bundle <path>  Bundle root directory, cannot combine with <bundle> (default: .)
   --check          Check formatting read-only without modifying files (default: write mode)
   -h, --help       Display help for format and exit
 
@@ -168,7 +177,7 @@ Exit Status:
 
 Examples:
   # Verify formatting read-only without modifying files
-  okfq format --check --bundle docs
+  okfq format --check docs
 
   # Format all in-bundle .md files in the current working directory in place
   okfq format
@@ -178,7 +187,7 @@ const FIND_HELP: &str = "\
 okfq find - List concepts in an OKF v0.3 bundle matching filter predicates
 
 Usage:
-  okfq find [--bundle <path>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale]
+  okfq find [--bundle <path> | <bundle>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale]
   okfq find <--help|-h>
 
 Summary:
@@ -186,8 +195,11 @@ Summary:
   every given filter, sorted ascending by Unicode code point, one path per line
   on stdout. Different filter flags combine with AND.
 
+Arguments:
+  <bundle>  Optional bundle root directory, equivalent to --bundle <path> (default: .)
+
 Options:
-  --bundle <path>        Bundle root directory (default: .)
+  --bundle <path>        Bundle root directory, cannot combine with <bundle> (default: .)
   --tag <tag>            Require exact tag in tags; repeatable, AND (default: none)
   --type <type>          Match exact concept type; repeatable, OR (default: none)
   --where <field=value>  Require frontmatter key or dotted path equality; repeatable, AND (default: none)
@@ -209,8 +221,8 @@ Examples:
   # Search titles, descriptions, and bodies with a regular expression
   okfq find --match deadlinks --regex --bundle docs
 
-  # List Behavior concepts tagged with okfq
-  okfq find --bundle docs --type Behavior --tag okfq
+  # List Behavior concepts tagged with okfq using a positional bundle root
+  okfq find docs --type Behavior --tag okfq
 ";
 
 const LINKS_HELP: &str = "\
@@ -224,10 +236,11 @@ Summary:
   Read-only cycle-safe breadth-first traversal of the concept-to-concept graph
   starting from <concept>, listing distinct reached concepts (excluding
   <concept> itself) sorted ascending by Unicode code point, one path per line
-  on stdout.
+  on stdout. Pass the bundle root with --bundle only because the positional
+  slot is reserved for <concept>.
 
 Arguments:
-  <concept>  Starting concept file path (with .md) or Concept ID (without .md) (required)
+  <concept>  Starting concept file path (with .md), Concept ID (without .md), or host path inside the bundle root (required)
 
 Options:
   --bundle <path>    Bundle root directory (default: .)
@@ -246,6 +259,9 @@ Examples:
 
   # Traverse two hops in both directions from a concept
   okfq links use-cases/validate-bundle --depth 2 --bundle docs
+
+  # Traverse links using a host-relative path inside the bundle root
+  okfq links --bundle docs docs/use-cases/validate-bundle.md
 ";
 
 const TOC_HELP: &str = "\
@@ -260,10 +276,11 @@ Summary:
   concept-bearing subdirectories under the bundle root or <subdir>, ordered
   lexicographically by Unicode code point, written to stdout. With --depth 0,
   toc lists direct concepts and unexpanded concept-bearing child directory
-  names without expanding child directories.
+  names without expanding child directories. Pass the bundle root with --bundle
+  only because the positional slot is reserved for <subdir>.
 
 Arguments:
-  <subdir>  Optional in-bundle subdirectory to scope the listing (default: bundle root)
+  <subdir>  Optional in-bundle subdirectory (bundle-relative or host path inside the bundle root) to scope the listing (default: bundle root)
 
 Options:
   --bundle <path>  Bundle root directory (default: .)
@@ -280,13 +297,16 @@ Examples:
 
   # Display direct concepts and unexpanded child directory names only
   okfq toc --depth 0 --bundle docs
+
+  # Scope the listing using a host-relative path inside the bundle root
+  okfq toc --bundle docs docs/constraints
 ";
 
 const INDEX_HELP: &str = "\
 okfq index - Build or update a per-bundle BM25 search index for an OKF v0.3 bundle
 
 Usage:
-  okfq index [--bundle <path>] [--force]
+  okfq index [--bundle <path> | <bundle>] [--force]
   okfq index <--help|-h>
 
 Summary:
@@ -297,8 +317,11 @@ Summary:
   bundle root. Skips rebuilding when an up-to-date index already exists unless
   --force is passed.
 
+Arguments:
+  <bundle>  Optional bundle root directory, equivalent to --bundle <path> (default: .)
+
 Options:
-  --bundle <path>  Bundle root directory (default: .)
+  --bundle <path>  Bundle root directory, cannot combine with <bundle> (default: .)
   --force          Rebuild and rewrite the index from scratch regardless of freshness (default: disabled)
   -h, --help       Display help for index and exit
 
@@ -308,7 +331,7 @@ Exit Status:
 
 Examples:
   # Build or update the search index for the docs/ bundle
-  okfq index --bundle docs
+  okfq index docs
 
   # Force a full rebuild of the search index for the current directory
   okfq index --force
@@ -318,7 +341,7 @@ const SEARCH_HELP: &str = "\
 okfq search - Run ranked Japanese/English BM25 full-text queries against an OKF v0.3 bundle
 
 Usage:
-  okfq search [--bundle <path>] <query> [--limit <n>]
+  okfq search [--bundle <path> | <bundle>] <query> [--limit <n>]
   okfq search <--help|-h>
 
 Summary:
@@ -329,10 +352,11 @@ Summary:
   Emits a one-line notice on stderr if the index is stale.
 
 Arguments:
-  <query>  One or more non-flag search terms joined with spaces (use -- before terms starting with -) (required)
+  <bundle>  Optional bundle root directory before <query>, equivalent to --bundle <path> (default: .)
+  <query>   Plain-text search query as a single argument (quote multi-word queries; use -- before terms starting with -) (required)
 
 Options:
-  --bundle <path>  Bundle root directory (default: .)
+  --bundle <path>  Bundle root directory, cannot combine with <bundle> (default: .)
   --limit <n>      Maximum number of results >= 1 (default: 20)
   -h, --help       Display help for search and exit
 
@@ -342,7 +366,7 @@ Exit Status:
 
 Examples:
   # Return at most 5 ranked results from the docs/ bundle
-  okfq search --limit 5 validation --bundle docs
+  okfq search --limit 5 docs validation
 
   # Search for a term starting with - using -- to end option parsing
   okfq search -- --check
@@ -558,7 +582,8 @@ mod tests {
             (
                 HelpTopic::Deadlinks,
                 &[
-                    "okfq deadlinks [--bundle <path>]",
+                    "okfq deadlinks [--bundle <path> | <bundle>]",
+                    "<bundle>",
                     "--bundle <path>",
                     "default: .",
                     "-h, --help",
@@ -569,13 +594,15 @@ mod tests {
                     "  2  ",
                     "Examples:",
                     "\n  okfq deadlinks\n",
+                    "okfq deadlinks docs",
                 ],
                 true,
             ),
             (
                 HelpTopic::Validate,
                 &[
-                    "okfq validate [--bundle <path>]",
+                    "okfq validate [--bundle <path> | <bundle>]",
+                    "<bundle>",
                     "--bundle <path>",
                     "default: .",
                     "-h, --help",
@@ -587,13 +614,15 @@ mod tests {
                     "  2  ",
                     "Examples:",
                     "\n  okfq validate\n",
+                    "okfq validate docs",
                 ],
                 true,
             ),
             (
                 HelpTopic::Format,
                 &[
-                    "okfq format [--bundle <path>] [--check]",
+                    "okfq format [--bundle <path> | <bundle>] [--check]",
+                    "<bundle>",
                     "--bundle <path>",
                     "default: .",
                     "--check",
@@ -608,14 +637,15 @@ mod tests {
                     "  1  ",
                     "  2  ",
                     "Examples:",
-                    "okfq format --check",
+                    "okfq format --check docs",
                 ],
                 true,
             ),
             (
                 HelpTopic::Find,
                 &[
-                    "okfq find [--bundle <path>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale]",
+                    "okfq find [--bundle <path> | <bundle>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale]",
+                    "<bundle>",
                     "--bundle <path>",
                     "default: .",
                     "--tag <tag>",
@@ -633,6 +663,7 @@ mod tests {
                     "Examples:",
                     "okfq find --where generated.by=human:alice",
                     "okfq find --match deadlinks --regex",
+                    "okfq find docs --type Behavior --tag okfq",
                 ],
                 false,
             ),
@@ -640,7 +671,9 @@ mod tests {
                 HelpTopic::Links,
                 &[
                     "okfq links [--bundle <path>] <concept> [--depth <n>] [--direction <dir>] [--edge <kind>]",
+                    "Pass the bundle root with --bundle only because the positional\n  slot is reserved for <concept>.",
                     "<concept>",
+                    "host path inside the bundle root",
                     "required",
                     "--bundle <path>",
                     "default: .",
@@ -656,6 +689,7 @@ mod tests {
                     "  2  ",
                     "Examples:",
                     "okfq links --edge path-field --direction in",
+                    "okfq links --bundle docs docs/use-cases/validate-bundle.md",
                 ],
                 false,
             ),
@@ -663,7 +697,9 @@ mod tests {
                 HelpTopic::Toc,
                 &[
                     "okfq toc [--bundle <path>] [<subdir>] [--depth <n>]",
+                    "Pass the bundle root with --bundle\n  only because the positional slot is reserved for <subdir>.",
                     "<subdir>",
+                    "host path inside the bundle root",
                     "default: bundle root",
                     "--bundle <path>",
                     "default: .",
@@ -676,13 +712,15 @@ mod tests {
                     "  2  ",
                     "Examples:",
                     "okfq toc constraints --depth 1",
+                    "okfq toc --bundle docs docs/constraints",
                 ],
                 false,
             ),
             (
                 HelpTopic::Index,
                 &[
-                    "okfq index [--bundle <path>] [--force]",
+                    "okfq index [--bundle <path> | <bundle>] [--force]",
+                    "<bundle>",
                     "--bundle <path>",
                     "default: .",
                     "--force",
@@ -694,6 +732,7 @@ mod tests {
                     "  0  ",
                     "  2  ",
                     "Examples:",
+                    "okfq index docs",
                     "okfq index --force",
                 ],
                 false,
@@ -701,7 +740,8 @@ mod tests {
             (
                 HelpTopic::Search,
                 &[
-                    "okfq search [--bundle <path>] <query> [--limit <n>]",
+                    "okfq search [--bundle <path> | <bundle>] <query> [--limit <n>]",
+                    "<bundle>",
                     "<query>",
                     "required",
                     "--bundle <path>",
@@ -715,7 +755,7 @@ mod tests {
                     "  0  ",
                     "  2  ",
                     "Examples:",
-                    "okfq search --limit 5",
+                    "okfq search --limit 5 docs validation",
                 ],
                 false,
             ),

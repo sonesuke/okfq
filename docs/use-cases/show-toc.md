@@ -122,6 +122,24 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`toc`](../behav
   - `standard output` = `nested table of contents`
   - `standard error` = `empty`
 
+### Scope the table of contents to a subdirectory given as a host path inside the bundle
+
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `nested hierarchy`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`toc`](../behaviors/toc.md) with `toc options` = `default`, `<subdir>` = `host path inside bundle`.
+- **Expected ending state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `nested hierarchy`
+  - `exit status` = `0`
+  - `standard output` = `nested table of contents`
+  - `standard error` = `empty`
+
 ### Display the table of contents for the current working directory when `--bundle` is omitted
 
 - **Subject:** `alice` ([`Developer`](../actors/developer.md))

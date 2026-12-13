@@ -143,6 +143,24 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`build-index`](
   - `standard output` = `index built summary`
   - `standard error` = `empty`
 
+### Build an initial search index using a positional `<bundle>`
+
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `positional existing directory`
+  - `bundle content` = `mixed-language concepts (index absent)`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`build-index`](../behaviors/build-index.md) with `index options` = `default`.
+- **Expected ending state:**
+  - `--bundle path` = `positional existing directory`
+  - `bundle content` = `mixed-language concepts (index up to date)`
+  - `exit status` = `0`
+  - `standard output` = `index built summary`
+  - `standard error` = `empty`
+
 ### Build an index for the current working directory when `--bundle` is omitted
 
 - **Subject:** `alice` ([`Developer`](../actors/developer.md))

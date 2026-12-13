@@ -178,6 +178,24 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`validate`](../
   - `standard output` = `conformance errors and warnings`
   - `standard error` = `empty`
 
+### Validate a conformant bundle using a positional `<bundle>`
+
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `positional existing directory`
+  - `bundle content` = `conformant`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`validate`](../behaviors/validate.md).
+- **Expected ending state:**
+  - `--bundle path` = `positional existing directory`
+  - `bundle content` = `conformant`
+  - `exit status` = `0`
+  - `standard output` = `empty`
+  - `standard error` = `empty`
+
 ### Validate the current working directory when `--bundle` is omitted
 
 - **Subject:** `alice` ([`Developer`](../actors/developer.md))

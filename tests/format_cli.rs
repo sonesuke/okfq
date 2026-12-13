@@ -489,8 +489,16 @@ fn invalid_cli_usage_exits_2_without_panicking() {
         ),
         (&["format", "--write"], &["unexpected argument", "--write"]),
         (
-            &["format", "extra-positional"],
-            &["unexpected argument", "extra-positional"],
+            &["format", "--bundle", "docs", "extra-positional"],
+            &["cannot specify both --bundle", "extra-positional"],
+        ),
+        (
+            &["format", "docs", "--check", "--bundle", "other"],
+            &["cannot specify both --bundle", "docs"],
+        ),
+        (
+            &["format", "docs", "extra-positional"],
+            &["extra-positional", "at most one <bundle>"],
         ),
         (&["format", "--bundle", ""], &["--bundle path"]),
     ];
@@ -1312,4 +1320,77 @@ fn check_mode_reports_exact_path_line_and_first_difference_reason_for_all_five_r
             "5-blank-lines.md:7: blank lines",
         ],
     );
+}
+
+#[test]
+fn positional_bundle_works_in_write_and_check_modes_and_rejects_conflict() {
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    assert_no_findings(&run_okfq(["format", "--check", "docs"], Some(&repo_root)));
+    assert_no_findings(&run_okfq(["format", "docs", "--check"], Some(&repo_root)));
+
+    let temp = TempDir::new("format-positional-bundle");
+    let bundle_dir = temp.child("bundle");
+    let file_path = bundle_dir.join("note.md");
+    write_file(&file_path, "#   Heading\n");
+
+    // Check mode with `--check` before and after positional `<bundle>` is read-only.
+    let check_before = run_okfq(
+        [
+            OsStr::new("format"),
+            OsStr::new("--check"),
+            bundle_dir.as_os_str(),
+        ],
+        None,
+    );
+    let check_after = run_okfq(
+        [
+            OsStr::new("format"),
+            bundle_dir.as_os_str(),
+            OsStr::new("--check"),
+        ],
+        None,
+    );
+    assert_exact_findings(&check_before, &["note.md:1: trailing whitespace"]);
+    assert_eq!(check_after.code, check_before.code);
+    assert_eq!(check_after.stdout, check_before.stdout);
+    assert_eq!(
+        fs::read_to_string(&file_path).expect("readable"),
+        "#   Heading\n"
+    );
+
+    // Write mode with positional `<bundle>` formats in place.
+    let write_out = run_okfq([OsStr::new("format"), bundle_dir.as_os_str()], None);
+    assert_no_findings(&write_out);
+    assert_eq!(
+        fs::read_to_string(&file_path).expect("readable"),
+        "# Heading\n"
+    );
+    assert_no_findings(&run_okfq(
+        [
+            OsStr::new("format"),
+            OsStr::new("--check"),
+            bundle_dir.as_os_str(),
+        ],
+        None,
+    ));
+
+    // Passing both `--bundle` and positional `<bundle>` exits 2 with a two-line diagnostic.
+    let conflict = run_okfq(
+        [
+            OsStr::new("format"),
+            OsStr::new("--check"),
+            OsStr::new("--bundle"),
+            bundle_dir.as_os_str(),
+            bundle_dir.as_os_str(),
+        ],
+        None,
+    );
+    assert_operational_error(
+        &conflict,
+        &[
+            "cannot specify both --bundle",
+            "Run 'okfq help' for the full synopsis, or 'okfq help <subcommand>' for details.",
+        ],
+    );
+    assert_eq!(conflict.stderr.lines().count(), 2);
 }

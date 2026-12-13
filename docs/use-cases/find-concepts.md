@@ -177,6 +177,24 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`find`](../beha
   - `standard output` = `sorted concept paths`
   - `standard error` = `empty`
 
+### Filter concepts using a positional `<bundle>`
+
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `positional existing directory`
+  - `bundle content` = `matching concepts`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`find`](../behaviors/find.md) with `filter arguments` = `--tag`.
+- **Expected ending state:**
+  - `--bundle path` = `positional existing directory`
+  - `bundle content` = `matching concepts`
+  - `exit status` = `0`
+  - `standard output` = `sorted concept paths`
+  - `standard error` = `empty`
+
 ### Find concepts in the current working directory when `--bundle` is omitted
 
 - **Subject:** `alice` ([`Developer`](../actors/developer.md))

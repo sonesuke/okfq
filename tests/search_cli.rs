@@ -457,13 +457,13 @@ fn invalid_limit_invalid_usage_missing_and_whitespace_queries_exit_2_without_pan
         );
     }
 
-    // 4. Whitespace-only query (ASCII and Unicode whitespace).
+    // 4. Whitespace-only query (ASCII and Unicode whitespace, with `--bundle` or positional `<bundle>`).
     for args in [
         vec!["search", "--bundle", &bundle_str, ""],
         vec!["search", "--bundle", &bundle_str, "   "],
         vec!["search", "--bundle", &bundle_str, "\t\n"],
         vec!["search", "--bundle", &bundle_str, "\u{3000}"],
-        vec!["search", "", "  ", "\u{3000}"],
+        vec!["search", &bundle_str, "   "],
         vec!["search", "--bundle", &bundle_str, "--", "   "],
     ] {
         assert_operational_error(
@@ -471,6 +471,33 @@ fn invalid_limit_invalid_usage_missing_and_whitespace_queries_exit_2_without_pan
             &["<query>", "okfq help"],
         );
     }
+
+    // 4b. Conflict between `--bundle` and positional `<bundle>` (2 positionals + `--bundle`) and
+    //     3+ positionals produce exact two-line usage diagnostics.
+    let conflict = run_okfq(
+        ["search", "--bundle", &bundle_str, &bundle_str, "validation"],
+        None,
+        &cache,
+    );
+    assert_operational_error(
+        &conflict,
+        &[
+            "cannot specify both --bundle",
+            "Run 'okfq help' for the full synopsis, or 'okfq help <subcommand>' for details.",
+        ],
+    );
+    assert_eq!(conflict.stderr.lines().count(), 2);
+
+    let extra_pos = run_okfq(["search", &bundle_str, "foo", "bar"], None, &cache);
+    assert_operational_error(
+        &extra_pos,
+        &[
+            "bar",
+            "[<bundle>] <query>",
+            "Run 'okfq help' for the full synopsis, or 'okfq help <subcommand>' for details.",
+        ],
+    );
+    assert_eq!(extra_pos.stderr.lines().count(), 2);
 
     // 5. Non-UTF-8 arguments handled without panicking.
     #[cfg(unix)]
@@ -915,46 +942,78 @@ fn japanese_english_stemming_mixed_language_option_ordering_and_double_dash_quer
     assert_eq!(en_lines[0].0, "en/table-layout.md");
     assert!(en_lines[0].1.contains("table"));
 
-    // 3. Mixed-language multi-argument query with flags interspersed and omitted `--bundle` parity.
+    // 3. Mixed-language query with flags in any order, positional `<bundle> <query>`, and omitted `--bundle` parity.
     let mixed_explicit = run_okfq(
         [
             OsStr::new("search"),
-            OsStr::new("検索"),
+            OsStr::new("検索 engine"),
             OsStr::new("--limit=2"),
             OsStr::new("--bundle"),
             bundle_dir.as_os_str(),
-            OsStr::new("engine"),
+        ],
+        None,
+        &cache,
+    );
+    let mixed_positional = run_okfq(
+        [
+            OsStr::new("search"),
+            bundle_dir.as_os_str(),
+            OsStr::new("--limit=2"),
+            OsStr::new("検索 engine"),
         ],
         None,
         &cache,
     );
     let mixed_omitted = run_okfq(
-        ["search", "検索", "engine", "--limit", "2"],
+        ["search", "検索 engine", "--limit", "2"],
         Some(&bundle_dir),
         &cache,
     );
     assert_eq!(mixed_explicit.code, Some(0));
     assert!(mixed_explicit.stderr.is_empty());
+    assert_eq!(mixed_explicit, mixed_positional);
     assert_eq!(mixed_explicit, mixed_omitted);
     let mixed_lines = parse_result_lines(&mixed_explicit.stdout);
     assert_eq!(mixed_lines.len(), 2);
     assert_eq!(mixed_lines[0].0, "mixed/cli-flags.md");
 
-    // 4. `--` terminates option parsing so `-flag` and `--limit` are searched as plain text.
+    // Reversed `<query> <bundle>` order treats the first positional as `<bundle>` and fails cleanly.
+    let reversed = run_okfq(
+        [
+            OsStr::new("search"),
+            OsStr::new("検索"),
+            bundle_dir.as_os_str(),
+        ],
+        None,
+        &cache,
+    );
+    assert_operational_error(&reversed, &["--bundle path", "検索"]);
+
+    // 4. `--` terminates option parsing so `-flag --limit` is searched as plain text (with `--bundle` or positional `<bundle>`).
     let dd_out = run_okfq(
         [
             OsStr::new("search"),
             OsStr::new("--bundle"),
             bundle_dir.as_os_str(),
             OsStr::new("--"),
-            OsStr::new("-flag"),
-            OsStr::new("--limit"),
+            OsStr::new("-flag --limit"),
+        ],
+        None,
+        &cache,
+    );
+    let dd_positional = run_okfq(
+        [
+            OsStr::new("search"),
+            bundle_dir.as_os_str(),
+            OsStr::new("--"),
+            OsStr::new("-flag --limit"),
         ],
         None,
         &cache,
     );
     assert_eq!(dd_out.code, Some(0));
     assert!(dd_out.stderr.is_empty());
+    assert_eq!(dd_out, dd_positional);
     let dd_lines = parse_result_lines(&dd_out.stdout);
     assert_eq!(dd_lines.len(), 1);
     assert_eq!(dd_lines[0].0, "mixed/cli-flags.md");
@@ -1098,8 +1157,7 @@ fn bm25_field_weight_ranking_title_above_headings_above_body_and_path_tie_breaki
             OsStr::new("search"),
             OsStr::new("--bundle"),
             mix_bundle.as_os_str(),
-            OsStr::new("検索"),
-            OsStr::new("bm25"),
+            OsStr::new("検索 bm25"),
         ],
         None,
         &cache,
