@@ -286,6 +286,7 @@ fn write_formatted_bundle_writes_only_valid_changed_files_and_rejects_crafted_ou
                 path: bad_path.to_owned(),
                 content: "# Overwritten\n".to_owned(),
                 changed: true,
+                first_difference: None,
             }],
             errors: Vec::new(),
         };

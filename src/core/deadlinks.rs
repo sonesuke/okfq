@@ -6,11 +6,15 @@ use crate::core::bundle::{BundleSnapshot, has_dot_path_segment, is_markdown_path
 use crate::core::reference::{ReferenceKind, extract_document_references};
 use crate::core::uri::{ResolvedReference, resolve_uri_reference};
 
-/// A broken in-bundle Markdown link or OKF path field finding (`REQ-DL-05`).
+/// A broken in-bundle Markdown link or OKF path field finding (`REQ-DL-05`, `REQ-DL-08`).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DeadLinkFinding {
     /// Bundle-relative path of the Markdown file containing the broken reference.
     pub source_path: String,
+    /// 1-based line number from the beginning of the file (including frontmatter).
+    pub line: usize,
+    /// 1-based column counting Unicode scalar values from the start of the line.
+    pub column: usize,
     /// Kind of reference (Markdown link or specific OKF path field name).
     pub kind: ReferenceKind,
     /// Original unresolved target value as written in the source file.
@@ -19,7 +23,11 @@ pub struct DeadLinkFinding {
 
 impl fmt::Display for DeadLinkFinding {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}: {}: {}", self.source_path, self.kind, self.target)
+        write!(
+            f,
+            "{}:{}: {}: {}",
+            self.source_path, self.line, self.kind, self.target
+        )
     }
 }
 
@@ -65,6 +73,8 @@ pub fn check_deadlinks(snapshot: &BundleSnapshot) -> Vec<DeadLinkFinding> {
             if is_broken {
                 findings.push(DeadLinkFinding {
                     source_path: source_path.clone(),
+                    line: reference.line,
+                    column: reference.column,
                     kind: reference.kind,
                     target: reference.target,
                 });
@@ -294,16 +304,22 @@ and [file-as-dir](existing.md/).
             vec![
                 DeadLinkFinding {
                     source_path: "doc.md".into(),
+                    line: 1,
+                    column: 5,
                     kind: ReferenceKind::MarkdownLink,
                     target: "missing.md".into(),
                 },
                 DeadLinkFinding {
                     source_path: "doc.md".into(),
+                    line: 1,
+                    column: 31,
                     kind: ReferenceKind::MarkdownLink,
                     target: "/sub/missing.md#sec".into(),
                 },
                 DeadLinkFinding {
                     source_path: "doc.md".into(),
+                    line: 2,
+                    column: 5,
                     kind: ReferenceKind::MarkdownLink,
                     target: "existing.md/".into(),
                 },
@@ -351,36 +367,50 @@ sources:
             vec![
                 DeadLinkFinding {
                     source_path: "concepts/bare.md".into(),
+                    line: 4,
+                    column: 3,
                     kind: ReferenceKind::SourcesResource,
                     target: "./missing-bare-source.md".into(),
                 },
                 DeadLinkFinding {
                     source_path: "concepts/calc.md".into(),
+                    line: 3,
+                    column: 1,
                     kind: ReferenceKind::Resource,
                     target: "/missing/resource.sql".into(),
                 },
                 DeadLinkFinding {
                     source_path: "concepts/calc.md".into(),
+                    line: 5,
+                    column: 5,
                     kind: ReferenceKind::SourcesResource,
                     target: "../missing/source.md".into(),
                 },
                 DeadLinkFinding {
                     source_path: "concepts/calc.md".into(),
+                    line: 6,
+                    column: 1,
                     kind: ReferenceKind::Computation,
                     target: "./missing.sql".into(),
                 },
                 DeadLinkFinding {
                     source_path: "concepts/calc.md".into(),
+                    line: 8,
+                    column: 3,
                     kind: ReferenceKind::ExecutorResource,
                     target: "/missing/executor.md".into(),
                 },
                 DeadLinkFinding {
                     source_path: "concepts/calc.md".into(),
+                    line: 10,
+                    column: 3,
                     kind: ReferenceKind::AttesterResource,
                     target: "/missing/attester.md".into(),
                 },
                 DeadLinkFinding {
                     source_path: "concepts/calc.md".into(),
+                    line: 11,
+                    column: 1,
                     kind: ReferenceKind::SupersededBy,
                     target: "./missing-v2.md".into(),
                 },
@@ -409,11 +439,15 @@ See [Dev](../actors/Developer.md).
             vec![
                 DeadLinkFinding {
                     source_path: "use-cases/check.md".into(),
+                    line: 3,
+                    column: 1,
                     kind: ReferenceKind::Resource,
                     target: "/Actors/developer.md".into(),
                 },
                 DeadLinkFinding {
                     source_path: "use-cases/check.md".into(),
+                    line: 6,
+                    column: 5,
                     kind: ReferenceKind::MarkdownLink,
                     target: "../actors/Developer.md".into(),
                 },
@@ -446,11 +480,15 @@ sources:
             vec![
                 DeadLinkFinding {
                     source_path: "concept.md".into(),
+                    line: 4,
+                    column: 5,
                     kind: ReferenceKind::SourcesResource,
                     target: "/assets/no%20such%20file.csv".into(),
                 },
                 DeadLinkFinding {
                     source_path: "index.md".into(),
+                    line: 1,
+                    column: 5,
                     kind: ReferenceKind::MarkdownLink,
                     target: "my%20missing%20concept.md".into(),
                 },
@@ -480,16 +518,22 @@ See [dot-rel](.hidden/note.md) and [encoded-dot](/%2Ehidden/note.md).
             vec![
                 DeadLinkFinding {
                     source_path: "doc.md".into(),
+                    line: 3,
+                    column: 1,
                     kind: ReferenceKind::Resource,
                     target: "/.hidden/note.md".into(),
                 },
                 DeadLinkFinding {
                     source_path: "doc.md".into(),
+                    line: 6,
+                    column: 5,
                     kind: ReferenceKind::MarkdownLink,
                     target: ".hidden/note.md".into(),
                 },
                 DeadLinkFinding {
                     source_path: "doc.md".into(),
+                    line: 6,
+                    column: 36,
                     kind: ReferenceKind::MarkdownLink,
                     target: "/%2Ehidden/note.md".into(),
                 },
@@ -537,16 +581,22 @@ Added [valid](valid.md) and [broken-log](missing-from-log.md).
             vec![
                 DeadLinkFinding {
                     source_path: "index.md".into(),
+                    line: 7,
+                    column: 23,
                     kind: ReferenceKind::MarkdownLink,
                     target: "missing-collapsed.md".into(),
                 },
                 DeadLinkFinding {
                     source_path: "index.md".into(),
+                    line: 7,
+                    column: 36,
                     kind: ReferenceKind::MarkdownLink,
                     target: "missing-shortcut.md".into(),
                 },
                 DeadLinkFinding {
                     source_path: "log.md".into(),
+                    line: 5,
+                    column: 29,
                     kind: ReferenceKind::MarkdownLink,
                     target: "missing-from-log.md".into(),
                 },
@@ -600,16 +650,22 @@ See [dev](../actors/developer.md), [ext](https://example.com), [out](../../outsi
         let expected = vec![
             DeadLinkFinding {
                 source_path: "behaviors/deadlinks.md".into(),
+                line: 7,
+                column: 5,
                 kind: ReferenceKind::SourcesResource,
                 target: "../missing-source.md".into(),
             },
             DeadLinkFinding {
                 source_path: "behaviors/deadlinks.md".into(),
+                line: 12,
+                column: 19,
                 kind: ReferenceKind::MarkdownLink,
                 target: "missing-link.md".into(),
             },
             DeadLinkFinding {
                 source_path: "index.md".into(),
+                line: 1,
+                column: 33,
                 kind: ReferenceKind::MarkdownLink,
                 target: "/does-not-exist.md".into(),
             },
@@ -621,7 +677,11 @@ See [dev](../actors/developer.md), [ext](https://example.com), [out](../../outsi
         assert_eq!(second, expected);
         assert_eq!(
             first[0].to_string(),
-            "behaviors/deadlinks.md: sources[].resource: ../missing-source.md"
+            "behaviors/deadlinks.md:7: sources[].resource: ../missing-source.md"
+        );
+        assert_eq!(
+            first[1].to_string(),
+            "behaviors/deadlinks.md:12: markdown link: missing-link.md"
         );
     }
 
@@ -692,11 +752,15 @@ See [broken body link](missing-after-dup.md).
             vec![
                 DeadLinkFinding {
                     source_path: "behaviors/dup.md".into(),
+                    line: 7,
+                    column: 5,
                     kind: ReferenceKind::MarkdownLink,
                     target: "missing-after-dup.md".into(),
                 },
                 DeadLinkFinding {
                     source_path: "behaviors/unclosed.md".into(),
+                    line: 3,
+                    column: 5,
                     kind: ReferenceKind::MarkdownLink,
                     target: "missing-after-rule.md".into(),
                 },
@@ -744,20 +808,64 @@ superseded_by: ./ExtDir/v2.md
             vec![
                 DeadLinkFinding {
                     source_path: "index.md".into(),
+                    line: 4,
+                    column: 1,
                     kind: ReferenceKind::MarkdownLink,
                     target: "sub/extdir/nested.md".into(),
                 },
                 DeadLinkFinding {
                     source_path: "index.md".into(),
+                    line: 4,
+                    column: 44,
                     kind: ReferenceKind::MarkdownLink,
                     target: "sub/ExtDir-other.md".into(),
                 },
                 DeadLinkFinding {
                     source_path: "sub/concept.md".into(),
+                    line: 6,
+                    column: 5,
                     kind: ReferenceKind::SourcesResource,
                     target: "./extdir/case-wrong.sql".into(),
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn reports_exact_line_and_column_for_same_line_fullwidth_and_crlf_targets() {
+        let mut bundle = BundleSnapshot::new();
+        bundle.insert_markdown(
+            "concepts/search.md",
+            "---\r\ntype: Concept\r\ntitle: Search\r\n---\r\n\r\n\u{65e5}\u{672c}\u{8a9e} [first](nope-a.md) \u{3068} [second](nope-b.md)\r\n",
+        );
+
+        let findings = check_deadlinks(&bundle);
+        assert_eq!(
+            findings,
+            vec![
+                DeadLinkFinding {
+                    source_path: "concepts/search.md".into(),
+                    line: 6,
+                    column: 5,
+                    kind: ReferenceKind::MarkdownLink,
+                    target: "nope-a.md".into(),
+                },
+                DeadLinkFinding {
+                    source_path: "concepts/search.md".into(),
+                    line: 6,
+                    column: 26,
+                    kind: ReferenceKind::MarkdownLink,
+                    target: "nope-b.md".into(),
+                },
+            ]
+        );
+        assert_eq!(
+            findings[0].to_string(),
+            "concepts/search.md:6: markdown link: nope-a.md"
+        );
+        assert_eq!(
+            findings[1].to_string(),
+            "concepts/search.md:6: markdown link: nope-b.md"
         );
     }
 }

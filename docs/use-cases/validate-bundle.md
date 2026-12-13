@@ -106,6 +106,24 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`validate`](../
   - `standard output` = `conformance errors`
   - `standard error` = `empty`
 
+### Validate a bundle with duplicate frontmatter keys
+
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `duplicate frontmatter keys`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`validate`](../behaviors/validate.md).
+- **Expected ending state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `duplicate frontmatter keys`
+  - `exit status` = `1`
+  - `standard output` = `conformance errors`
+  - `standard error` = `empty`
+
 ### Validate a bundle with a frontmatter schema violation
 
 - **Subject:** `alice` ([`Developer`](../actors/developer.md))

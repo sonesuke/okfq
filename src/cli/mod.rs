@@ -33,11 +33,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use okfq::bundle::write_formatted_bundle;
 use okfq::{
-    BundleRoot, BundleSnapshot, DeadLinkFinding, FindQuery, FindQueryError, FormatError,
-    IndexDirectory, IndexError, LinksQuery, LinksQueryError, OperationalError, SearchHit, TocQuery,
-    TocQueryError, UtcTimestamp, ValidationFinding, check_deadlinks, compare_freshness,
-    extract_search_documents, find_concepts, format_bundle, load_bundle, render_bundle_toc,
-    traverse_links, validate_bundle,
+    BundleRoot, BundleSnapshot, DeadLinkFinding, FindQuery, FindQueryError, FormatCheckFinding,
+    FormatError, IndexDirectory, IndexError, LinksQuery, LinksQueryError, OperationalError,
+    SearchHit, TocQuery, TocQueryError, UtcTimestamp, ValidationFinding, check_deadlinks,
+    compare_freshness, extract_search_documents, find_concepts, format_bundle, load_bundle,
+    render_bundle_toc, traverse_links, validate_bundle,
 };
 
 use crate::cli::args::{Command, USAGE, UsageError, parse_args};
@@ -65,10 +65,11 @@ pub const EXIT_FINDINGS: u8 = 1;
 /// Exit status when an operational error or invalid CLI invocation occurs.
 pub const EXIT_OPERATIONAL_ERROR: u8 = 2;
 
-/// Typed formatting finding emitted to standard output by `okfq format` (`REQ-FMT-06`).
+/// Typed formatting finding emitted to standard output by `okfq format` (`REQ-FMT-06`,
+/// `REQ-FMT-08`).
 enum FormatFinding {
     /// An in-bundle `.md` file that differs from its formatted output (reported in `--check` mode).
-    Unformatted { path: String },
+    Unformatted(FormatCheckFinding),
     /// An in-bundle `.md` file with invalid/duplicate-key YAML or illegal reserved-file
     /// frontmatter.
     Error(FormatError),
@@ -77,7 +78,7 @@ enum FormatFinding {
 impl FormatFinding {
     fn path(&self) -> &str {
         match self {
-            Self::Unformatted { path } => path,
+            Self::Unformatted(finding) => &finding.path,
             Self::Error(error) => &error.path,
         }
     }
@@ -86,7 +87,7 @@ impl FormatFinding {
 impl fmt::Display for FormatFinding {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Unformatted { path } => write!(f, "{path}: unformatted"),
+            Self::Unformatted(finding) => write!(f, "{finding}"),
             Self::Error(error) => write!(f, "{error}"),
         }
     }
@@ -377,10 +378,8 @@ where
             let formatted = format_bundle(&loaded.snapshot);
             if check {
                 let mut findings = Vec::new();
-                for file in formatted.changed_files() {
-                    findings.push(FormatFinding::Unformatted {
-                        path: file.path.clone(),
-                    });
+                for finding in formatted.check_findings() {
+                    findings.push(FormatFinding::Unformatted(finding));
                 }
                 for error in formatted.errors {
                     findings.push(FormatFinding::Error(error));
@@ -966,31 +965,31 @@ mod tests {
                 &["deadlinks"],
                 &deadlinks_dir,
                 EXIT_FINDINGS,
-                "index.md: markdown link: missing.md\n",
+                "index.md:1: markdown link: missing.md\n",
             ),
             (
                 &["validate"],
                 &warnings_dir,
                 EXIT_OK,
-                "README.md: warning: non-concept .md file:",
+                "README.md:1: warning: non-concept .md file:",
             ),
             (
                 &["validate"],
                 &errors_dir,
                 EXIT_FINDINGS,
-                "bad.md: error: invalid YAML frontmatter:",
+                "bad.md:3: error: invalid YAML frontmatter:",
             ),
             (
                 &["format", "--check"],
                 &unformatted_dir,
                 EXIT_FINDINGS,
-                "note.md: unformatted\n",
+                "note.md:1: trailing whitespace\n",
             ),
             (
                 &["format"],
                 &errors_dir,
                 EXIT_FINDINGS,
-                "bad.md: invalid YAML 1.2 frontmatter:",
+                "bad.md:3: invalid YAML 1.2 frontmatter:",
             ),
             (
                 &["find", "--type", "Actor"],
@@ -1068,7 +1067,7 @@ mod tests {
         assert_eq!(warn_code, ExitCode::from(EXIT_OK));
         assert!(warn_err.is_empty());
         let warn_text = String::from_utf8(warn_out).expect("UTF-8 stdout");
-        assert!(warn_text.contains("README.md: warning: non-concept .md file:"));
+        assert!(warn_text.contains("README.md:1: warning: non-concept .md file:"));
 
         let mut mixed_out = Vec::new();
         let mut mixed_err = Vec::new();
@@ -1082,8 +1081,9 @@ mod tests {
         assert_eq!(mixed_code, ExitCode::from(EXIT_FINDINGS));
         assert!(mixed_err.is_empty());
         let mixed_text = String::from_utf8(mixed_out).expect("UTF-8 stdout");
-        assert!(mixed_text.contains("README.md: warning: non-concept .md file:"));
-        assert!(mixed_text.contains("dup.md: error: duplicate frontmatter keys:"));
+        assert!(mixed_text.contains("README.md:1: warning: non-concept .md file:"));
+        assert!(mixed_text.contains("dup.md:3: error: duplicate frontmatter keys:"));
+        assert!(mixed_text.contains("line 2"));
     }
 
     #[test]
@@ -1137,7 +1137,7 @@ mod tests {
         assert_eq!(warn_code, ExitCode::from(EXIT_OK));
         assert!(warn_err.is_empty());
         let warn_text = String::from_utf8(warn_out).expect("UTF-8 stdout");
-        assert!(warn_text.contains("metric.md: warning: unknown vocabulary value: status:"));
+        assert!(warn_text.contains("metric.md:6: warning: unknown vocabulary value: status:"));
         assert!(!warn_text.contains(": error:"));
 
         // Schema definition error + frontmatter violation + unrepresentable YAML + OKF warnings
@@ -1154,15 +1154,18 @@ mod tests {
         assert_eq!(mixed_code, ExitCode::from(EXIT_FINDINGS));
         assert!(mixed_err.is_empty());
         let mixed_text = String::from_utf8(mixed_out).expect("UTF-8 stdout");
-        assert!(mixed_text.contains(".schema/broken.json: error: invalid JSON schema file: json:"));
-        assert!(mixed_text.contains("README.md: warning: non-concept .md file: frontmatter:"));
-        assert!(mixed_text.contains("bad-metric.md: warning: unknown vocabulary value: status:"));
         assert!(
-            mixed_text.contains("bad-metric.md: error: frontmatter schema violation: required:")
+            mixed_text.contains(".schema/broken.json:1: error: invalid JSON schema file: json:")
+        );
+        assert!(mixed_text.contains("README.md:1: warning: non-concept .md file: frontmatter:"));
+        assert!(mixed_text.contains("bad-metric.md:4: warning: unknown vocabulary value: status:"));
+        assert!(
+            mixed_text.contains("bad-metric.md:1: error: frontmatter schema violation: required:")
         );
         assert!(mixed_text.contains(".schema/metric.json"));
         assert!(
-            mixed_text.contains("unrep.md: error: unrepresentable YAML frontmatter value: ratio:")
+            mixed_text
+                .contains("unrep.md:6: error: unrepresentable YAML frontmatter value: ratio:")
         );
 
         // Broken stdout while emitting schema findings reports operational error (exit 2).
@@ -1208,8 +1211,9 @@ mod tests {
         let check_text = String::from_utf8(check_out).expect("UTF-8 stdout");
         let check_lines: Vec<&str> = check_text.lines().collect();
         assert_eq!(check_lines.len(), 2);
-        assert!(check_lines[0].starts_with("a_invalid.md: duplicate key in YAML frontmatter:"));
-        assert_eq!(check_lines[1], "z_valid.md: unformatted");
+        assert!(check_lines[0].starts_with("a_invalid.md:3: duplicate key in YAML frontmatter:"));
+        assert!(check_lines[0].contains("line 2"));
+        assert_eq!(check_lines[1], "z_valid.md:1: trailing whitespace");
         assert_eq!(
             std::fs::read_to_string(&valid_path).expect("valid readable"),
             "#   Heading\n"
@@ -1234,7 +1238,8 @@ mod tests {
         let write_text = String::from_utf8(write_out).expect("UTF-8 stdout");
         let write_lines: Vec<&str> = write_text.lines().collect();
         assert_eq!(write_lines.len(), 1);
-        assert!(write_lines[0].starts_with("a_invalid.md: duplicate key in YAML frontmatter:"));
+        assert!(write_lines[0].starts_with("a_invalid.md:3: duplicate key in YAML frontmatter:"));
+        assert!(write_lines[0].contains("line 2"));
         assert_eq!(
             std::fs::read_to_string(&valid_path).expect("valid readable"),
             "# Heading\n"

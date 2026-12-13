@@ -89,7 +89,8 @@ Summary:
   (resource, sources[].resource, computation, executor.resource,
   attester.resource, and superseded_by) under the bundle root. External URLs,
   scope descriptors, paths resolving outside the bundle root, dot-paths, and
-  external-target symbolic links are excluded.
+  external-target symbolic links are excluded. Broken targets are printed to
+  stdout as <path>:<line>: <kind>: <target>.
 
 Options:
   --bundle <path>  Bundle root directory (default: .)
@@ -112,7 +113,8 @@ Summary:
   Read-only OKF v0.3 bundle conformance check reporting conformance errors and
   non-blocking warnings (frontmatter syntax, duplicate keys, reserved index.md
   and log.md rules, non-concept .md files, required entry keys, timestamps,
-  field shapes, and vocabulary values) under the bundle root.
+  field shapes, and vocabulary values) under the bundle root. Findings are
+  printed to stdout as <path>:<line>: <severity>: <rule>: <target>: <message>.
 
 Options:
   --bundle <path>  Bundle root directory (default: .)
@@ -136,7 +138,9 @@ Summary:
   frontmatter and safe Markdown body normalization including Unicode UAX #11
   East Asian Width aligned GFM tables. By default (write mode), overwrites
   only valid in-bundle .md files whose formatted bytes differ; with --check
-  (check mode), verifies formatting strictly read-only without modifying files.
+  (check mode), verifies formatting strictly read-only without modifying files
+  and reports <path>:<line>: <reason> (or <path>:<line>: <cause> for invalid
+  files) on stdout.
 
 Options:
   --bundle <path>  Bundle root directory (default: .)
@@ -484,6 +488,7 @@ mod tests {
                     "default: .",
                     "-h, --help",
                     "Read-only",
+                    "<path>:<line>: <kind>: <target>",
                     "  0  ",
                     "  1  ",
                     "  2  ",
@@ -499,6 +504,7 @@ mod tests {
                     "-h, --help",
                     "OKF v0.3",
                     "Read-only",
+                    "<path>:<line>: <severity>: <rule>: <target>: <message>",
                     "  0  ",
                     "  1  ",
                     "  2  ",
@@ -516,6 +522,8 @@ mod tests {
                     "check mode",
                     "YAML 1.2",
                     "UAX #11",
+                    "<path>:<line>: <reason>",
+                    "<path>:<line>: <cause>",
                     "-h, --help",
                     "  0  ",
                     "  1  ",
