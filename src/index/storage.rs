@@ -25,7 +25,7 @@ use crate::index::engine::{
     read_index_metadata,
 };
 use crate::index::error::{IndexError, IndexPathRejection};
-use crate::index::metadata::IndexMetadata;
+use crate::index::metadata::{IndexMetadata, IndexState, compare_freshness};
 use crate::index::tokenizer::SearchTokenizers;
 
 /// Length in lowercase hexadecimal characters of a derived `<bundle-key>` (`16` hex characters,
@@ -63,10 +63,12 @@ pub fn derive_bundle_key(root: &BundleRoot) -> String {
 /// - [`Self::for_bundle`], [`Self::new_in`], [`Self::read_metadata`], [`Self::open`],
 ///   [`Self::open_with_tokenizers`], and [`Self::search`] are strictly read-only and never
 ///   create, modify, or delete any filesystem entry.
-/// - [`Self::build`] and [`Self::build_with_tokenizers`] create missing cache directories (when
-///   verified disjoint from `&BundleRoot`), replace any existing index files strictly inside
-///   `<cache_dir>/index/<bundle-key>/`, and write the fresh Tantivy index and
-///   `okfq-index-meta.json` there without ever modifying `&BundleRoot`.
+/// - [`Self::build`], [`Self::build_with_tokenizers`], [`Self::sync`], [`Self::open_or_build`],
+///   and [`Self::open_or_build_with_tokenizers`] create missing cache directories (when verified
+///   disjoint from `&BundleRoot`), replace any existing index files strictly inside
+///   `<cache_dir>/index/<bundle-key>/` when a build or rebuild is required, and write the fresh
+///   Tantivy index and `okfq-index-meta.json` there without ever modifying `&BundleRoot` (and
+///   performing zero writes when an existing valid index is already up to date).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IndexDirectory {
     cache_dir: PathBuf,
@@ -287,6 +289,148 @@ impl IndexDirectory {
         build_index_with_tokenizers(&canonical_dir, documents, tokenizers)
     }
 
+    /// Synchronizes this per-bundle index directory against `documents` using the freshness rule
+    /// of `okfq index` (`docs/behaviors/build-index.md`), distinguishing [`IndexState::Built`],
+    /// [`IndexState::Rebuilt`], and [`IndexState::UpToDate`].
+    ///
+    /// - When no prior index exists (`read_metadata()` returns `Ok(None)`), builds a fresh index
+    ///   and returns [`IndexState::Built`] (whether `force` is `false` or `true`).
+    /// - When an existing index is stale or corrupt/incompatible (`is_rebuildable()`) or
+    ///   `force == true`, rebuilds the index from scratch and returns [`IndexState::Rebuilt`].
+    /// - When an existing valid index matches `documents` and `force == false`, performs zero
+    ///   writes (without loading Tantivy segments or tokenizers) and returns
+    ///   [`IndexState::UpToDate`].
+    ///
+    /// Never creates, modifies, or deletes any file or directory under `&BundleRoot`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IndexError`] when containment verification fails, the cache or index directory is
+    /// inaccessible or unwritable when building/rebuilding, or Tantivy indexing fails.
+    pub fn sync(
+        &self,
+        documents: &[SearchDocument],
+        force: bool,
+    ) -> Result<(IndexMetadata, IndexState), IndexError> {
+        match self.read_metadata() {
+            Ok(None) => {
+                let metadata = self.build(documents)?;
+                Ok((metadata, IndexState::Built))
+            }
+            Ok(Some(metadata)) => {
+                if force || compare_freshness(&metadata, documents).is_stale() {
+                    let rebuilt = self.build(documents)?;
+                    Ok((rebuilt, IndexState::Rebuilt))
+                } else {
+                    Ok((metadata, IndexState::UpToDate))
+                }
+            }
+            Err(error) if error.is_rebuildable() => {
+                let rebuilt = self.build(documents)?;
+                Ok((rebuilt, IndexState::Rebuilt))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Opens this per-bundle search index, automatically building or rebuilding it against
+    /// `documents` when missing, stale, or corrupt/incompatible using the same freshness rule as
+    /// `okfq index`, and leaving an already up-to-date index untouched (`docs/behaviors/search.md`).
+    ///
+    /// Never creates, modifies, or deletes any file or directory under `&BundleRoot`; writes occur
+    /// exclusively inside `<cache_dir>/index/<bundle-key>/` and only when the state is
+    /// [`IndexState::Built`] or [`IndexState::Rebuilt`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IndexError`] when containment verification fails, the cache or index directory is
+    /// inaccessible or unwritable when building/rebuilding, tokenizer initialization fails, or
+    /// Tantivy indexing/opening fails.
+    pub fn open_or_build(
+        &self,
+        documents: &[SearchDocument],
+    ) -> Result<(SearchIndex, IndexState), IndexError> {
+        let plan = self.plan_auto_refresh(documents)?;
+        let tokenizers = SearchTokenizers::new()?;
+        self.execute_auto_refresh(plan, documents, &tokenizers)
+    }
+
+    /// Opens or automatically builds/rebuilds this per-bundle search index like
+    /// [`Self::open_or_build`], reusing caller-supplied `tokenizers` so the Vaporetto model is not
+    /// loaded repeatedly.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IndexError`] when containment verification fails, the cache or index directory is
+    /// inaccessible or unwritable when building/rebuilding, or Tantivy indexing/opening fails.
+    pub fn open_or_build_with_tokenizers(
+        &self,
+        documents: &[SearchDocument],
+        tokenizers: &SearchTokenizers,
+    ) -> Result<(SearchIndex, IndexState), IndexError> {
+        let plan = self.plan_auto_refresh(documents)?;
+        self.execute_auto_refresh(plan, documents, tokenizers)
+    }
+
+    fn plan_auto_refresh(
+        &self,
+        documents: &[SearchDocument],
+    ) -> Result<AutoRefreshPlan, IndexError> {
+        match self.read_metadata() {
+            Ok(None) => Ok(AutoRefreshPlan::Build),
+            Ok(Some(metadata)) => {
+                if compare_freshness(&metadata, documents).is_stale() {
+                    Ok(AutoRefreshPlan::Rebuild)
+                } else {
+                    Ok(AutoRefreshPlan::OpenExisting)
+                }
+            }
+            Err(error) if error.is_rebuildable() => Ok(AutoRefreshPlan::Rebuild),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn execute_auto_refresh(
+        &self,
+        plan: AutoRefreshPlan,
+        documents: &[SearchDocument],
+        tokenizers: &SearchTokenizers,
+    ) -> Result<(SearchIndex, IndexState), IndexError> {
+        match plan {
+            AutoRefreshPlan::Build => {
+                let _metadata = self.build_with_tokenizers(documents, tokenizers)?;
+                let index = self.open_just_built(tokenizers)?;
+                Ok((index, IndexState::Built))
+            }
+            AutoRefreshPlan::Rebuild => {
+                let _metadata = self.build_with_tokenizers(documents, tokenizers)?;
+                let index = self.open_just_built(tokenizers)?;
+                Ok((index, IndexState::Rebuilt))
+            }
+            AutoRefreshPlan::OpenExisting => match self.open_with_tokenizers(tokenizers) {
+                Ok(Some(index)) => Ok((index, IndexState::UpToDate)),
+                Ok(None) => {
+                    let _metadata = self.build_with_tokenizers(documents, tokenizers)?;
+                    let index = self.open_just_built(tokenizers)?;
+                    Ok((index, IndexState::Built))
+                }
+                Err(error) if error.is_rebuildable() => {
+                    let _metadata = self.build_with_tokenizers(documents, tokenizers)?;
+                    let index = self.open_just_built(tokenizers)?;
+                    Ok((index, IndexState::Rebuilt))
+                }
+                Err(error) => Err(error),
+            },
+        }
+    }
+
+    fn open_just_built(&self, tokenizers: &SearchTokenizers) -> Result<SearchIndex, IndexError> {
+        self.open_with_tokenizers(tokenizers)?
+            .ok_or_else(|| IndexError::DirectoryNotFound {
+                path: self.path.clone(),
+            })
+    }
+
     /// Validates cache-root, `index` parent, and per-bundle index directory containment strictly
     /// read-only without returning the optional canonical path.
     fn validate_boundary_readonly(&self) -> Result<(), IndexError> {
@@ -410,6 +554,12 @@ impl IndexDirectory {
 
         Ok(canonical_index_dir)
     }
+}
+
+enum AutoRefreshPlan {
+    Build,
+    Rebuild,
+    OpenExisting,
 }
 
 enum CacheRootState {

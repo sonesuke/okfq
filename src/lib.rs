@@ -10,11 +10,11 @@ pub use crate::bundle::{BundleRoot, NotDirectoryKind, OperationalError, load_bun
 pub use crate::index::{
     BUNDLE_KEY_HEX_LEN, CURRENT_TOKENIZER_SIGNATURE, INDEX_CACHE_SUBDIR, INDEX_METADATA_FILENAME,
     INDEX_SCHEMA_VERSION, IndexDirectory, IndexError, IndexFreshness, IndexMetadata,
-    IndexPathRejection, IndexSchema, IndexedDocumentMeta, PATH_FIELD_NAME, STORED_BODY_FIELD_NAME,
-    STORED_DESCRIPTION_FIELD_NAME, STORED_HEADINGS_FIELD_NAME, STORED_PASSAGES_FIELD_NAME,
-    STORED_TITLE_FIELD_NAME, SearchHit, SearchIndex, SearchTokenizers, StaleReason, build_index,
-    build_index_in_ram, build_index_with_tokenizers, compare_freshness, derive_bundle_key,
-    open_index, open_index_with_tokenizers, read_index_metadata, search_index,
+    IndexPathRejection, IndexSchema, IndexState, IndexedDocumentMeta, PATH_FIELD_NAME,
+    STORED_BODY_FIELD_NAME, STORED_DESCRIPTION_FIELD_NAME, STORED_HEADINGS_FIELD_NAME,
+    STORED_PASSAGES_FIELD_NAME, STORED_TITLE_FIELD_NAME, SearchHit, SearchIndex, SearchTokenizers,
+    StaleReason, build_index, build_index_in_ram, build_index_with_tokenizers, compare_freshness,
+    derive_bundle_key, open_index, open_index_with_tokenizers, read_index_metadata, search_index,
 };
 
 pub use crate::core::bundle::{SchemaEntry, is_json_path};

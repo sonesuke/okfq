@@ -2,6 +2,7 @@
 //! `docs/behaviors/search.md`, `docs/designs/pure-core-and-io-separation.md`).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::path::Path;
 
 use serde_json::{Map, Number, Value};
@@ -328,6 +329,44 @@ impl IndexFreshness {
     #[must_use]
     pub const fn is_stale(&self) -> bool {
         matches!(self, Self::Stale(_))
+    }
+}
+
+/// Observed state of the per-bundle search index after synchronizing or inspecting it
+/// (`docs/behaviors/build-index.md`, `docs/behaviors/search.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum IndexState {
+    /// No prior index existed and a fresh index was built.
+    Built,
+    /// An existing index was stale, corrupt, or incompatible (or `--force` was set on `index`)
+    /// and was rebuilt from scratch.
+    Rebuilt,
+    /// An existing valid index already matched the current bundle; no rewrite was performed.
+    UpToDate,
+}
+
+impl IndexState {
+    /// Returns the canonical CLI summary and JSON `"index.state"` label for this state.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Built => "built",
+            Self::Rebuilt => "rebuilt",
+            Self::UpToDate => "up to date",
+        }
+    }
+
+    /// Returns `true` when the index was built or rebuilt (`Built` or `Rebuilt`) and `false` when
+    /// it was already `UpToDate` (no rewrite performed).
+    #[must_use]
+    pub const fn was_written(self) -> bool {
+        matches!(self, Self::Built | Self::Rebuilt)
+    }
+}
+
+impl fmt::Display for IndexState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
     }
 }
 

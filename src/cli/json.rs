@@ -10,7 +10,7 @@ use std::io::{self, Write};
 use std::path::Path;
 
 use okfq::{
-    DeadLinkFinding, IndexError, LinksQueryError, OperationalError, SearchHit, TocNode,
+    DeadLinkFinding, IndexError, IndexState, LinksQueryError, OperationalError, SearchHit, TocNode,
     TocQueryError, TypeCount, ValidationFinding,
 };
 use serde::Serialize;
@@ -426,11 +426,11 @@ pub(crate) fn serialize_index(
 }
 
 /// Serializes `okfq search --format json` stdout payload as compact single-line JSON with raw
-/// unescaped snippets and index freshness metadata.
+/// unescaped snippets and index state metadata (`"built"`, `"rebuilt"`, or `"up to date"`).
 pub(crate) fn serialize_search(
     bundle: &Path,
     hits: &[SearchHit],
-    stale: bool,
+    index_state: IndexState,
     bundle_key: &str,
 ) -> Result<String, serde_json::Error> {
     let report = SearchReport {
@@ -451,7 +451,7 @@ pub(crate) fn serialize_search(
             })
             .collect(),
         index: SearchIndexStatus {
-            state: if stale { "stale" } else { "up to date" },
+            state: index_state.as_str(),
             bundle_key,
         },
     };
@@ -611,16 +611,9 @@ fn classify_cli_error(
             index_err.path().map(path_to_string),
             None,
         ),
-        CliError::IndexAbsent {
-            bundle_path,
-            index_path,
-        } => (
-            "index_absent",
-            format!(
-                "no search index exists for bundle '{}' at '{}' (run 'okfq index' to build the search index)",
-                bundle_path.display(),
-                index_path.display()
-            ),
+        CliError::IndexMissingOrStale { index_path } => (
+            "index_missing_or_stale",
+            "index is missing or stale; run 'okfq index' or drop --no-index".to_owned(),
             Some(path_to_string(index_path)),
             None,
         ),
