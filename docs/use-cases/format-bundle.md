@@ -124,6 +124,42 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`format`](../be
   - `standard output` = `unformatted files`
   - `standard error` = `empty`
 
+### Check a bundle needing frontmatter formatting in `check` mode
+
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `needs frontmatter formatting`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`format`](../behaviors/format.md) with `mode` = `check`.
+- **Expected ending state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `needs frontmatter formatting`
+  - `exit status` = `1`
+  - `standard output` = `unformatted files`
+  - `standard error` = `empty`
+
+### Check a bundle with duplicate frontmatter keys in `check` mode
+
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `duplicate frontmatter keys`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`format`](../behaviors/format.md) with `mode` = `check`.
+- **Expected ending state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `duplicate frontmatter keys`
+  - `exit status` = `1`
+  - `standard output` = `formatting errors`
+  - `standard error` = `empty`
+
 ### Check a bundle with both unformatted files and invalid YAML frontmatter in `check` mode
 
 - **Subject:** `alice` ([`Developer`](../actors/developer.md))

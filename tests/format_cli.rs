@@ -413,7 +413,10 @@ fn unwritable_file_needing_formatting_exits_2_in_write_mode_and_1_in_check_mode(
 
     // Check mode (`--check`) is strictly read-only and reports `unformatted files` (exit 1).
     let check_out = assert_check_explicit_matches_omitted(&bundle_dir);
-    assert_exact_findings(&check_out, &["concepts/readonly.md: unformatted"]);
+    assert_exact_findings(
+        &check_out,
+        &["concepts/readonly.md:2: frontmatter normalization"],
+    );
 
     // Write mode fails with operational error (exit 2) naming `--bundle path` and failing
     // bundle-relative path on stderr with empty stdout, leaving files untouched.
@@ -606,7 +609,10 @@ unknown_key: kept
     let check_out = assert_check_explicit_matches_omitted(&bundle_dir);
     assert_exact_findings(
         &check_out,
-        &["concepts/revenue.md: unformatted", "index.md: unformatted"],
+        &[
+            "concepts/revenue.md:1: line ending",
+            "index.md:1: line ending",
+        ],
     );
 
     // Write mode formats both files and exits 0 with no findings.
@@ -684,10 +690,10 @@ SELECT  1  AS  x;
     assert_exact_findings(
         &check_out,
         &[
-            "README.md: unformatted",
-            "concepts/index.md: unformatted",
-            "concepts/query.md: unformatted",
-            "log.md: unformatted",
+            "README.md:1: trailing whitespace",
+            "concepts/index.md:1: trailing whitespace",
+            "concepts/query.md:6: trailing whitespace",
+            "log.md:1: line ending",
         ],
     );
 
@@ -759,7 +765,7 @@ type: Concept
     let before = fingerprint_tree(&bundle_dir);
     let first_check = assert_check_explicit_matches_omitted(&bundle_dir);
     let second_check = assert_check_explicit_matches_omitted(&bundle_dir);
-    assert_exact_findings(&first_check, &["concepts/table.md: unformatted"]);
+    assert_exact_findings(&first_check, &["concepts/table.md:7: table alignment"]);
     assert_eq!(first_check.stdout, second_check.stdout);
     assert_eq!(fingerprint_tree(&bundle_dir), before);
 
@@ -797,7 +803,7 @@ okf_version: \"0.3\"
         write_file(&bundle_dir.join("doc.md"), raw_doc);
 
         let check_before = run_format_check_bundle(&bundle_dir);
-        assert_exact_findings(&check_before, &["doc.md: unformatted"]);
+        assert_exact_findings(&check_before, &["doc.md:1: line ending"]);
 
         assert_no_findings(&run_format_write_bundle(&bundle_dir));
         assert_eq!(
@@ -823,7 +829,7 @@ okf_version: \"0.3\"
 
         assert_exact_findings(
             &run_format_check_omitted(&bundle_dir),
-            &["doc.md: unformatted"],
+            &["doc.md:1: line ending"],
         );
         assert_no_findings(&run_format_write_omitted(&bundle_dir));
         assert_eq!(
@@ -1024,9 +1030,9 @@ fn invalid_yaml_frontmatter_exits_1_without_modifying_files_in_both_modes() {
     );
 
     let expected_prefixes = &[
-        "concepts/bad-syntax.md: invalid YAML 1.2 frontmatter:",
-        "concepts/unclosed.md: unclosed frontmatter block:",
-        "index.md: frontmatter root must be a YAML mapping",
+        "concepts/bad-syntax.md:3: invalid YAML 1.2 frontmatter:",
+        "concepts/unclosed.md:1: unclosed frontmatter block:",
+        "index.md:1: frontmatter root must be a YAML mapping",
     ];
 
     let before = fingerprint_tree(&bundle_dir);
@@ -1066,15 +1072,19 @@ fn duplicate_frontmatter_keys_exits_1_without_modifying_files_in_both_modes() {
     );
 
     let expected_prefixes = &[
-        "concepts/dup-nested.md: duplicate key in YAML frontmatter:",
-        "concepts/dup-top.md: duplicate key in YAML frontmatter:",
-        "index.md: duplicate key in YAML frontmatter:",
+        "concepts/dup-nested.md:5: duplicate key in YAML frontmatter:",
+        "concepts/dup-top.md:3: duplicate key in YAML frontmatter:",
+        "index.md:3: duplicate key in YAML frontmatter:",
     ];
 
     let before = fingerprint_tree(&bundle_dir);
 
     let check_out = assert_check_explicit_matches_omitted(&bundle_dir);
     assert_finding_prefixes(&check_out, expected_prefixes);
+    let check_lines: Vec<&str> = check_out.stdout.lines().collect();
+    assert!(check_lines[0].contains("line 4"));
+    assert!(check_lines[1].contains("line 2"));
+    assert!(check_lines[2].contains("line 2"));
 
     let write_out = run_format_write_bundle(&bundle_dir);
     assert_finding_prefixes(&write_out, expected_prefixes);
@@ -1107,9 +1117,9 @@ fn illegal_reserved_file_frontmatter_exits_1_without_modifying_files_in_both_mod
     );
 
     let expected_prefixes = &[
-        "actors/index.md: subdirectory index.md must not contain a frontmatter block",
-        "log.md: log.md must not contain a frontmatter block",
-        "sub/log.md: log.md must not contain a frontmatter block",
+        "actors/index.md:1: subdirectory index.md must not contain a frontmatter block",
+        "log.md:1: log.md must not contain a frontmatter block",
+        "sub/log.md:1: log.md must not contain a frontmatter block",
     ];
 
     let before = fingerprint_tree(&bundle_dir);
@@ -1147,8 +1157,8 @@ fn needs_formatting_alongside_formatting_errors_checks_both_and_writes_only_vali
         assert_finding_prefixes(
             &check_out,
             &[
-                "concepts/dirty.md: unformatted",
-                "concepts/invalid.md: invalid YAML 1.2 frontmatter:",
+                "concepts/dirty.md:2: frontmatter normalization",
+                "concepts/invalid.md:3: invalid YAML 1.2 frontmatter:",
             ],
         );
         assert_eq!(fingerprint_tree(&bundle_dir), before);
@@ -1158,7 +1168,7 @@ fn needs_formatting_alongside_formatting_errors_checks_both_and_writes_only_vali
         let write_out = run_format_write_bundle(&bundle_dir);
         assert_finding_prefixes(
             &write_out,
-            &["concepts/invalid.md: invalid YAML 1.2 frontmatter:"],
+            &["concepts/invalid.md:3: invalid YAML 1.2 frontmatter:"],
         );
         assert_eq!(
             fs::read_to_string(bundle_dir.join("concepts/dirty.md")).expect("dirty readable"),
@@ -1178,7 +1188,7 @@ fn needs_formatting_alongside_formatting_errors_checks_both_and_writes_only_vali
         let check_after = assert_check_explicit_matches_omitted(&bundle_dir);
         assert_finding_prefixes(
             &check_after,
-            &["concepts/invalid.md: invalid YAML 1.2 frontmatter:"],
+            &["concepts/invalid.md:3: invalid YAML 1.2 frontmatter:"],
         );
     }
 
@@ -1198,9 +1208,9 @@ fn needs_formatting_alongside_formatting_errors_checks_both_and_writes_only_vali
         assert_finding_prefixes(
             &check_out,
             &[
-                "README.md: unformatted",
-                "dup.md: duplicate key in YAML frontmatter:",
-                "sub/index.md: subdirectory index.md must not contain a frontmatter block",
+                "README.md:1: trailing whitespace",
+                "dup.md:3: duplicate key in YAML frontmatter:",
+                "sub/index.md:1: subdirectory index.md must not contain a frontmatter block",
             ],
         );
 
@@ -1208,8 +1218,8 @@ fn needs_formatting_alongside_formatting_errors_checks_both_and_writes_only_vali
         assert_finding_prefixes(
             &write_out,
             &[
-                "dup.md: duplicate key in YAML frontmatter:",
-                "sub/index.md: subdirectory index.md must not contain a frontmatter block",
+                "dup.md:3: duplicate key in YAML frontmatter:",
+                "sub/index.md:1: subdirectory index.md must not contain a frontmatter block",
             ],
         );
         assert_eq!(
@@ -1256,5 +1266,44 @@ fn repository_docs_bundle_check_mode_is_strictly_read_only_without_operational_e
     assert_eq!(
         after, before,
         "format --check on docs/ must not mutate docs/"
+    );
+}
+
+#[test]
+fn check_mode_reports_exact_path_line_and_first_difference_reason_for_all_five_reasons() {
+    let temp = TempDir::new("format-check-reasons");
+    let bundle_dir = temp.child("docs");
+
+    write_file(
+        &bundle_dir.join("1-table.md"),
+        "---\ntype: Concept\n---\n\n# Table\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n",
+    );
+    write_file(
+        &bundle_dir.join("2-frontmatter.md"),
+        "---\ntype: Concept\ntags: [a, b]\n---\n\n# Frontmatter\n",
+    );
+    write_file(
+        &bundle_dir.join("3-trailing-ws.md"),
+        "---\ntype: Concept\n---\n\n# Heading\n\nBody text.   \n",
+    );
+    write_file(
+        &bundle_dir.join("4-line-ending.md"),
+        "---\ntype: Concept\n---\n\n# Heading\r\n",
+    );
+    write_file(
+        &bundle_dir.join("5-blank-lines.md"),
+        "---\ntype: Concept\n---\n\n# Heading\n\n\nBody.\n",
+    );
+
+    let check_out = assert_check_explicit_matches_omitted(&bundle_dir);
+    assert_exact_findings(
+        &check_out,
+        &[
+            "1-table.md:7: table alignment",
+            "2-frontmatter.md:3: frontmatter normalization",
+            "3-trailing-ws.md:7: trailing whitespace",
+            "4-line-ending.md:5: line ending",
+            "5-blank-lines.md:7: blank lines",
+        ],
     );
 }

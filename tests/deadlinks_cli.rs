@@ -594,11 +594,11 @@ See [rel](missing.md), [root](/sub/missing.md#sec), [ref][missing-ref],
     );
 
     let expected = &[
-        "index.md: markdown link: missing.md",
-        "index.md: markdown link: /sub/missing.md#sec",
-        "index.md: markdown link: ref-missing.md",
-        "log.md: markdown link: missing-from-log.md",
-        "notes.md: markdown link: missing-note.md",
+        "index.md:1: markdown link: missing.md",
+        "index.md:1: markdown link: /sub/missing.md#sec",
+        "index.md:1: markdown link: ref-missing.md",
+        "log.md:5: markdown link: missing-from-log.md",
+        "notes.md:1: markdown link: missing-note.md",
     ];
     assert_dead_link_findings(&run_deadlinks_bundle(&bundle_dir), expected);
     assert_dead_link_findings(&run_deadlinks_omitted(&bundle_dir), expected);
@@ -641,13 +641,13 @@ sources:
     );
 
     let expected = &[
-        "concepts/bare.md: sources[].resource: ./missing-bare.md",
-        "concepts/calc.md: resource: /missing/resource.sql",
-        "concepts/calc.md: sources[].resource: ../missing/source.md",
-        "concepts/calc.md: computation: ./missing.sql",
-        "concepts/calc.md: executor.resource: /missing/executor.md",
-        "concepts/calc.md: attester.resource: /missing/attester.md",
-        "concepts/calc.md: superseded_by: ./missing-v2.md",
+        "concepts/bare.md:4: sources[].resource: ./missing-bare.md",
+        "concepts/calc.md:3: resource: /missing/resource.sql",
+        "concepts/calc.md:5: sources[].resource: ../missing/source.md",
+        "concepts/calc.md:6: computation: ./missing.sql",
+        "concepts/calc.md:8: executor.resource: /missing/executor.md",
+        "concepts/calc.md:10: attester.resource: /missing/attester.md",
+        "concepts/calc.md:11: superseded_by: ./missing-v2.md",
     ];
     assert_dead_link_findings(&run_deadlinks_bundle(&bundle_dir), expected);
     assert_dead_link_findings(&run_deadlinks_omitted(&bundle_dir), expected);
@@ -686,14 +686,14 @@ See [wrong-case](../Actors/developer.md).
 
     let expected: Vec<&str> = if cfg!(unix) {
         vec![
-            "ExtRef.md: markdown link: extdir/doc.md",
-            "UseCases/Check.md: resource: /actors/Developer.md",
-            "UseCases/Check.md: markdown link: ../Actors/developer.md",
+            "ExtRef.md:1: markdown link: extdir/doc.md",
+            "UseCases/Check.md:3: resource: /actors/Developer.md",
+            "UseCases/Check.md:6: markdown link: ../Actors/developer.md",
         ]
     } else {
         vec![
-            "UseCases/Check.md: resource: /actors/Developer.md",
-            "UseCases/Check.md: markdown link: ../Actors/developer.md",
+            "UseCases/Check.md:3: resource: /actors/Developer.md",
+            "UseCases/Check.md:6: markdown link: ../Actors/developer.md",
         ]
     };
     assert_dead_link_findings(&run_deadlinks_bundle(&bundle_dir), &expected);
@@ -716,8 +716,8 @@ fn percent_decoded_missing_target_and_target_inside_dot_path_exit_1() {
     assert_dead_link_findings(
         &run_deadlinks_bundle(&percent_dir),
         &[
-            "concept.md: resource: /assets/no%20such%20file.csv",
-            "index.md: markdown link: my%20missing%20concept.md",
+            "concept.md:3: resource: /assets/no%20such%20file.csv",
+            "index.md:1: markdown link: my%20missing%20concept.md",
         ],
     );
 
@@ -738,9 +738,9 @@ See [rel](.hidden/note.md) and [encoded](/%2Ehidden/note.md).
     assert_dead_link_findings(
         &run_deadlinks_bundle(&dot_target_dir),
         &[
-            "doc.md: resource: /.hidden/note.md",
-            "doc.md: markdown link: .hidden/note.md",
-            "doc.md: markdown link: /%2Ehidden/note.md",
+            "doc.md:3: resource: /.hidden/note.md",
+            "doc.md:6: markdown link: .hidden/note.md",
+            "doc.md:6: markdown link: /%2Ehidden/note.md",
         ],
     );
 }
@@ -797,9 +797,9 @@ See [dev](../actors/developer.md), [url](https://example.com), [dotdot](../../ou
     );
 
     let expected = &[
-        "behaviors/deadlinks.md: sources[].resource: ../missing-source.md",
-        "behaviors/deadlinks.md: markdown link: missing-link.md",
-        "index.md: markdown link: /does-not-exist.md",
+        "behaviors/deadlinks.md:7: sources[].resource: ../missing-source.md",
+        "behaviors/deadlinks.md:12: markdown link: missing-link.md",
+        "index.md:1: markdown link: /does-not-exist.md",
     ];
     assert_dead_link_findings(&run_deadlinks_bundle(&bundle_dir), expected);
     assert_dead_link_findings(&run_deadlinks_omitted(&bundle_dir), expected);
@@ -845,8 +845,8 @@ fn read_only_and_repeatable_execution_leaves_bundle_unchanged() {
     let broken_after = fingerprint_tree(&broken_dir);
 
     let expected = &[
-        "index.md: markdown link: missing.md",
-        "index.md: markdown link: /nope.md",
+        "index.md:1: markdown link: missing.md",
+        "index.md:1: markdown link: /nope.md",
     ];
     assert_dead_link_findings(&first_broken, expected);
     assert_dead_link_findings(&second_broken, expected);
@@ -873,4 +873,23 @@ fn repository_docs_bundle_passes_with_explicit_bundle_and_omitted_cwd() {
 
     let after = fingerprint_tree(&docs_dir);
     assert_eq!(after, before, "checking docs/ must not mutate docs/");
+}
+
+#[test]
+fn reports_path_line_format_without_column_for_crlf_frontmatter_and_fullwidth_lines() {
+    let temp = TempDir::new("cli-positions");
+    let bundle_dir = temp.child("docs");
+    write_file(
+        &bundle_dir.join("concepts/search.md"),
+        "---\r\ntype: Concept\r\ntitle: Search\r\nsources:\r\n  - resource: ../missing-src.md\r\n---\r\n\r\n\u{65e5}\u{672c}\u{8a9e} [first](nope-a.md) and [second](nope-b.md)\r\n",
+    );
+
+    assert_dead_link_findings(
+        &run_deadlinks_bundle(&bundle_dir),
+        &[
+            "concepts/search.md:5: sources[].resource: ../missing-src.md",
+            "concepts/search.md:8: markdown link: nope-a.md",
+            "concepts/search.md:8: markdown link: nope-b.md",
+        ],
+    );
 }

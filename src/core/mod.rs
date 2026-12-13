@@ -29,7 +29,8 @@ pub use crate::core::bundle::{
     is_reserved_filename,
 };
 pub use crate::core::bundle_format::{
-    FormattedBundle, FormattedDocument, FormattedFile, format_bundle, format_document,
+    FormatCheckFinding, FormatDiffReason, FormatDifference, FormattedBundle, FormattedDocument,
+    FormattedFile, format_bundle, format_document,
 };
 pub use crate::core::deadlinks::{DeadLinkFinding, check_deadlinks};
 pub use crate::core::find::{

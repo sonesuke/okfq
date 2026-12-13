@@ -18,7 +18,7 @@ use corvus_json_schema::{
 use serde_json::{Map, Number, Value};
 
 use crate::core::bundle::{SchemaEntry, is_json_path};
-use crate::core::frontmatter::{YamlMapping, YamlValue};
+use crate::core::frontmatter::{SourcePosition, YamlMapping, YamlValue};
 use crate::core::timestamp::{is_iso_full_date, is_okf_timestamp};
 use crate::core::uri::{has_uri_scheme, percent_decode_segment};
 use crate::core::validate::{ValidationFinding, ValidationRule, yaml_kind_name};
@@ -222,6 +222,15 @@ impl Error for UnrepresentableYamlError {}
 /// Returns `Err(Vec<UnrepresentableYamlError>)` containing every unrepresentable key or value
 /// encountered during traversal.
 pub fn yaml_mapping_to_json(mapping: &YamlMapping) -> Result<Value, Vec<UnrepresentableYamlError>> {
+    match yaml_mapping_to_json_with_positions(mapping) {
+        Ok(value) => Ok(value),
+        Err(positioned) => Err(positioned.into_iter().map(|(err, _, _)| err).collect()),
+    }
+}
+
+fn yaml_mapping_to_json_with_positions(
+    mapping: &YamlMapping,
+) -> Result<Value, Vec<(UnrepresentableYamlError, SourcePosition, bool)>> {
     let mut errors = Vec::new();
     let object = convert_mapping_to_json(mapping, "", &mut errors);
     if errors.is_empty() {
@@ -234,10 +243,11 @@ pub fn yaml_mapping_to_json(mapping: &YamlMapping) -> Result<Value, Vec<Unrepres
 fn convert_mapping_to_json(
     mapping: &YamlMapping,
     path: &str,
-    errors: &mut Vec<UnrepresentableYamlError>,
+    errors: &mut Vec<(UnrepresentableYamlError, SourcePosition, bool)>,
 ) -> Map<String, Value> {
     let mut object = Map::with_capacity(mapping.len());
-    for (key, value) in mapping.entries() {
+    for (entry_index, (key, value)) in mapping.entries().iter().enumerate() {
+        let key_pos = mapping.entry_key_position(entry_index);
         match key {
             YamlValue::String(name) => {
                 let child_path = if path.is_empty() {
@@ -245,7 +255,9 @@ fn convert_mapping_to_json(
                 } else {
                     format!("{path}.{name}")
                 };
-                if let Some(json_value) = convert_yaml_value_to_json(value, &child_path, errors) {
+                if let Some(json_value) =
+                    convert_yaml_value_to_json(value, &child_path, key_pos, errors)
+                {
                     object.insert(name.clone(), json_value);
                 }
             }
@@ -255,13 +267,17 @@ fn convert_mapping_to_json(
                 } else {
                     path.to_owned()
                 };
-                errors.push(UnrepresentableYamlError {
-                    path: target_path,
-                    cause: format!(
-                        "non-string mapping key ({}) cannot be represented in JSON",
-                        yaml_kind_name(other)
-                    ),
-                });
+                errors.push((
+                    UnrepresentableYamlError {
+                        path: target_path,
+                        cause: format!(
+                            "non-string mapping key ({}) cannot be represented in JSON",
+                            yaml_kind_name(other)
+                        ),
+                    },
+                    key_pos,
+                    true,
+                ));
             }
         }
     }
@@ -271,7 +287,8 @@ fn convert_mapping_to_json(
 fn convert_yaml_value_to_json(
     value: &YamlValue,
     path: &str,
-    errors: &mut Vec<UnrepresentableYamlError>,
+    fallback_pos: SourcePosition,
+    errors: &mut Vec<(UnrepresentableYamlError, SourcePosition, bool)>,
 ) -> Option<Value> {
     match value {
         YamlValue::Null => Some(Value::Null),
@@ -279,10 +296,14 @@ fn convert_yaml_value_to_json(
         YamlValue::Integer(int_val) => Some(Value::Number(Number::from(*int_val))),
         YamlValue::Float(float_val) => {
             if float_val.is_nan() {
-                errors.push(UnrepresentableYamlError {
-                    path: path.to_owned(),
-                    cause: String::from("NaN float value (.nan) cannot be represented in JSON"),
-                });
+                errors.push((
+                    UnrepresentableYamlError {
+                        path: path.to_owned(),
+                        cause: String::from("NaN float value (.nan) cannot be represented in JSON"),
+                    },
+                    fallback_pos,
+                    false,
+                ));
                 return None;
             }
             if !float_val.is_finite() {
@@ -291,19 +312,27 @@ fn convert_yaml_value_to_json(
                 } else {
                     "positive infinity float value (.inf)"
                 };
-                errors.push(UnrepresentableYamlError {
-                    path: path.to_owned(),
-                    cause: format!("{label} cannot be represented in JSON"),
-                });
+                errors.push((
+                    UnrepresentableYamlError {
+                        path: path.to_owned(),
+                        cause: format!("{label} cannot be represented in JSON"),
+                    },
+                    fallback_pos,
+                    false,
+                ));
                 return None;
             }
             match Number::from_f64(*float_val) {
                 Some(number) => Some(Value::Number(number)),
                 None => {
-                    errors.push(UnrepresentableYamlError {
-                        path: path.to_owned(),
-                        cause: String::from("float value cannot be represented in JSON"),
-                    });
+                    errors.push((
+                        UnrepresentableYamlError {
+                            path: path.to_owned(),
+                            cause: String::from("float value cannot be represented in JSON"),
+                        },
+                        fallback_pos,
+                        false,
+                    ));
                     None
                 }
             }
@@ -313,7 +342,9 @@ fn convert_yaml_value_to_json(
             let mut array = Vec::with_capacity(items.len());
             for (index, item) in items.iter().enumerate() {
                 let item_path = format!("{path}[{index}]");
-                if let Some(json_item) = convert_yaml_value_to_json(item, &item_path, errors) {
+                if let Some(json_item) =
+                    convert_yaml_value_to_json(item, &item_path, fallback_pos, errors)
+                {
                     array.push(json_item);
                 }
             }
@@ -330,18 +361,26 @@ fn convert_yaml_value_to_json(
                 {
                     return Some(Value::String(rfc3339));
                 }
-                errors.push(UnrepresentableYamlError {
-                    path: path.to_owned(),
-                    cause: format!(
-                        "YAML timestamp tag `{tag}` value cannot be converted to an RFC 3339 string"
-                    ),
-                });
+                errors.push((
+                    UnrepresentableYamlError {
+                        path: path.to_owned(),
+                        cause: format!(
+                            "YAML timestamp tag `{tag}` value cannot be converted to an RFC 3339 string"
+                        ),
+                    },
+                    fallback_pos,
+                    false,
+                ));
                 return None;
             }
-            errors.push(UnrepresentableYamlError {
-                path: path.to_owned(),
-                cause: format!("YAML tag `{tag}` cannot be represented in JSON"),
-            });
+            errors.push((
+                UnrepresentableYamlError {
+                    path: path.to_owned(),
+                    cause: format!("YAML tag `{tag}` cannot be represented in JSON"),
+                },
+                fallback_pos,
+                false,
+            ));
             None
         }
     }
@@ -589,8 +628,9 @@ impl SchemaRegistry {
             let doc: Value = match serde_json::from_str(content) {
                 Ok(value) => value,
                 Err(err) => {
-                    file_findings.push(ValidationFinding::error(
+                    file_findings.push(ValidationFinding::error_at(
                         path,
+                        SourcePosition::new(err.line().max(1), err.column().max(1)),
                         ValidationRule::InvalidJsonSchemaFile,
                         "json",
                         format!("invalid JSON: {err}"),
@@ -929,12 +969,23 @@ impl SchemaRegistry {
             return;
         };
 
-        let json_data = match yaml_mapping_to_json(mapping) {
+        let json_data = match yaml_mapping_to_json_with_positions(mapping) {
             Ok(data) => data,
             Err(unrepresentable_errors) => {
-                for err in unrepresentable_errors {
-                    findings.push(ValidationFinding::error(
+                for (err, key_pos, is_non_string_key) in unrepresentable_errors {
+                    let pos = if is_non_string_key {
+                        key_pos
+                    } else {
+                        let resolved = mapping.resolve_path_position(&err.path);
+                        if resolved == SourcePosition::START {
+                            key_pos
+                        } else {
+                            resolved
+                        }
+                    };
+                    findings.push(ValidationFinding::error_at(
                         concept_path,
+                        pos,
                         ValidationRule::UnrepresentableYamlValue,
                         err.path,
                         format!("schema {}: {}", compiled.schema_path, err.cause),
@@ -963,6 +1014,8 @@ impl SchemaRegistry {
                 }
 
                 for violation in violations {
+                    let pos = mapping
+                        .resolve_json_pointer_position(&violation.document_evaluation_location);
                     let keyword_path = pointer_to_keyword_path(&violation.evaluation_location);
                     let message = if violation.document_evaluation_location.is_empty() {
                         format!("schema {}: {}", compiled.schema_path, violation.message)
@@ -974,8 +1027,9 @@ impl SchemaRegistry {
                             violation.message
                         )
                     };
-                    findings.push(ValidationFinding::error(
+                    findings.push(ValidationFinding::error_at(
                         concept_path,
+                        pos,
                         ValidationRule::FrontmatterSchemaViolation,
                         keyword_path,
                         message,
@@ -2625,5 +2679,86 @@ extra_key: nope
             pairs.contains(&("concepts/bad-rich.md", "unevaluatedProperties")),
             "expected unevaluatedProperties violation, got {pairs:#?}"
         );
+    }
+
+    #[test]
+    fn schema_findings_record_exact_line_and_column_for_json_errors_violations_and_unrepresentable_yaml()
+     {
+        let mut bundle = BundleSnapshot::new();
+        bundle.insert_schema(".schema/broken.json", "{\n  \"x-okf-type\": ,\n}\n");
+        bundle.insert_schema(
+            ".schema/metric.json",
+            r#"{
+  "x-okf-type": "Metric",
+  "type": "object",
+  "required": ["title"],
+  "properties": {
+    "title": { "type": "string" },
+    "tags": { "type": "array", "items": { "type": "string" } },
+    "sources": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "resource": { "type": "string", "minLength": 5 }
+        }
+      }
+    }
+  }
+}"#,
+        );
+        bundle.insert_markdown(
+            "concepts/bad.md",
+            "\
+---
+type: Metric
+tags: scalar-not-array
+sources:
+  - resource: a.md
+---
+",
+        );
+        bundle.insert_markdown(
+            "concepts/unrep.md",
+            "\
+---
+type: Metric
+title: Ratio
+nested:
+  true: bad-key
+score: .nan
+---
+",
+        );
+
+        let findings = validate_bundle(&bundle);
+        let find_one = |path: &str, target: &str| {
+            findings
+                .iter()
+                .find(|f| f.path == path && f.target == target)
+                .unwrap_or_else(|| panic!("missing finding {path} / {target}: {findings:#?}"))
+        };
+
+        // Invalid JSON syntax on line 2 of `.schema/broken.json`.
+        let json_err = find_one(".schema/broken.json", "json");
+        assert_eq!(json_err.line, 2);
+        assert!(json_err.column >= 1);
+
+        // Frontmatter schema violations map to frontmatter key lines (root required -> line 1).
+        let req_err = find_one("concepts/bad.md", "required");
+        assert_eq!((req_err.line, req_err.column), (1, 1));
+        let tags_err = find_one("concepts/bad.md", "properties/tags/type");
+        assert_eq!((tags_err.line, tags_err.column), (3, 1));
+        let src_err = find_one(
+            "concepts/bad.md",
+            "properties/sources/items/properties/resource/minLength",
+        );
+        assert_eq!((src_err.line, src_err.column), (5, 5));
+
+        // Unrepresentable YAML values map to exact non-string key line (5) and `.nan` key line (6).
+        let key_err = find_one("concepts/unrep.md", "nested");
+        assert_eq!((key_err.line, key_err.column), (5, 3));
+        let nan_err = find_one("concepts/unrep.md", "score");
+        assert_eq!((nan_err.line, nan_err.column), (6, 1));
     }
 }

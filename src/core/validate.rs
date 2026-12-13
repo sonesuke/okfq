@@ -6,9 +6,10 @@ use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag};
 
 use crate::core::bundle::{BundleSnapshot, has_dot_path_segment, is_markdown_path};
 use crate::core::frontmatter::{
-    FrontmatterError, FrontmatterSplit, YamlMapping, YamlValue, parse_frontmatter_yaml,
-    split_frontmatter,
+    FrontmatterError, FrontmatterSplit, SourcePosition, YamlMapping, YamlValue,
+    parse_frontmatter_yaml_with_line_offset, split_frontmatter,
 };
+use crate::core::reference::LineOffsetIndex;
 use crate::core::schema::SchemaRegistry;
 use crate::core::timestamp::{is_iso_full_date, is_okf_timestamp};
 
@@ -139,11 +140,15 @@ impl fmt::Display for ValidationRule {
 }
 
 /// A deterministic OKF v0.3 conformance, warning, or `.schema/` validation finding
-/// (`REQ-VAL-03`, `REQ-VAL-04`, `REQ-VAL-09`, `REQ-VAL-10`).
+/// (`REQ-VAL-03`, `REQ-VAL-04`, `REQ-VAL-09`, `REQ-VAL-10`, `REQ-VAL-11`).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ValidationFinding {
     /// Bundle-relative path of the Markdown or `.schema/*.json` file containing the finding.
     pub path: String,
+    /// 1-based line number from the beginning of the file (including frontmatter).
+    pub line: usize,
+    /// 1-based column counting Unicode scalar values from the start of the line.
+    pub column: usize,
     /// Finding severity (`Error` or `Warning`).
     pub severity: ValidationSeverity,
     /// Specific OKF v0.3 or `.schema/` validation rule involved.
@@ -175,8 +180,20 @@ impl ValidationFinding {
         target: impl Into<String>,
         message: impl Into<String>,
     ) -> Self {
+        Self::error_at(path, SourcePosition::START, rule, target, message)
+    }
+
+    pub(crate) fn error_at(
+        path: &str,
+        position: SourcePosition,
+        rule: ValidationRule,
+        target: impl Into<String>,
+        message: impl Into<String>,
+    ) -> Self {
         Self {
             path: path.to_owned(),
+            line: position.line,
+            column: position.column,
             severity: ValidationSeverity::Error,
             rule,
             target: target.into(),
@@ -184,14 +201,17 @@ impl ValidationFinding {
         }
     }
 
-    fn warning(
+    fn warning_at(
         path: &str,
+        position: SourcePosition,
         rule: ValidationRule,
         target: impl Into<String>,
         message: impl Into<String>,
     ) -> Self {
         Self {
             path: path.to_owned(),
+            line: position.line,
+            column: position.column,
             severity: ValidationSeverity::Warning,
             rule,
             target: target.into(),
@@ -204,8 +224,8 @@ impl fmt::Display for ValidationFinding {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "{}: {}: {}: {}: {}",
-            self.path, self.severity, self.rule, self.target, self.message
+            "{}:{}: {}: {}: {}: {}",
+            self.path, self.line, self.severity, self.rule, self.target, self.message
         )
     }
 }
@@ -256,16 +276,19 @@ fn validate_root_index(path: &str, content: &str, findings: &mut Vec<ValidationF
     if let Some(value) = mapping.get("okf_version")
         && !is_absent_value(value)
     {
+        let pos = mapping.resolve_path_position("okf_version");
         match value {
             YamlValue::String(version) if is_okf_version_string(version) => {}
-            YamlValue::String(version) => findings.push(ValidationFinding::warning(
+            YamlValue::String(version) => findings.push(ValidationFinding::warning_at(
                 path,
+                pos,
                 ValidationRule::MalformedFieldShape,
                 "okf_version",
                 format!("expected <major>.<minor> version string, got {version:?}"),
             )),
-            other => findings.push(ValidationFinding::warning(
+            other => findings.push(ValidationFinding::warning_at(
                 path,
+                pos,
                 ValidationRule::MalformedFieldShape,
                 "okf_version",
                 format!(
@@ -276,9 +299,16 @@ fn validate_root_index(path: &str, content: &str, findings: &mut Vec<ValidationF
         }
     }
 
-    validate_optional_string(path, &mapping, "title", "title", findings);
-    validate_optional_string(path, &mapping, "description", "description", findings);
-    validate_optional_string(path, &mapping, "license", "license", findings);
+    validate_optional_string(path, &mapping, &mapping, "title", "title", findings);
+    validate_optional_string(
+        path,
+        &mapping,
+        &mapping,
+        "description",
+        "description",
+        findings,
+    );
+    validate_optional_string(path, &mapping, &mapping, "license", "license", findings);
 }
 
 fn validate_subdirectory_index(path: &str, content: &str, findings: &mut Vec<ValidationFinding>) {
@@ -303,7 +333,9 @@ fn validate_subdirectory_index(path: &str, content: &str, findings: &mut Vec<Val
 fn validate_log_file(path: &str, content: &str, findings: &mut Vec<ValidationFinding>) {
     // OKF v0.3 Section 9: every `log.md` MUST have no frontmatter and `##` date headings MUST use
     // valid ISO 8601 `YYYY-MM-DD` calendar dates.
-    let body = match split_frontmatter(content) {
+    let split = split_frontmatter(content);
+    let body_line_offset = split.body_start_line().saturating_sub(1);
+    let body = match split {
         FrontmatterSplit::None { body } => body,
         FrontmatterSplit::Closed { body, .. } => {
             findings.push(ValidationFinding::error(
@@ -326,6 +358,7 @@ fn validate_log_file(path: &str, content: &str, findings: &mut Vec<ValidationFin
     };
 
     let options = Options::ENABLE_TABLES | Options::ENABLE_FOOTNOTES;
+    let index = LineOffsetIndex::new(body);
     let parser = Parser::new_ext(body, options).into_offset_iter();
 
     for (event, range) in parser {
@@ -334,17 +367,19 @@ fn validate_log_file(path: &str, content: &str, findings: &mut Vec<ValidationFin
             ..
         }) = event
         {
-            let raw_heading = body.get(range).unwrap_or("");
+            let raw_heading = body.get(range.clone()).unwrap_or("");
             let heading_text = extract_h2_heading_text(raw_heading);
             if !is_iso_full_date(heading_text) {
+                let pos = index.position_of(range.start, body_line_offset);
                 let single_line = sanitize_single_line(heading_text);
                 let target = if single_line.is_empty() {
                     String::from("##")
                 } else {
                     format!("## {single_line}")
                 };
-                findings.push(ValidationFinding::error(
+                findings.push(ValidationFinding::error_at(
                     path,
+                    pos,
                     ValidationRule::InvalidLogDateHeading,
                     target,
                     format!(
@@ -364,8 +399,9 @@ fn validate_concept_candidate(
 ) {
     let mapping = match split_frontmatter(content) {
         FrontmatterSplit::None { .. } => {
-            findings.push(ValidationFinding::warning(
+            findings.push(ValidationFinding::warning_at(
                 path,
+                SourcePosition::START,
                 ValidationRule::NonConceptMarkdown,
                 "frontmatter",
                 "non-reserved .md file has no frontmatter",
@@ -381,21 +417,25 @@ fn validate_concept_candidate(
             ));
             return;
         }
-        FrontmatterSplit::Closed { raw_yaml, .. } => match parse_frontmatter_yaml(raw_yaml) {
-            Ok(mapping) => mapping,
-            Err(err) => {
-                push_frontmatter_error(path, err, findings);
-                return;
+        FrontmatterSplit::Closed { raw_yaml, .. } => {
+            match parse_frontmatter_yaml_with_line_offset(raw_yaml, 1) {
+                Ok(mapping) => mapping,
+                Err(err) => {
+                    push_frontmatter_error(path, err, findings);
+                    return;
+                }
             }
-        },
+        }
     };
 
     // OKF v0.3 Section 3.2, Section 4.1, Section 11.2: concept identification requires a non-empty
     // string `type`; null, empty string, and empty list are equivalent to absent.
+    let type_pos = mapping.resolve_path_position("type");
     let concept_type = match mapping.get("type") {
         None => {
-            findings.push(ValidationFinding::warning(
+            findings.push(ValidationFinding::warning_at(
                 path,
+                SourcePosition::START,
                 ValidationRule::NonConceptMarkdown,
                 "type",
                 "frontmatter is missing concept key `type`",
@@ -403,8 +443,9 @@ fn validate_concept_candidate(
             return;
         }
         Some(value) if is_absent_value(value) => {
-            findings.push(ValidationFinding::warning(
+            findings.push(ValidationFinding::warning_at(
                 path,
+                type_pos,
                 ValidationRule::NonConceptMarkdown,
                 "type",
                 "concept key `type` is null or empty",
@@ -412,8 +453,9 @@ fn validate_concept_candidate(
             return;
         }
         Some(YamlValue::String(value)) if value.trim().is_empty() => {
-            findings.push(ValidationFinding::warning(
+            findings.push(ValidationFinding::warning_at(
                 path,
+                type_pos,
                 ValidationRule::NonConceptMarkdown,
                 "type",
                 "concept key `type` is blank",
@@ -422,14 +464,16 @@ fn validate_concept_candidate(
         }
         Some(YamlValue::String(value)) => value.as_str(),
         Some(other) => {
-            findings.push(ValidationFinding::warning(
+            findings.push(ValidationFinding::warning_at(
                 path,
+                type_pos,
                 ValidationRule::MalformedFieldShape,
                 "type",
                 format!("expected non-empty string, got {}", yaml_kind_name(other)),
             ));
-            findings.push(ValidationFinding::warning(
+            findings.push(ValidationFinding::warning_at(
                 path,
+                type_pos,
                 ValidationRule::NonConceptMarkdown,
                 "type",
                 "non-string `type` does not identify a concept",
@@ -449,18 +493,25 @@ fn validate_concept_frontmatter(
     findings: &mut Vec<ValidationFinding>,
 ) {
     // Standard optional keys (SPEC.md Section 4.1).
-    validate_optional_string(path, mapping, "title", "title", findings);
-    validate_optional_string(path, mapping, "description", "description", findings);
-    validate_optional_string(path, mapping, "resource", "resource", findings);
+    validate_optional_string(path, mapping, mapping, "title", "title", findings);
+    validate_optional_string(
+        path,
+        mapping,
+        mapping,
+        "description",
+        "description",
+        findings,
+    );
+    validate_optional_string(path, mapping, mapping, "resource", "resource", findings);
     validate_tags(path, mapping, findings);
 
     // Provenance and credibility signals (SPEC.md Section 5.1).
     validate_sources(path, mapping, findings);
     if let Some(value) = mapping.get("usage_count") {
-        validate_usage_count(path, value, "usage_count", findings);
+        validate_usage_count(path, mapping, value, "usage_count", findings);
     }
     if let Some(value) = mapping.get("usage_window") {
-        validate_usage_window(path, value, "usage_window", findings);
+        validate_usage_window(path, mapping, value, "usage_window", findings);
     }
 
     // Generation and verification events (SPEC.md Section 5.2, Section 5.3).
@@ -469,15 +520,29 @@ fn validate_concept_frontmatter(
 
     // Lifecycle fields (SPEC.md Section 5.4, Section 5.5).
     validate_status(path, mapping, findings);
-    validate_optional_string(path, mapping, "superseded_by", "superseded_by", findings);
+    validate_optional_string(
+        path,
+        mapping,
+        mapping,
+        "superseded_by",
+        "superseded_by",
+        findings,
+    );
     if let Some(value) = mapping.get("stale_after") {
-        validate_timestamp(path, value, "stale_after", true, findings);
+        validate_timestamp(path, mapping, value, "stale_after", true, findings);
     }
 
     // Attested Computation fields (SPEC.md Section 10.1, Section 10.2).
     validate_runtime(path, concept_type, mapping, findings);
     validate_parameters(path, mapping, findings);
-    validate_optional_string(path, mapping, "computation", "computation", findings);
+    validate_optional_string(
+        path,
+        mapping,
+        mapping,
+        "computation",
+        "computation",
+        findings,
+    );
     validate_executor(path, mapping, findings);
     validate_attester(path, mapping, findings);
 }
@@ -498,13 +563,15 @@ fn parse_optional_frontmatter(
             ));
             None
         }
-        FrontmatterSplit::Closed { raw_yaml, .. } => match parse_frontmatter_yaml(raw_yaml) {
-            Ok(mapping) => Some(mapping),
-            Err(err) => {
-                push_frontmatter_error(path, err, findings);
-                None
+        FrontmatterSplit::Closed { raw_yaml, .. } => {
+            match parse_frontmatter_yaml_with_line_offset(raw_yaml, 1) {
+                Ok(mapping) => Some(mapping),
+                Err(err) => {
+                    push_frontmatter_error(path, err, findings);
+                    None
+                }
             }
-        },
+        }
     }
 }
 
@@ -519,8 +586,10 @@ fn push_frontmatter_error(
         | FrontmatterError::InvalidYaml { .. }
         | FrontmatterError::NotAMapping => ValidationRule::InvalidFrontmatter,
     };
-    findings.push(ValidationFinding::error(
+    let pos = SourcePosition::new(error.line(), error.column());
+    findings.push(ValidationFinding::error_at(
         path,
+        pos,
         rule,
         "frontmatter",
         error.to_string(),
@@ -529,6 +598,7 @@ fn push_frontmatter_error(
 
 fn validate_optional_string(
     path: &str,
+    root: &YamlMapping,
     mapping: &YamlMapping,
     key: &str,
     target: &str,
@@ -541,8 +611,9 @@ fn validate_optional_string(
         return;
     }
     if !matches!(value, YamlValue::String(_)) {
-        findings.push(ValidationFinding::warning(
+        findings.push(ValidationFinding::warning_at(
             path,
+            root.resolve_path_position(target),
             ValidationRule::MalformedFieldShape,
             target,
             format!("expected string, got {}", yaml_kind_name(value)),
@@ -552,35 +623,41 @@ fn validate_optional_string(
 
 fn validate_required_string(
     path: &str,
+    root: &YamlMapping,
     mapping: &YamlMapping,
     key: &str,
     target: &str,
     findings: &mut Vec<ValidationFinding>,
 ) {
+    let pos = root.resolve_path_position(target);
     match mapping.get(key) {
-        None => findings.push(ValidationFinding::warning(
+        None => findings.push(ValidationFinding::warning_at(
             path,
+            pos,
             ValidationRule::MissingRequiredKey,
             target,
             format!("missing required key `{target}`"),
         )),
-        Some(value) if is_absent_value(value) => findings.push(ValidationFinding::warning(
+        Some(value) if is_absent_value(value) => findings.push(ValidationFinding::warning_at(
             path,
+            pos,
             ValidationRule::MissingRequiredKey,
             target,
             format!("missing required key `{target}` (value is null or empty)"),
         )),
         Some(YamlValue::String(text)) if text.trim().is_empty() => {
-            findings.push(ValidationFinding::warning(
+            findings.push(ValidationFinding::warning_at(
                 path,
+                pos,
                 ValidationRule::MissingRequiredKey,
                 target,
                 format!("missing required key `{target}` (value is blank)"),
             ));
         }
         Some(YamlValue::String(_)) => {}
-        Some(other) => findings.push(ValidationFinding::warning(
+        Some(other) => findings.push(ValidationFinding::warning_at(
             path,
+            pos,
             ValidationRule::MalformedFieldShape,
             target,
             format!("expected non-empty string, got {}", yaml_kind_name(other)),
@@ -591,7 +668,7 @@ fn validate_required_string(
 fn validate_tags(path: &str, mapping: &YamlMapping, findings: &mut Vec<ValidationFinding>) {
     if let Some(value) = mapping.get("tags") {
         // OKF v0.3 Section 11.2: scalar `tags` is accepted as a single tag without comma splitting.
-        validate_string_list(path, value, "tags", "string tag", findings);
+        validate_string_list(path, mapping, value, "tags", "string tag", findings);
     }
 }
 
@@ -601,27 +678,50 @@ fn validate_sources(path: &str, mapping: &YamlMapping, findings: &mut Vec<Valida
 
 fn validate_source_entry(
     path: &str,
+    root: &YamlMapping,
     entry: &YamlMapping,
     prefix: &str,
     findings: &mut Vec<ValidationFinding>,
 ) {
     validate_required_string(
         path,
+        root,
         entry,
         "resource",
         &format!("{prefix}.resource"),
         findings,
     );
-    validate_optional_string(path, entry, "id", &format!("{prefix}.id"), findings);
-    validate_optional_string(path, entry, "title", &format!("{prefix}.title"), findings);
-    validate_optional_string(path, entry, "author", &format!("{prefix}.author"), findings);
+    validate_optional_string(path, root, entry, "id", &format!("{prefix}.id"), findings);
+    validate_optional_string(
+        path,
+        root,
+        entry,
+        "title",
+        &format!("{prefix}.title"),
+        findings,
+    );
+    validate_optional_string(
+        path,
+        root,
+        entry,
+        "author",
+        &format!("{prefix}.author"),
+        findings,
+    );
 
     if let Some(value) = entry.get("usage_count") {
-        validate_usage_count(path, value, &format!("{prefix}.usage_count"), findings);
+        validate_usage_count(
+            path,
+            root,
+            value,
+            &format!("{prefix}.usage_count"),
+            findings,
+        );
     }
     if let Some(value) = entry.get("last_modified") {
         validate_timestamp(
             path,
+            root,
             value,
             &format!("{prefix}.last_modified"),
             false,
@@ -629,12 +729,19 @@ fn validate_source_entry(
         );
     }
     if let Some(value) = entry.get("usage_window") {
-        validate_usage_window(path, value, &format!("{prefix}.usage_window"), findings);
+        validate_usage_window(
+            path,
+            root,
+            value,
+            &format!("{prefix}.usage_window"),
+            findings,
+        );
     }
 }
 
 fn validate_usage_count(
     path: &str,
+    root: &YamlMapping,
     value: &YamlValue,
     target: &str,
     findings: &mut Vec<ValidationFinding>,
@@ -642,16 +749,19 @@ fn validate_usage_count(
     if is_absent_value(value) {
         return;
     }
+    let pos = root.resolve_path_position(target);
     match value {
         YamlValue::Integer(count) if *count >= 0 => {}
-        YamlValue::Integer(count) => findings.push(ValidationFinding::warning(
+        YamlValue::Integer(count) => findings.push(ValidationFinding::warning_at(
             path,
+            pos,
             ValidationRule::MalformedFieldShape,
             target,
             format!("expected non-negative integer, got {count}"),
         )),
-        other => findings.push(ValidationFinding::warning(
+        other => findings.push(ValidationFinding::warning_at(
             path,
+            pos,
             ValidationRule::MalformedFieldShape,
             target,
             format!(
@@ -664,6 +774,7 @@ fn validate_usage_count(
 
 fn validate_usage_window(
     path: &str,
+    root: &YamlMapping,
     value: &YamlValue,
     prefix: &str,
     findings: &mut Vec<ValidationFinding>,
@@ -672,8 +783,9 @@ fn validate_usage_window(
         return;
     }
     let YamlValue::Mapping(window) = value else {
-        findings.push(ValidationFinding::warning(
+        findings.push(ValidationFinding::warning_at(
             path,
+            root.resolve_path_position(prefix),
             ValidationRule::MalformedFieldShape,
             prefix,
             format!("expected mapping, got {}", yaml_kind_name(value)),
@@ -682,10 +794,10 @@ fn validate_usage_window(
     };
 
     if let Some(from) = window.get("from") {
-        validate_timestamp(path, from, &format!("{prefix}.from"), false, findings);
+        validate_timestamp(path, root, from, &format!("{prefix}.from"), false, findings);
     }
     if let Some(to) = window.get("to") {
-        validate_timestamp(path, to, &format!("{prefix}.to"), false, findings);
+        validate_timestamp(path, root, to, &format!("{prefix}.to"), false, findings);
     }
 }
 
@@ -697,8 +809,9 @@ fn validate_generated(path: &str, mapping: &YamlMapping, findings: &mut Vec<Vali
         return;
     }
     let YamlValue::Mapping(generated) = value else {
-        findings.push(ValidationFinding::warning(
+        findings.push(ValidationFinding::warning_at(
             path,
+            mapping.resolve_path_position("generated"),
             ValidationRule::MalformedFieldShape,
             "generated",
             format!("expected mapping, got {}", yaml_kind_name(value)),
@@ -706,9 +819,9 @@ fn validate_generated(path: &str, mapping: &YamlMapping, findings: &mut Vec<Vali
         return;
     };
 
-    validate_required_string(path, generated, "by", "generated.by", findings);
+    validate_required_string(path, mapping, generated, "by", "generated.by", findings);
     if let Some(at) = generated.get("at") {
-        validate_timestamp(path, at, "generated.at", false, findings);
+        validate_timestamp(path, mapping, at, "generated.at", false, findings);
     }
 }
 
@@ -718,27 +831,31 @@ fn validate_verified(path: &str, mapping: &YamlMapping, findings: &mut Vec<Valid
 
 fn validate_verified_entry(
     path: &str,
+    root: &YamlMapping,
     entry: &YamlMapping,
     prefix: &str,
     findings: &mut Vec<ValidationFinding>,
 ) {
-    validate_required_string(path, entry, "by", &format!("{prefix}.by"), findings);
+    validate_required_string(path, root, entry, "by", &format!("{prefix}.by"), findings);
 
     let at_target = format!("{prefix}.at");
+    let at_pos = root.resolve_path_position(&at_target);
     match entry.get("at") {
-        None => findings.push(ValidationFinding::warning(
+        None => findings.push(ValidationFinding::warning_at(
             path,
+            at_pos,
             ValidationRule::MissingRequiredKey,
             at_target.clone(),
             format!("missing required key `{at_target}`"),
         )),
-        Some(value) if is_absent_value(value) => findings.push(ValidationFinding::warning(
+        Some(value) if is_absent_value(value) => findings.push(ValidationFinding::warning_at(
             path,
+            at_pos,
             ValidationRule::MissingRequiredKey,
             at_target.clone(),
             format!("missing required key `{at_target}` (value is null or empty)"),
         )),
-        Some(value) => validate_timestamp(path, value, &at_target, false, findings),
+        Some(value) => validate_timestamp(path, root, value, &at_target, false, findings),
     }
 }
 
@@ -750,11 +867,13 @@ fn validate_status(path: &str, mapping: &YamlMapping, findings: &mut Vec<Validat
         return;
     }
 
+    let pos = mapping.resolve_path_position("status");
     match value {
         YamlValue::String(status) => {
             if !matches!(status.as_str(), "draft" | "stable" | "deprecated") {
-                findings.push(ValidationFinding::warning(
+                findings.push(ValidationFinding::warning_at(
                     path,
+                    pos,
                     ValidationRule::UnknownVocabularyValue,
                     "status",
                     format!(
@@ -763,8 +882,9 @@ fn validate_status(path: &str, mapping: &YamlMapping, findings: &mut Vec<Validat
                 ));
             }
         }
-        other => findings.push(ValidationFinding::warning(
+        other => findings.push(ValidationFinding::warning_at(
             path,
+            pos,
             ValidationRule::MalformedFieldShape,
             "status",
             format!("expected string, got {}", yaml_kind_name(other)),
@@ -779,9 +899,9 @@ fn validate_runtime(
     findings: &mut Vec<ValidationFinding>,
 ) {
     if concept_type == "Attested Computation" {
-        validate_required_string(path, mapping, "runtime", "runtime", findings);
+        validate_required_string(path, mapping, mapping, "runtime", "runtime", findings);
     } else {
-        validate_optional_string(path, mapping, "runtime", "runtime", findings);
+        validate_optional_string(path, mapping, mapping, "runtime", "runtime", findings);
     }
 }
 
@@ -797,21 +917,38 @@ fn validate_parameters(path: &str, mapping: &YamlMapping, findings: &mut Vec<Val
 
 fn validate_parameter_entry(
     path: &str,
+    root: &YamlMapping,
     entry: &YamlMapping,
     prefix: &str,
     findings: &mut Vec<ValidationFinding>,
 ) {
-    validate_required_string(path, entry, "name", &format!("{prefix}.name"), findings);
-    validate_required_string(path, entry, "type", &format!("{prefix}.type"), findings);
+    validate_required_string(
+        path,
+        root,
+        entry,
+        "name",
+        &format!("{prefix}.name"),
+        findings,
+    );
+    validate_required_string(
+        path,
+        root,
+        entry,
+        "type",
+        &format!("{prefix}.type"),
+        findings,
+    );
 
     if let Some(required) = entry.get("required")
         && !is_absent_value(required)
         && !matches!(required, YamlValue::Bool(_))
     {
-        findings.push(ValidationFinding::warning(
+        let target = format!("{prefix}.required");
+        findings.push(ValidationFinding::warning_at(
             path,
+            root.resolve_path_position(&target),
             ValidationRule::MalformedFieldShape,
-            format!("{prefix}.required"),
+            target,
             format!("expected boolean, got {}", yaml_kind_name(required)),
         ));
     }
@@ -825,8 +962,9 @@ fn validate_executor(path: &str, mapping: &YamlMapping, findings: &mut Vec<Valid
         return;
     }
     let YamlValue::Mapping(executor) = value else {
-        findings.push(ValidationFinding::warning(
+        findings.push(ValidationFinding::warning_at(
             path,
+            mapping.resolve_path_position("executor"),
             ValidationRule::MalformedFieldShape,
             "executor",
             format!("expected mapping, got {}", yaml_kind_name(value)),
@@ -834,15 +972,30 @@ fn validate_executor(path: &str, mapping: &YamlMapping, findings: &mut Vec<Valid
         return;
     };
 
-    validate_optional_string(path, executor, "resource", "executor.resource", findings);
+    validate_optional_string(
+        path,
+        mapping,
+        executor,
+        "resource",
+        "executor.resource",
+        findings,
+    );
 
     if let Some(receipt) = executor.get("receipt") {
-        validate_string_list(path, receipt, "executor.receipt", "string entry", findings);
+        validate_string_list(
+            path,
+            mapping,
+            receipt,
+            "executor.receipt",
+            "string entry",
+            findings,
+        );
     }
 }
 
 fn validate_string_list(
     path: &str,
+    root: &YamlMapping,
     value: &YamlValue,
     target: &str,
     item_label: &str,
@@ -859,16 +1012,19 @@ fn validate_string_list(
                 if is_absent_value(item) || matches!(item, YamlValue::String(_)) {
                     continue;
                 }
-                findings.push(ValidationFinding::warning(
+                let item_target = format!("{target}[{index}]");
+                findings.push(ValidationFinding::warning_at(
                     path,
+                    root.resolve_path_position(&item_target),
                     ValidationRule::MalformedFieldShape,
-                    format!("{target}[{index}]"),
+                    item_target,
                     format!("expected {item_label}, got {}", yaml_kind_name(item)),
                 ));
             }
         }
-        other => findings.push(ValidationFinding::warning(
+        other => findings.push(ValidationFinding::warning_at(
             path,
+            root.resolve_path_position(target),
             ValidationRule::MalformedFieldShape,
             target,
             format!(
@@ -884,7 +1040,7 @@ fn validate_mapping_list(
     mapping: &YamlMapping,
     key: &str,
     findings: &mut Vec<ValidationFinding>,
-    mut validate_entry: impl FnMut(&str, &YamlMapping, &str, &mut Vec<ValidationFinding>),
+    mut validate_entry: impl FnMut(&str, &YamlMapping, &YamlMapping, &str, &mut Vec<ValidationFinding>),
 ) {
     let Some(value) = mapping.get(key) else {
         return;
@@ -895,14 +1051,17 @@ fn validate_mapping_list(
 
     match value {
         // OKF v0.3 Section 11.2: bare mapping is accepted as a one-item list.
-        YamlValue::Mapping(entry) => validate_entry(path, entry, key, findings),
+        YamlValue::Mapping(entry) => validate_entry(path, mapping, entry, key, findings),
         YamlValue::Sequence(items) => {
             for (index, item) in items.iter().enumerate() {
                 let prefix = format!("{key}[{index}]");
                 match item {
-                    YamlValue::Mapping(entry) => validate_entry(path, entry, &prefix, findings),
-                    other => findings.push(ValidationFinding::warning(
+                    YamlValue::Mapping(entry) => {
+                        validate_entry(path, mapping, entry, &prefix, findings);
+                    }
+                    other => findings.push(ValidationFinding::warning_at(
                         path,
+                        mapping.resolve_path_position(&prefix),
                         ValidationRule::MalformedFieldShape,
                         prefix,
                         format!("expected mapping entry, got {}", yaml_kind_name(other)),
@@ -910,8 +1069,9 @@ fn validate_mapping_list(
                 }
             }
         }
-        other => findings.push(ValidationFinding::warning(
+        other => findings.push(ValidationFinding::warning_at(
             path,
+            mapping.resolve_path_position(key),
             ValidationRule::MalformedFieldShape,
             key,
             format!(
@@ -930,8 +1090,9 @@ fn validate_attester(path: &str, mapping: &YamlMapping, findings: &mut Vec<Valid
         return;
     }
     let YamlValue::Mapping(attester) = value else {
-        findings.push(ValidationFinding::warning(
+        findings.push(ValidationFinding::warning_at(
             path,
+            mapping.resolve_path_position("attester"),
             ValidationRule::MalformedFieldShape,
             "attester",
             format!("expected mapping, got {}", yaml_kind_name(value)),
@@ -939,11 +1100,19 @@ fn validate_attester(path: &str, mapping: &YamlMapping, findings: &mut Vec<Valid
         return;
     };
 
-    validate_optional_string(path, attester, "resource", "attester.resource", findings);
+    validate_optional_string(
+        path,
+        mapping,
+        attester,
+        "resource",
+        "attester.resource",
+        findings,
+    );
 }
 
 fn validate_timestamp(
     path: &str,
+    root: &YamlMapping,
     value: &YamlValue,
     target: &str,
     is_stale_after: bool,
@@ -953,6 +1122,7 @@ fn validate_timestamp(
         return;
     }
 
+    let pos = root.resolve_path_position(target);
     match value.as_timestamp_str() {
         Some(text) if is_okf_timestamp(text) => {}
         Some(text) => {
@@ -965,8 +1135,9 @@ fn validate_timestamp(
                     "invalid RFC 3339 timestamp {text:?} (expected YYYY-MM-DD or date-time with timezone offset)"
                 )
             };
-            findings.push(ValidationFinding::warning(
+            findings.push(ValidationFinding::warning_at(
                 path,
+                pos,
                 ValidationRule::MalformedTimestamp,
                 target,
                 message,
@@ -981,8 +1152,9 @@ fn validate_timestamp(
             } else {
                 format!("expected RFC 3339 timestamp string or YAML timestamp, got {kind}")
             };
-            findings.push(ValidationFinding::warning(
+            findings.push(ValidationFinding::warning_at(
                 path,
+                pos,
                 ValidationRule::MalformedTimestamp,
                 target,
                 message,
@@ -2098,11 +2270,11 @@ Not A Date Setext
 
         assert_eq!(
             first[0].to_string(),
-            "README.md: warning: non-concept .md file: frontmatter: non-reserved .md file has no frontmatter"
+            "README.md:1: warning: non-concept .md file: frontmatter: non-reserved .md file has no frontmatter"
         );
         assert_eq!(
             first[4].to_string(),
-            "log.md: error: invalid log.md: ## 2026-04-31: log.md date heading \"2026-04-31\" is not a valid ISO 8601 YYYY-MM-DD calendar date"
+            "log.md:3: error: invalid log.md: ## 2026-04-31: log.md date heading \"2026-04-31\" is not a valid ISO 8601 YYYY-MM-DD calendar date"
         );
     }
 
@@ -2329,5 +2501,222 @@ parameters: 42
             ValidationRule::UnrepresentableYamlValue.to_string(),
             "unrepresentable YAML frontmatter value"
         );
+    }
+
+    #[test]
+    fn reports_exact_line_and_column_across_frontmatter_key_paths_duplicates_unclosed_and_log_headings()
+     {
+        let mut bundle = BundleSnapshot::new();
+        bundle.insert_markdown(
+            "concepts/paths.md",
+            "\
+---
+type: Attested Computation
+title: 123
+tags:
+  - valid
+  - 456
+sources:
+  - title: Missing Resource
+    last_modified: bad-ts
+    usage_window:
+      from: bad-from
+      to: bad-to
+usage_count: -1
+usage_window:
+  from: bad-root-from
+generated:
+  at: bad-gen-at
+verified:
+  - by: human:alice
+    at: bad-ver-at
+status: archived
+stale_after: not-a-date
+parameters:
+  - name: p
+    type: string
+    required: \"yes\"
+executor: { \u{540d}\u{524d}: \u{5024}, resource: 99 }
+attester:
+  resource: false
+---
+
+# Paths
+",
+        );
+        bundle.insert_markdown(
+            "concepts/dup.md",
+            "\
+---
+type: Concept
+sources:
+  - resource: ./a.md
+  - resource: ./b.md
+    resource: ./c.md
+---
+",
+        );
+        bundle.insert_markdown("concepts/unclosed.md", "---\ntype: Concept\n");
+        bundle.insert_markdown("concepts/nonmap.md", "---\n- seq\n---\n");
+        bundle.insert_markdown(
+            "log.md",
+            "---\r\ntitle: Bad\r\n---\r\n\r\n# Log\r\n\r\n## 2026-02-29\r\n",
+        );
+
+        let findings = validate_bundle(&bundle);
+        let find_one = |path: &str, target: &str| {
+            findings
+                .iter()
+                .find(|f| f.path == path && f.target == target)
+                .unwrap_or_else(|| panic!("missing finding for {path} / {target}: {findings:#?}"))
+        };
+
+        // Top-level and nested dotted/indexed key paths.
+        assert_eq!(
+            (
+                find_one("concepts/paths.md", "title").line,
+                find_one("concepts/paths.md", "title").column
+            ),
+            (3, 1)
+        );
+        assert_eq!(
+            (
+                find_one("concepts/paths.md", "tags[1]").line,
+                find_one("concepts/paths.md", "tags[1]").column
+            ),
+            (6, 5)
+        );
+        assert_eq!(
+            (
+                find_one("concepts/paths.md", "sources[0].resource").line,
+                find_one("concepts/paths.md", "sources[0].resource").column
+            ),
+            (8, 5)
+        );
+        assert_eq!(
+            (
+                find_one("concepts/paths.md", "sources[0].last_modified").line,
+                find_one("concepts/paths.md", "sources[0].last_modified").column
+            ),
+            (9, 5)
+        );
+        assert_eq!(
+            (
+                find_one("concepts/paths.md", "sources[0].usage_window.from").line,
+                find_one("concepts/paths.md", "sources[0].usage_window.from").column
+            ),
+            (11, 7)
+        );
+        assert_eq!(
+            (
+                find_one("concepts/paths.md", "sources[0].usage_window.to").line,
+                find_one("concepts/paths.md", "sources[0].usage_window.to").column
+            ),
+            (12, 7)
+        );
+        assert_eq!(
+            (
+                find_one("concepts/paths.md", "usage_count").line,
+                find_one("concepts/paths.md", "usage_count").column
+            ),
+            (13, 1)
+        );
+        assert_eq!(
+            (
+                find_one("concepts/paths.md", "usage_window.from").line,
+                find_one("concepts/paths.md", "usage_window.from").column
+            ),
+            (15, 3)
+        );
+        assert_eq!(
+            (
+                find_one("concepts/paths.md", "generated.by").line,
+                find_one("concepts/paths.md", "generated.by").column
+            ),
+            (16, 1)
+        );
+        assert_eq!(
+            (
+                find_one("concepts/paths.md", "generated.at").line,
+                find_one("concepts/paths.md", "generated.at").column
+            ),
+            (17, 3)
+        );
+        assert_eq!(
+            (
+                find_one("concepts/paths.md", "verified[0].at").line,
+                find_one("concepts/paths.md", "verified[0].at").column
+            ),
+            (20, 5)
+        );
+        assert_eq!(
+            (
+                find_one("concepts/paths.md", "status").line,
+                find_one("concepts/paths.md", "status").column
+            ),
+            (21, 1)
+        );
+        assert_eq!(
+            (
+                find_one("concepts/paths.md", "stale_after").line,
+                find_one("concepts/paths.md", "stale_after").column
+            ),
+            (22, 1)
+        );
+        // Missing top-level `runtime` on `Attested Computation` uses frontmatter start line 1.
+        assert_eq!(
+            (
+                find_one("concepts/paths.md", "runtime").line,
+                find_one("concepts/paths.md", "runtime").column
+            ),
+            (1, 1)
+        );
+        assert_eq!(
+            (
+                find_one("concepts/paths.md", "parameters[0].required").line,
+                find_one("concepts/paths.md", "parameters[0].required").column
+            ),
+            (26, 5)
+        );
+        // Full-width CJK characters before `resource` in flow mapping: col 20.
+        assert_eq!(
+            (
+                find_one("concepts/paths.md", "executor.resource").line,
+                find_one("concepts/paths.md", "executor.resource").column
+            ),
+            (27, 20)
+        );
+        assert_eq!(
+            (
+                find_one("concepts/paths.md", "attester.resource").line,
+                find_one("concepts/paths.md", "attester.resource").column
+            ),
+            (29, 3)
+        );
+
+        // Duplicate key reports second occurrence line 6, col 5 and mentions first line 5 in message.
+        let dup = find_one("concepts/dup.md", "frontmatter");
+        assert_eq!((dup.line, dup.column), (6, 5));
+        assert!(
+            dup.message.contains("line 5"),
+            "unexpected dup msg: {:?}",
+            dup.message
+        );
+        assert!(
+            dup.to_string()
+                .starts_with("concepts/dup.md:6: error: duplicate frontmatter keys:")
+        );
+
+        // Unclosed delimiter and non-mapping root both report line 1, col 1.
+        let unclosed = find_one("concepts/unclosed.md", "frontmatter");
+        assert_eq!((unclosed.line, unclosed.column), (1, 1));
+        let nonmap = find_one("concepts/nonmap.md", "frontmatter");
+        assert_eq!((nonmap.line, nonmap.column), (1, 1));
+
+        // CRLF log.md with forbidden frontmatter (line 1) + bad heading (line 7).
+        let log_fm = find_one("log.md", "frontmatter");
+        assert_eq!((log_fm.line, log_fm.column), (1, 1));
+        let log_h2 = find_one("log.md", "## 2026-02-29");
+        assert_eq!((log_h2.line, log_h2.column), (7, 1));
     }
 }
