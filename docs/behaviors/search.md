@@ -70,7 +70,7 @@ tags:
   - `missing query`: zero non-flag positional arguments remain after parsing flags.
   - `whitespace-only query`: one or more non-flag positional arguments whose space-joined string is empty or contains only Unicode whitespace characters (such as `""` or `"   "`).
 - Index location, tokenization, and BM25 scoring:
-  - `okfq search` reads the per-bundle search index built by `okfq index` from the same deterministic per-bundle index directory under the platform cache directory resolved via the `directories` crate's `ProjectDirs` (`cache_dir()`): `$XDG_CACHE_HOME/okfq/index/<bundle-key>/` on Linux (defaulting to `~/.cache/okfq/index/<bundle-key>/`) and `~/Library/Caches/sonesuke.okfq/Index/<bundle-key>/` on macOS.
+  - `okfq search` reads the per-bundle search index built by `okfq index` from the same deterministic per-bundle index directory under the platform cache directory resolved via the `etcetera` crate's native app strategy (`choose_native_strategy` with `AppStrategyArgs { top_level_domain: "org", author: "sonesuke", app_name: "okfq" }` `cache_dir()`): `$XDG_CACHE_HOME/okfq/index/<bundle-key>/` on Linux (defaulting to `~/.cache/okfq/index/<bundle-key>/`) and `~/Library/Caches/org.sonesuke.okfq/index/<bundle-key>/` on macOS.
   - `<bundle-key>` is derived deterministically from the canonical bundle root path (for example, the first 16 hex characters of the SHA-256 of the canonical absolute path) so the same canonical bundle always resolves to the same per-bundle index directory and distinct bundles do not collide.
   - `<query>` is tokenized for both Japanese (`vaporetto` tokenizer) and English (`en_stem` tokenizer) fields and issued against the three indexed concept fields with the BM25 field weights defined by `okfq index`:
 
