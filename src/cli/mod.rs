@@ -40,7 +40,7 @@ use okfq::{
     render_bundle_toc, traverse_links, validate_bundle,
 };
 
-use crate::cli::args::{Command, USAGE, UsageError, parse_args};
+use crate::cli::args::{Command, USAGE_HINT, UsageError, parse_args};
 use crate::cli::help::render_help;
 
 const NANOS_PER_SECOND: u32 = 1_000_000_000;
@@ -211,7 +211,7 @@ enum CliError {
 impl fmt::Display for CliError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Usage(error) => write!(f, "error: {error}\n{USAGE}"),
+            Self::Usage(error) => write!(f, "error: {error}\n{USAGE_HINT}"),
             Self::FindQuery(error) => write!(f, "error: {error}"),
             Self::LinksQuery(error) => write!(f, "error: {error}"),
             Self::TocQuery(error) => write!(f, "error: {error}"),
@@ -769,7 +769,7 @@ mod tests {
     }
 
     #[test]
-    fn invalid_usage_exits_2_with_usage_on_stderr_and_empty_stdout() {
+    fn invalid_usage_exits_2_with_two_line_diagnostic_on_stderr_and_empty_stdout() {
         for subcommand in [
             "deadlinks",
             "validate",
@@ -796,18 +796,18 @@ mod tests {
             assert_eq!(code, ExitCode::from(EXIT_OPERATIONAL_ERROR));
             assert!(stdout.is_empty());
             let err_text = String::from_utf8(stderr).expect("UTF-8 stderr");
-            assert!(err_text.contains("--unknown"));
-            assert!(err_text.contains("usage: okfq <deadlinks|validate> [--bundle <path>]"));
-            assert!(err_text.contains("okfq format [--bundle <path>] [--check]"));
-            assert!(err_text.contains("okfq find [--bundle <path>]"));
-            assert!(err_text.contains("okfq links [--bundle <path>] <concept>"));
-            assert!(err_text.contains("okfq toc [--bundle <path>] [<subdir>] [--depth <n>]"));
-            assert!(err_text.contains("okfq index [--bundle <path>] [--force]"));
-            assert!(err_text.contains("okfq search [--bundle <path>] <query> [--limit <n>]"));
-            assert!(err_text.contains("okfq help [<subcommand>]"));
-            assert!(err_text.contains("okfq version"));
-            assert!(err_text.contains("okfq <--help|-h|--version|-V>"));
-            assert!(err_text.contains("Run 'okfq help' for more information."));
+            assert!(err_text.ends_with('\n'));
+            assert!(!err_text.contains('\r'));
+            let lines: Vec<&str> = err_text.lines().collect();
+            assert_eq!(
+                lines,
+                vec![
+                    "error: unexpected argument '--unknown'",
+                    "Run 'okfq help' for the full synopsis, or 'okfq help <subcommand>' for details.",
+                ],
+                "expected exact two-line usage diagnostic for {subcommand}: {err_text:?}"
+            );
+            assert!(!err_text.contains("usage: okfq"));
         }
     }
 
@@ -1685,15 +1685,18 @@ mod tests {
             }
         }
 
-        // 3. Bare `okfq`, unknown topics, and invalid help arguments exit 2 with empty stdout,
-        //    stderr naming the cause and guiding to `okfq help`, and never call `get_cwd` or
-        //    `get_now`.
+        // 3. Bare `okfq`, unknown topics, and invalid CLI invocations exit 2 with empty stdout,
+        //    an exact two-line diagnostic on stderr without a multi-line synopsis, and never call
+        //    `get_cwd` or `get_now`.
         for (argv, expected_needle) in [
-            (vec!["okfq"], "missing subcommand"),
+            (vec!["okfq"], "error: missing subcommand"),
             (vec!["okfq", "help", "unknown"], "'unknown'"),
+            (vec!["okfq", "help", "frobnicate"], "'frobnicate'"),
             (vec!["okfq", "help", "VERSION"], "'VERSION'"),
             (vec!["okfq", "unknown", "--help"], "'unknown'"),
             (vec!["okfq", "unknown", "-h"], "'unknown'"),
+            (vec!["okfq", "validate", "docs"], "'docs'"),
+            (vec!["okfq", "deadlinks", "--unknown"], "'--unknown'"),
             (vec!["okfq", "help", "deadlinks", "extra"], "'extra'"),
             (vec!["okfq", "help", "version", "extra"], "'extra'"),
             (vec!["okfq", "help", "--bundle", "./docs"], "'--bundle'"),
@@ -1736,13 +1739,27 @@ mod tests {
             );
             assert!(stdout.is_empty());
             let err_text = String::from_utf8(stderr).expect("UTF-8 stderr");
-            assert!(
-                err_text.contains(expected_needle),
-                "stderr for {argv:?} must contain {expected_needle:?}: {err_text}"
+            let lines: Vec<&str> = err_text.lines().collect();
+            assert_eq!(
+                lines.len(),
+                2,
+                "stderr for {argv:?} must have exactly two lines: {err_text:?}"
             );
             assert!(
-                err_text.contains("okfq help"),
-                "stderr for {argv:?} must guide to `okfq help`: {err_text}"
+                lines[0].contains(expected_needle),
+                "line 1 for {argv:?} must contain {expected_needle:?}: {err_text}"
+            );
+            if argv.len() == 1 {
+                assert_eq!(lines[0], "error: missing subcommand");
+            }
+            assert_eq!(
+                lines[1],
+                "Run 'okfq help' for the full synopsis, or 'okfq help <subcommand>' for details.",
+                "line 2 for {argv:?} must match guidance line: {err_text}"
+            );
+            assert!(
+                !err_text.contains("usage: okfq"),
+                "stderr for {argv:?} must not print multi-line synopsis: {err_text}"
             );
         }
 
@@ -1785,6 +1802,89 @@ mod tests {
         );
         assert!(err_write_fail.is_err());
         assert!(ok_stdout.is_empty());
+    }
+
+    #[test]
+    fn every_subcommand_help_example_is_a_valid_invocation_of_the_parser_and_query_validators() {
+        use okfq::{FindQuery, LinksQuery, TocQuery};
+
+        use crate::cli::args::{Command, parse_args};
+        use crate::cli::help::{HelpTopic, render_subcommand_help};
+
+        let all_topics = [
+            HelpTopic::Deadlinks,
+            HelpTopic::Validate,
+            HelpTopic::Format,
+            HelpTopic::Find,
+            HelpTopic::Links,
+            HelpTopic::Toc,
+            HelpTopic::Index,
+            HelpTopic::Search,
+            HelpTopic::Help,
+            HelpTopic::Version,
+        ];
+
+        for topic in all_topics {
+            let text = render_subcommand_help(topic);
+            let (_, examples_section) = text
+                .split_once("\nExamples:\n")
+                .expect("every subcommand help must end with an Examples: block");
+
+            let lines: Vec<&str> = examples_section.lines().collect();
+            let mut command_count = 0usize;
+            for (idx, line) in lines.iter().enumerate() {
+                let Some(cmd_line) = line.strip_prefix("  okfq") else {
+                    continue;
+                };
+                command_count += 1;
+                let prev = idx
+                    .checked_sub(1)
+                    .and_then(|i| lines.get(i))
+                    .copied()
+                    .unwrap_or("");
+                assert!(
+                    prev.starts_with("  # ") && prev.len() > 4,
+                    "example in {topic:?} must have a one-line comment above it: {line:?}"
+                );
+
+                let full_cmd = format!("okfq{cmd_line}");
+                let argv: Vec<OsString> = full_cmd
+                    .split_ascii_whitespace()
+                    .map(OsString::from)
+                    .collect();
+                let parsed = parse_args(argv).unwrap_or_else(|err| {
+                    panic!("example {full_cmd:?} in {topic:?} failed to parse: {err}")
+                });
+                match parsed {
+                    Command::Find { query, .. } => {
+                        FindQuery::from_raw(query).unwrap_or_else(|err| {
+                            panic!("find example {full_cmd:?} failed query validation: {err}")
+                        });
+                    }
+                    Command::Links { query, .. } => {
+                        LinksQuery::from_raw(query).unwrap_or_else(|err| {
+                            panic!("links example {full_cmd:?} failed query validation: {err}")
+                        });
+                    }
+                    Command::Toc { query, .. } => {
+                        TocQuery::from_raw(query).unwrap_or_else(|err| {
+                            panic!("toc example {full_cmd:?} failed query validation: {err}")
+                        });
+                    }
+                    Command::Deadlinks { .. }
+                    | Command::Validate { .. }
+                    | Command::Format { .. }
+                    | Command::Index { .. }
+                    | Command::Search { .. }
+                    | Command::Help { .. }
+                    | Command::Version => {}
+                }
+            }
+            assert!(
+                command_count >= 2,
+                "help for {topic:?} must provide at least 2 concrete examples, found {command_count}"
+            );
+        }
     }
 
     #[test]

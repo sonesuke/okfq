@@ -2,11 +2,12 @@
 //! `okfq help [<subcommand>]`, `okfq --help`, `okfq -h`, `okfq <subcommand> --help`,
 //! `okfq <subcommand> -h`, and bare `okfq`.
 //!
-//! Verifies every expected-value row in `docs/behaviors/help.md` for all ten supported
-//! subcommands (`deadlinks`, `validate`, `format`, `find`, `links`, `toc`, `index`, `search`,
-//! `help`, and `version`), every flow and requirement (`REQ-HLP-01` through `REQ-HLP-07`) in
-//! `docs/use-cases/show-help.md`, filesystem and unresolvable-cwd independence, broken stdout
-//! handling without panicking, and domain subcommand non-regression.
+//! Verifies every expected-value row and requirement (`REQ-HLP-01` through `REQ-HLP-09`) in
+//! `docs/behaviors/help.md` for all ten supported subcommands (`deadlinks`, `validate`, `format`,
+//! `find`, `links`, `toc`, `index`, `search`, `help`, and `version`), every scenario in
+//! `docs/use-cases/show-help.md`, two-line usage diagnostics without a multi-line synopsis,
+//! inline option defaults and trailing `Examples:` blocks, filesystem and unresolvable-cwd
+//! independence, broken stdout handling without panicking, and domain subcommand non-regression.
 
 mod common;
 
@@ -88,6 +89,9 @@ fn assert_help_success(output: &CliOutput) {
     );
 }
 
+const USAGE_HINT_LINE: &str =
+    "Run 'okfq help' for the full synopsis, or 'okfq help <subcommand>' for details.";
+
 fn assert_invalid_help_invocation(output: &CliOutput, expected_needles: &[&str]) {
     assert_eq!(
         output.code,
@@ -111,16 +115,33 @@ fn assert_invalid_help_invocation(output: &CliOutput, expected_needles: &[&str])
         "stderr diagnostic must use LF line endings only: {:?}",
         output.stderr
     );
+    let lines: Vec<&str> = output.stderr.lines().collect();
+    assert_eq!(
+        lines.len(),
+        2,
+        "usage diagnostic must write exactly two lines to stderr, got {:?}",
+        output.stderr
+    );
     assert!(
-        output.stderr.contains("okfq help"),
-        "stderr diagnostic must guide developer to `okfq help`: {:?}",
+        lines[0].starts_with("error: "),
+        "first line of usage diagnostic must start with `error: `: {:?}",
+        output.stderr
+    );
+    assert_eq!(
+        lines[1], USAGE_HINT_LINE,
+        "second line of usage diagnostic must guide to `okfq help` and `okfq help <subcommand>`: {:?}",
+        output.stderr
+    );
+    assert!(
+        !output.stderr.contains("usage: okfq"),
+        "usage diagnostic must not print the multi-line synopsis: {:?}",
         output.stderr
     );
     for needle in expected_needles {
         assert!(
-            output.stderr.contains(needle),
-            "expected stderr {:?} to contain {:?}",
-            output.stderr,
+            lines[0].contains(needle),
+            "expected first stderr line {:?} to contain {:?}",
+            lines[0],
             needle
         );
     }
@@ -195,6 +216,8 @@ fn subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands() {
                 "  0  ",
                 "  1  ",
                 "  2  ",
+                "Examples:",
+                "\n  okfq deadlinks\n",
             ],
             true,
         ),
@@ -211,6 +234,8 @@ fn subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands() {
                 "  0  ",
                 "  1  ",
                 "  2  ",
+                "Examples:",
+                "\n  okfq validate\n",
             ],
             true,
         ),
@@ -231,6 +256,8 @@ fn subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands() {
                 "  0  ",
                 "  1  ",
                 "  2  ",
+                "Examples:",
+                "okfq format --check",
             ],
             true,
         ),
@@ -252,6 +279,9 @@ fn subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands() {
                 "Read-only",
                 "  0  ",
                 "  2  ",
+                "Examples:",
+                "okfq find --where generated.by=human:alice",
+                "okfq find --match deadlinks --regex",
             ],
             false,
         ),
@@ -273,6 +303,8 @@ fn subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands() {
                 "Read-only",
                 "  0  ",
                 "  2  ",
+                "Examples:",
+                "okfq links --edge path-field --direction in",
             ],
             false,
         ),
@@ -285,11 +317,14 @@ fn subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands() {
                 "--bundle <path>",
                 "default: .",
                 "--depth <n>",
-                "default: unlimited",
+                "0 = names only (default: unlimited)",
+                "With --depth 0",
                 "-h, --help",
                 "Read-only",
                 "  0  ",
                 "  2  ",
+                "Examples:",
+                "okfq toc constraints --depth 1",
             ],
             false,
         ),
@@ -307,6 +342,8 @@ fn subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands() {
                 "-h, --help",
                 "  0  ",
                 "  2  ",
+                "Examples:",
+                "okfq index --force",
             ],
             false,
         ),
@@ -326,6 +363,8 @@ fn subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands() {
                 "-h, --help",
                 "  0  ",
                 "  2  ",
+                "Examples:",
+                "okfq search --limit 5",
             ],
             false,
         ),
@@ -347,6 +386,8 @@ fn subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands() {
                 "current working directory",
                 "  0  ",
                 "  2  ",
+                "Examples:",
+                "okfq help search",
             ],
             false,
         ),
@@ -364,6 +405,9 @@ fn subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands() {
                 "current working directory",
                 "  0  ",
                 "  2  ",
+                "Examples:",
+                "okfq version",
+                "okfq -V",
             ],
             false,
         ),
@@ -403,6 +447,38 @@ fn subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands() {
             help_cmd.stdout.contains("  1  "),
             has_exit_1,
             "exit status 1 presence mismatch for {subcommand}:\n{}",
+            help_cmd.stdout
+        );
+
+        let (_, examples) = help_cmd
+            .stdout
+            .split_once("\nExamples:\n")
+            .unwrap_or_else(|| {
+                panic!(
+                    "help for {subcommand} must end with an Examples: block:\n{}",
+                    help_cmd.stdout
+                )
+            });
+        let example_lines: Vec<&str> = examples.lines().collect();
+        let mut command_count = 0usize;
+        for (idx, line) in example_lines.iter().enumerate() {
+            if line.starts_with("  okfq") {
+                command_count += 1;
+                let comment_line = idx
+                    .checked_sub(1)
+                    .and_then(|i| example_lines.get(i))
+                    .copied()
+                    .unwrap_or("");
+                assert!(
+                    comment_line.starts_with("  # ") && comment_line.len() > 4,
+                    "example in {subcommand} must have a one-line comment above {line:?}:\n{}",
+                    help_cmd.stdout
+                );
+            }
+        }
+        assert!(
+            command_count >= 2,
+            "help for {subcommand} must contain at least 2 concrete examples, found {command_count}:\n{}",
             help_cmd.stdout
         );
 
@@ -551,27 +627,78 @@ fn non_utf8_help_arguments_exit_2_without_panicking() {
 }
 
 #[test]
-fn bare_okfq_exits_2_with_usage_diagnostic_guiding_to_help() {
+fn bare_okfq_exits_2_with_exact_two_line_usage_diagnostic() {
     let temp = TempDir::new("help-bare");
     let output = run_okfq::<[&str; 0], &str>([], Some(temp.path()));
 
+    assert_invalid_help_invocation(&output, &["missing subcommand"]);
+    assert_eq!(
+        output.stderr,
+        format!("error: missing subcommand\n{USAGE_HINT_LINE}\n")
+    );
+}
+
+#[test]
+fn two_line_usage_diagnostics_and_search_limit_default_match_issue_143_contract() {
+    let temp = TempDir::new("help-issue-143");
+
+    // `okfq validate docs`: unexpected positional argument -> exact two lines, no synopsis.
+    let validate_docs = run_okfq(["validate", "docs"], Some(temp.path()));
+    assert_invalid_help_invocation(&validate_docs, &["unexpected argument 'docs'"]);
+    assert_eq!(
+        validate_docs.stderr,
+        format!("error: unexpected argument 'docs'\n{USAGE_HINT_LINE}\n")
+    );
+
+    // `okfq help frobnicate`: unknown help topic naming valid topics -> exact two lines, no synopsis.
+    let help_frobnicate = run_okfq(["help", "frobnicate"], Some(temp.path()));
     assert_invalid_help_invocation(
-        &output,
+        &help_frobnicate,
         &[
-            "missing subcommand",
-            "usage: okfq <deadlinks|validate> [--bundle <path>]",
-            "okfq format [--bundle <path>] [--check]",
-            "okfq find [--bundle <path>]",
-            "okfq links [--bundle <path>] <concept>",
-            "okfq toc [--bundle <path>] [<subdir>] [--depth <n>]",
-            "okfq index [--bundle <path>] [--force]",
-            "okfq search [--bundle <path>] <query> [--limit <n>]",
-            "okfq help [<subcommand>]",
-            "okfq version",
-            "okfq <--help|-h|--version|-V>",
-            "okfq help",
+            "unknown help topic 'frobnicate'",
+            "deadlinks",
+            "validate",
+            "format",
+            "find",
+            "links",
+            "toc",
+            "index",
+            "search",
+            "help",
+            "version",
         ],
     );
+
+    // `okfq deadlinks --unknown`: unknown flag -> exact two lines, no synopsis.
+    let deadlinks_unknown = run_okfq(["deadlinks", "--unknown"], Some(temp.path()));
+    assert_invalid_help_invocation(&deadlinks_unknown, &["unexpected argument '--unknown'"]);
+    assert_eq!(
+        deadlinks_unknown.stderr,
+        format!("error: unexpected argument '--unknown'\n{USAGE_HINT_LINE}\n")
+    );
+
+    // `okfq help search` states `--limit <n>` default `20` inline.
+    let search_help = run_okfq(["help", "search"], Some(temp.path()));
+    assert_help_success(&search_help);
+    assert!(
+        search_help
+            .stdout
+            .lines()
+            .any(|line| line.contains("--limit <n>") && line.contains("(default: 20)")),
+        "okfq help search must state `--limit <n>` default `20` inline:\n{}",
+        search_help.stdout
+    );
+
+    // Every subcommand help includes an `Examples:` block.
+    for subcommand in SUPPORTED_SUBCOMMANDS {
+        let help_out = run_okfq(["help", subcommand], Some(temp.path()));
+        assert_help_success(&help_out);
+        assert!(
+            help_out.stdout.contains("\nExamples:\n"),
+            "okfq help {subcommand} must include an Examples: block:\n{}",
+            help_out.stdout
+        );
+    }
 }
 
 // -----------------------------------------------------------------------------

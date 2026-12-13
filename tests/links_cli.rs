@@ -402,15 +402,24 @@ fn invalid_traversal_options_and_usage_exit_2_for_explicit_and_omitted_bundle() 
             ],
             None,
         ),
-        &["<concept>", "usage: okfq"],
+        &[
+            "<concept>",
+            "Run 'okfq help' for the full synopsis, or 'okfq help <subcommand>' for details.",
+        ],
     );
     assert_operational_error(
         &run_okfq(["links"], Some(&bundle_dir)),
-        &["<concept>", "usage: okfq"],
+        &[
+            "<concept>",
+            "Run 'okfq help' for the full synopsis, or 'okfq help <subcommand>' for details.",
+        ],
     );
     assert_operational_error(
         &run_okfq(["links", "--depth", "2"], Some(&bundle_dir)),
-        &["<concept>", "usage: okfq"],
+        &[
+            "<concept>",
+            "Run 'okfq help' for the full synopsis, or 'okfq help <subcommand>' for details.",
+        ],
     );
 
     // Duplicate `--bundle`, missing `--bundle` value, and empty `--bundle ""`.

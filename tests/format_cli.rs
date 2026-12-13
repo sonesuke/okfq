@@ -459,7 +459,13 @@ fn non_utf8_markdown_file_exits_2_naming_failing_path_in_write_and_check_modes()
 #[test]
 fn invalid_cli_usage_exits_2_without_panicking() {
     let cases: &[(&[&str], &[&str])] = &[
-        (&[], &["missing subcommand", "--bundle <path>"]),
+        (
+            &[],
+            &[
+                "missing subcommand",
+                "Run 'okfq help' for the full synopsis, or 'okfq help <subcommand>' for details.",
+            ],
+        ),
         (&["unknown"], &["unknown subcommand", "unknown"]),
         (&["--bundle", "docs", "format"], &["unknown subcommand"]),
         (&["--check", "format"], &["unknown subcommand"]),
