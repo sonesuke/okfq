@@ -21,6 +21,10 @@ pub enum HelpTopic {
     Links,
     /// `okfq toc`
     Toc,
+    /// `okfq index`
+    Index,
+    /// `okfq search`
+    Search,
     /// `okfq help`
     Help,
     /// `okfq version`
@@ -38,6 +42,8 @@ impl HelpTopic {
             "find" => Some(Self::Find),
             "links" => Some(Self::Links),
             "toc" => Some(Self::Toc),
+            "index" => Some(Self::Index),
+            "search" => Some(Self::Search),
             "help" => Some(Self::Help),
             "version" => Some(Self::Version),
             _ => None,
@@ -59,6 +65,8 @@ Subcommands:
   find       List concepts matching tag, type, field, text/regex, status, trust, or stale filters (read-only)
   links      Traverse concept-to-concept Markdown link and OKF path-field edges (read-only)
   toc        Display a nested Markdown table of contents for a bundle or subdirectory (read-only)
+  index      Build or update a per-bundle Japanese/English BM25 search index in the cache directory
+  search     Run ranked Japanese/English BM25 full-text queries against the per-bundle index (read-only)
   help       Display global CLI usage or subcommand-specific help
   version    Display the installed okfq semantic version
 
@@ -223,6 +231,58 @@ Exit Status:
   2  Operational, query/subdirectory resolution, or CLI usage error reported on stderr
 ";
 
+const INDEX_HELP: &str = "\
+okfq index - Build or update a per-bundle BM25 search index for an OKF v0.3 bundle
+
+Usage:
+  okfq index [--bundle <path>] [--force]
+  okfq index <--help|-h>
+
+Summary:
+  Scans in-bundle concepts under the bundle root and builds or updates a
+  per-bundle Japanese (vaporetto) and English (en_stem) BM25 full-text search
+  index (title weight 3.0, ATX headings weight 2.0, Markdown body weight 1.0)
+  under the platform cache directory without modifying any file under the
+  bundle root. Skips rebuilding when an up-to-date index already exists unless
+  --force is passed.
+
+Options:
+  --bundle <path>  Bundle root directory (default: .)
+  --force          Rebuild and rewrite the index from scratch regardless of freshness (default: disabled)
+  -h, --help       Display help for index and exit
+
+Exit Status:
+  0  Index built/updated or already up to date (summary written to stdout)
+  2  Operational or CLI usage error reported on stderr
+";
+
+const SEARCH_HELP: &str = "\
+okfq search - Run ranked Japanese/English BM25 full-text queries against an OKF v0.3 bundle
+
+Usage:
+  okfq search [--bundle <path>] <query> [--limit <n>]
+  okfq search <--help|-h>
+
+Summary:
+  Strictly read-only weighted Japanese (vaporetto) and English (en_stem) BM25
+  full-text search against the per-bundle search index built by okfq index.
+  Prints matching concepts as <bundle-relative-path>: <snippet> lines ordered
+  by descending score then ascending path on stdout without modifying any file.
+  Emits a one-line notice on stderr if the index is stale.
+
+Arguments:
+  <query>  One or more non-flag search terms joined with spaces (use -- before terms starting with -) (required)
+
+Options:
+  --bundle <path>  Bundle root directory (default: .)
+  --limit <n>      Maximum number of results >= 1 (default: 20)
+  -h, --help       Display help for search and exit
+
+Exit Status:
+  0  Query succeeded (ranked results or empty stdout; stale notice on stderr if outdated)
+  2  Operational, absent/corrupt index, invalid --limit/query, or CLI usage error reported on stderr
+";
+
 const HELP_HELP: &str = "\
 okfq help - Display global CLI usage or subcommand-specific help
 
@@ -238,7 +298,7 @@ Summary:
   without accessing the filesystem or resolving the current working directory.
 
 Arguments:
-  <subcommand>  Optional subcommand topic: deadlinks, validate, format, find, links, toc, help, or version (default: global help)
+  <subcommand>  Optional subcommand topic: deadlinks, validate, format, find, links, toc, index, search, help, or version (default: global help)
 
 Options:
   -h, --help  Display help for help and exit
@@ -286,6 +346,8 @@ pub const fn render_subcommand_help(topic: HelpTopic) -> &'static str {
         HelpTopic::Find => FIND_HELP,
         HelpTopic::Links => LINKS_HELP,
         HelpTopic::Toc => TOC_HELP,
+        HelpTopic::Index => INDEX_HELP,
+        HelpTopic::Search => SEARCH_HELP,
         HelpTopic::Help => HELP_HELP,
         HelpTopic::Version => VERSION_HELP,
     }
@@ -306,13 +368,15 @@ mod tests {
 
     use super::{HelpTopic, render_global_help, render_help, render_subcommand_help};
 
-    const ALL_TOPICS: [HelpTopic; 8] = [
+    const ALL_TOPICS: [HelpTopic; 10] = [
         HelpTopic::Deadlinks,
         HelpTopic::Validate,
         HelpTopic::Format,
         HelpTopic::Find,
         HelpTopic::Links,
         HelpTopic::Toc,
+        HelpTopic::Index,
+        HelpTopic::Search,
         HelpTopic::Help,
         HelpTopic::Version,
     ];
@@ -326,6 +390,8 @@ mod tests {
             ("find", HelpTopic::Find),
             ("links", HelpTopic::Links),
             ("toc", HelpTopic::Toc),
+            ("index", HelpTopic::Index),
+            ("search", HelpTopic::Search),
             ("help", HelpTopic::Help),
             ("version", HelpTopic::Version),
         ] {
@@ -340,6 +406,10 @@ mod tests {
             "FIND",
             "Links",
             "TOC",
+            "Index",
+            "INDEX",
+            "Search",
+            "SEARCH",
             "Help",
             "HELP",
             "Version",
@@ -369,7 +439,7 @@ mod tests {
     }
 
     #[test]
-    fn global_help_contains_synopsis_flags_all_eight_subcommands_and_guidance() {
+    fn global_help_contains_synopsis_flags_all_ten_subcommands_and_guidance() {
         let text = render_global_help();
         assert_eq!(render_help(None), text);
         assert!(text.is_ascii());
@@ -389,6 +459,8 @@ mod tests {
             "find",
             "links",
             "toc",
+            "index",
+            "search",
             "help",
             "version",
             "okfq help <subcommand>",
@@ -403,7 +475,7 @@ mod tests {
 
     #[test]
     fn subcommand_help_pages_cover_synopses_options_defaults_summaries_and_exit_statuses() {
-        let expectations: [(HelpTopic, &[&str], bool); 8] = [
+        let expectations: [(HelpTopic, &[&str], bool); 10] = [
             (
                 HelpTopic::Deadlinks,
                 &[
@@ -511,6 +583,42 @@ mod tests {
                 false,
             ),
             (
+                HelpTopic::Index,
+                &[
+                    "okfq index [--bundle <path>] [--force]",
+                    "--bundle <path>",
+                    "default: .",
+                    "--force",
+                    "default: disabled",
+                    "vaporetto",
+                    "en_stem",
+                    "cache directory",
+                    "-h, --help",
+                    "  0  ",
+                    "  2  ",
+                ],
+                false,
+            ),
+            (
+                HelpTopic::Search,
+                &[
+                    "okfq search [--bundle <path>] <query> [--limit <n>]",
+                    "<query>",
+                    "required",
+                    "--bundle <path>",
+                    "default: .",
+                    "--limit <n>",
+                    "default: 20",
+                    "read-only",
+                    "<bundle-relative-path>: <snippet>",
+                    "stale",
+                    "-h, --help",
+                    "  0  ",
+                    "  2  ",
+                ],
+                false,
+            ),
+            (
                 HelpTopic::Help,
                 &[
                     "okfq help [<subcommand>]",
@@ -519,6 +627,8 @@ mod tests {
                     "okfq <subcommand> --help",
                     "okfq <subcommand> -h",
                     "<subcommand>",
+                    "index",
+                    "search",
                     "version",
                     "default: global help",
                     "-h, --help",
