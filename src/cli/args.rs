@@ -5,6 +5,8 @@
 //! `okfq links [--bundle <path>] <concept> [--depth <n>] [--direction <dir>] [--edge <kind>] [--quiet] [--format <fmt>]`,
 //! `okfq toc [--bundle <path>] [<subdir>] [--depth <n>] [--quiet] [--format <fmt>]`,
 //! `okfq index [--bundle <path> | <bundle>] [--force] [--quiet] [--format <fmt>]`,
+//! `okfq index --list [--quiet] [--format <fmt>]`,
+//! `okfq index --prune [--quiet] [--format <fmt>]`,
 //! `okfq search [--bundle <path> | <bundle>] <query> [--limit <n>] [--no-index] [--quiet] [--format <fmt>]`,
 //! `okfq help [<subcommand>]` / `--help` / `-h`,
 //! and `okfq version` / `--version` / `-V`.
@@ -35,6 +37,22 @@ pub enum OutputFormat {
     Text,
     /// Single compact JSON object (`"schema": 1`) on stdout and structured JSON errors on stderr.
     Json,
+}
+
+/// Execution mode for `okfq index` (`docs/behaviors/build-index.md`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IndexMode {
+    /// Build or update the per-bundle search index under the platform cache directory for
+    /// `bundle` (or `.` when `None`), optionally forcing a rebuild when `force == true`.
+    Build {
+        bundle: Option<PathBuf>,
+        force: bool,
+    },
+    /// List cached per-bundle search indexes under `<cache_dir>/index/` strictly read-only.
+    List,
+    /// Remove cached per-bundle search indexes under `<cache_dir>/index/` whose recorded canonical
+    /// bundle path no longer exists on disk or whose metadata cannot be read.
+    Prune,
 }
 
 /// Parsed `okfq` CLI command.
@@ -95,13 +113,11 @@ pub enum Command {
         quiet: bool,
         format: OutputFormat,
     },
-    /// Build or update the per-bundle Japanese/English BM25 search index under the platform cache
-    /// directory for `bundle` (or the current working directory `.` when `None`), optionally
-    /// forcing a full rebuild when `force == true` and suppressing the stderr summary when
+    /// Build, update, list (`--list`), or prune (`--prune`) per-bundle Japanese/English BM25
+    /// search indexes under the platform cache directory, suppressing the stderr summary when
     /// `quiet == true`.
     Index {
-        bundle: Option<PathBuf>,
-        force: bool,
+        mode: IndexMode,
         quiet: bool,
         format: OutputFormat,
     },
@@ -218,6 +234,12 @@ pub enum UsageError {
     DuplicateBundleFlag,
     /// Both `--bundle <path>` and a positional `<bundle>` were provided.
     ConflictingBundle { positional: String },
+    /// Two mutually exclusive flags or options were provided together (for example, `--list` with
+    /// `--bundle`, positional `<bundle>`, `--force`, or `--prune`).
+    ConflictingOptions {
+        first: &'static str,
+        second: &'static str,
+    },
     /// `--check` was provided more than once.
     DuplicateCheckFlag,
     /// A value-taking flag was provided without a following argument.
@@ -270,6 +292,9 @@ impl fmt::Display for UsageError {
                 f,
                 "cannot specify both --bundle and positional <bundle> '{positional}'"
             ),
+            Self::ConflictingOptions { first, second } => {
+                write!(f, "cannot combine {first} and {second}")
+            }
             Self::DuplicateCheckFlag => f.write_str("duplicate --check option"),
             Self::MissingFlagValue { flag } => write!(f, "missing value for {flag}"),
             Self::DuplicateFlag { flag } => write!(f, "duplicate {flag} option"),
@@ -946,12 +971,16 @@ where
 {
     let mut bundle = BundleSlot::None;
     let mut force = false;
+    let mut list = false;
+    let mut prune = false;
     let mut quiet = false;
     let mut format: Option<OutputFormat> = None;
 
     while let Some(arg) = iter.next() {
         if bundle.try_parse_flag(&arg, iter)?
             || try_parse_bool_flag(&mut force, &arg, "--force")?
+            || try_parse_bool_flag(&mut list, &arg, "--list")?
+            || try_parse_bool_flag(&mut prune, &arg, "--prune")?
             || try_parse_bool_flag(&mut quiet, &arg, "--quiet")?
             || try_parse_format_arg(&mut format, &arg, iter)?
         {
@@ -960,9 +989,50 @@ where
         bundle.assign_positional(arg)?;
     }
 
+    if list && prune {
+        return Err(UsageError::ConflictingOptions {
+            first: "--list",
+            second: "--prune",
+        });
+    }
+
+    let mode = if list || prune {
+        let mode_flag = if list { "--list" } else { "--prune" };
+        match &bundle {
+            BundleSlot::Flag(_) => {
+                return Err(UsageError::ConflictingOptions {
+                    first: mode_flag,
+                    second: "--bundle",
+                });
+            }
+            BundleSlot::Positional(_) => {
+                return Err(UsageError::ConflictingOptions {
+                    first: mode_flag,
+                    second: "positional <bundle>",
+                });
+            }
+            BundleSlot::None => {}
+        }
+        if force {
+            return Err(UsageError::ConflictingOptions {
+                first: mode_flag,
+                second: "--force",
+            });
+        }
+        if list {
+            IndexMode::List
+        } else {
+            IndexMode::Prune
+        }
+    } else {
+        IndexMode::Build {
+            bundle: bundle.into_option(),
+            force,
+        }
+    };
+
     Ok(Command::Index {
-        bundle: bundle.into_option(),
-        force,
+        mode,
         quiet,
         format: format.unwrap_or_default(),
     })
@@ -1197,8 +1267,8 @@ mod tests {
     use okfq::{RawFindQuery, RawLinksQuery, RawTocQuery};
 
     use super::{
-        Command, DEFAULT_SEARCH_LIMIT, LimitErrorKind, OutputFormat, ParseUsageError, USAGE_HINT,
-        UsageError, parse_args, parse_args_with_context,
+        Command, DEFAULT_SEARCH_LIMIT, IndexMode, LimitErrorKind, OutputFormat, ParseUsageError,
+        USAGE_HINT, UsageError, parse_args, parse_args_with_context,
     };
     use crate::cli::help::HelpTopic;
 
@@ -3399,8 +3469,10 @@ mod tests {
         assert_eq!(
             parse_args(os_args(&["okfq", "index"])),
             Ok(Command::Index {
-                bundle: None,
-                force: false,
+                mode: IndexMode::Build {
+                    bundle: None,
+                    force: false,
+                },
                 quiet: false,
                 format: OutputFormat::Text,
             })
@@ -3408,8 +3480,10 @@ mod tests {
         assert_eq!(
             parse_args(os_args(&["okfq", "index", "--force"])),
             Ok(Command::Index {
-                bundle: None,
-                force: true,
+                mode: IndexMode::Build {
+                    bundle: None,
+                    force: true,
+                },
                 quiet: false,
                 format: OutputFormat::Text,
             })
@@ -3417,8 +3491,10 @@ mod tests {
         assert_eq!(
             parse_args(os_args(&["okfq", "index", "--bundle", "docs"])),
             Ok(Command::Index {
-                bundle: Some(PathBuf::from("docs")),
-                force: false,
+                mode: IndexMode::Build {
+                    bundle: Some(PathBuf::from("docs")),
+                    force: false,
+                },
                 quiet: false,
                 format: OutputFormat::Text,
             })
@@ -3426,8 +3502,10 @@ mod tests {
         assert_eq!(
             parse_args(os_args(&["okfq", "index", "--bundle=./docs"])),
             Ok(Command::Index {
-                bundle: Some(PathBuf::from("./docs")),
-                force: false,
+                mode: IndexMode::Build {
+                    bundle: Some(PathBuf::from("./docs")),
+                    force: false,
+                },
                 quiet: false,
                 format: OutputFormat::Text,
             })
@@ -3435,8 +3513,10 @@ mod tests {
         assert_eq!(
             parse_args(os_args(&["okfq", "index", "--bundle", "docs", "--force"])),
             Ok(Command::Index {
-                bundle: Some(PathBuf::from("docs")),
-                force: true,
+                mode: IndexMode::Build {
+                    bundle: Some(PathBuf::from("docs")),
+                    force: true,
+                },
                 quiet: false,
                 format: OutputFormat::Text,
             })
@@ -3444,8 +3524,10 @@ mod tests {
         assert_eq!(
             parse_args(os_args(&["okfq", "index", "--force", "--bundle", "docs"])),
             Ok(Command::Index {
-                bundle: Some(PathBuf::from("docs")),
-                force: true,
+                mode: IndexMode::Build {
+                    bundle: Some(PathBuf::from("docs")),
+                    force: true,
+                },
                 quiet: false,
                 format: OutputFormat::Text,
             })
@@ -3453,8 +3535,10 @@ mod tests {
         assert_eq!(
             parse_args(os_args(&["okfq", "index", "--force", "--bundle=./docs"])),
             Ok(Command::Index {
-                bundle: Some(PathBuf::from("./docs")),
-                force: true,
+                mode: IndexMode::Build {
+                    bundle: Some(PathBuf::from("./docs")),
+                    force: true,
+                },
                 quiet: false,
                 format: OutputFormat::Text,
             })
@@ -3462,8 +3546,10 @@ mod tests {
         assert_eq!(
             parse_args(os_args(&["okfq", "index", "--bundle="])),
             Ok(Command::Index {
-                bundle: Some(PathBuf::from("")),
-                force: false,
+                mode: IndexMode::Build {
+                    bundle: Some(PathBuf::from("")),
+                    force: false,
+                },
                 quiet: false,
                 format: OutputFormat::Text,
             })
@@ -3471,8 +3557,10 @@ mod tests {
         assert_eq!(
             parse_args(os_args(&["okfq", "index", "docs"])),
             Ok(Command::Index {
-                bundle: Some(PathBuf::from("docs")),
-                force: false,
+                mode: IndexMode::Build {
+                    bundle: Some(PathBuf::from("docs")),
+                    force: false,
+                },
                 quiet: false,
                 format: OutputFormat::Text,
             })
@@ -3480,8 +3568,10 @@ mod tests {
         assert_eq!(
             parse_args(os_args(&["okfq", "index", "docs", "--force"])),
             Ok(Command::Index {
-                bundle: Some(PathBuf::from("docs")),
-                force: true,
+                mode: IndexMode::Build {
+                    bundle: Some(PathBuf::from("docs")),
+                    force: true,
+                },
                 quiet: false,
                 format: OutputFormat::Text,
             })
@@ -3489,10 +3579,52 @@ mod tests {
         assert_eq!(
             parse_args(os_args(&["okfq", "index", "--force", "docs", "--quiet"])),
             Ok(Command::Index {
-                bundle: Some(PathBuf::from("docs")),
-                force: true,
+                mode: IndexMode::Build {
+                    bundle: Some(PathBuf::from("docs")),
+                    force: true,
+                },
                 quiet: true,
                 format: OutputFormat::Text,
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "index", "--list"])),
+            Ok(Command::Index {
+                mode: IndexMode::List,
+                quiet: false,
+                format: OutputFormat::Text,
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&[
+                "okfq", "index", "--quiet", "--list", "--format", "json"
+            ])),
+            Ok(Command::Index {
+                mode: IndexMode::List,
+                quiet: true,
+                format: OutputFormat::Json,
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "index", "--prune"])),
+            Ok(Command::Index {
+                mode: IndexMode::Prune,
+                quiet: false,
+                format: OutputFormat::Text,
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&[
+                "okfq",
+                "index",
+                "--format=json",
+                "--prune",
+                "--quiet",
+            ])),
+            Ok(Command::Index {
+                mode: IndexMode::Prune,
+                quiet: true,
+                format: OutputFormat::Json,
             })
         );
     }
@@ -3540,6 +3672,97 @@ mod tests {
             parse_args(os_args(&["okfq", "index", "--force", "--force"])),
             Err(UsageError::DuplicateFlag { flag: "--force" })
         );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "index", "--list", "--list"])),
+            Err(UsageError::DuplicateFlag { flag: "--list" })
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "index", "--prune", "--prune"])),
+            Err(UsageError::DuplicateFlag { flag: "--prune" })
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "index", "--list", "--prune"])),
+            Err(UsageError::ConflictingOptions {
+                first: "--list",
+                second: "--prune",
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "index", "--prune", "--list"])),
+            Err(UsageError::ConflictingOptions {
+                first: "--list",
+                second: "--prune",
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "index", "--list", "--bundle", "docs"])),
+            Err(UsageError::ConflictingOptions {
+                first: "--list",
+                second: "--bundle",
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "index", "--bundle=docs", "--list"])),
+            Err(UsageError::ConflictingOptions {
+                first: "--list",
+                second: "--bundle",
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "index", "--list", "docs"])),
+            Err(UsageError::ConflictingOptions {
+                first: "--list",
+                second: "positional <bundle>",
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "index", "docs", "--list"])),
+            Err(UsageError::ConflictingOptions {
+                first: "--list",
+                second: "positional <bundle>",
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "index", "--list", "--force"])),
+            Err(UsageError::ConflictingOptions {
+                first: "--list",
+                second: "--force",
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "index", "--prune", "--bundle", "docs"])),
+            Err(UsageError::ConflictingOptions {
+                first: "--prune",
+                second: "--bundle",
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "index", "--prune", "docs"])),
+            Err(UsageError::ConflictingOptions {
+                first: "--prune",
+                second: "positional <bundle>",
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "index", "--prune", "--force"])),
+            Err(UsageError::ConflictingOptions {
+                first: "--prune",
+                second: "--force",
+            })
+        );
+        assert_eq!(
+            parse_args_with_context(os_args(&[
+                "okfq", "index", "--list", "--bundle", "docs", "--format", "json",
+            ])),
+            Err(ParseUsageError {
+                command: Some("index"),
+                format: OutputFormat::Json,
+                error: UsageError::ConflictingOptions {
+                    first: "--list",
+                    second: "--bundle",
+                },
+            })
+        );
 
         for (argv, bad_arg) in [
             (vec!["okfq", "index", "--check"], "--check"),
@@ -3547,12 +3770,18 @@ mod tests {
             (vec!["okfq", "index", "--limit", "10"], "--limit"),
             (vec!["okfq", "index", "--json"], "--json"),
             (vec!["okfq", "index", "--force=true"], "--force=true"),
+            (vec!["okfq", "index", "--list=true"], "--list=true"),
+            (vec!["okfq", "index", "--prune=true"], "--prune=true"),
             (vec!["okfq", "index", "-f"], "-f"),
             (vec!["okfq", "index", "--"], "--"),
             (vec!["okfq", "index", "docs", "extra"], "extra"),
             (vec!["okfq", "index", "--bundle", "docs", "extra"], "extra"),
             (vec!["okfq", "index", "--help", "--force"], "--force"),
             (vec!["okfq", "index", "--force", "--help"], "--help"),
+            (vec!["okfq", "index", "--help", "--list"], "--list"),
+            (vec!["okfq", "index", "--list", "--help"], "--help"),
+            (vec!["okfq", "index", "--help", "--prune"], "--prune"),
+            (vec!["okfq", "index", "--prune", "--help"], "--help"),
             (vec!["okfq", "--force", "index"], "--force"),
         ] {
             let err = parse_args(os_args(&argv)).expect_err("invalid index usage must fail");
@@ -3573,13 +3802,15 @@ mod tests {
             "help",
             "version",
         ] {
-            assert_eq!(
-                parse_args(os_args(&["okfq", subcommand, "--force"])),
-                Err(UsageError::UnexpectedArgument {
-                    argument: "--force".into(),
-                }),
-                "{subcommand} must reject --force"
-            );
+            for flag in ["--force", "--list", "--prune"] {
+                assert_eq!(
+                    parse_args(os_args(&["okfq", subcommand, flag])),
+                    Err(UsageError::UnexpectedArgument {
+                        argument: flag.into(),
+                    }),
+                    "{subcommand} must reject {flag}"
+                );
+            }
         }
     }
 
@@ -3601,8 +3832,10 @@ mod tests {
                 raw_path.to_os_string(),
             ]),
             Ok(Command::Index {
-                bundle: Some(PathBuf::from(raw_path)),
-                force: false,
+                mode: IndexMode::Build {
+                    bundle: Some(PathBuf::from(raw_path)),
+                    force: false,
+                },
                 quiet: false,
                 format: OutputFormat::Text,
             })
@@ -3615,8 +3848,10 @@ mod tests {
                 raw_eq.to_os_string(),
             ]),
             Ok(Command::Index {
-                bundle: Some(PathBuf::from(raw_path)),
-                force: true,
+                mode: IndexMode::Build {
+                    bundle: Some(PathBuf::from(raw_path)),
+                    force: true,
+                },
                 quiet: false,
                 format: OutputFormat::Text,
             })
@@ -3628,8 +3863,10 @@ mod tests {
                 raw_path.to_os_string(),
             ]),
             Ok(Command::Index {
-                bundle: Some(PathBuf::from(raw_path)),
-                force: false,
+                mode: IndexMode::Build {
+                    bundle: Some(PathBuf::from(raw_path)),
+                    force: false,
+                },
                 quiet: false,
                 format: OutputFormat::Text,
             })
@@ -4379,8 +4616,10 @@ mod tests {
         assert_eq!(
             parse_args(os_args(&["okfq", "index", "--force", "--format", "json"])),
             Ok(Command::Index {
-                bundle: None,
-                force: true,
+                mode: IndexMode::Build {
+                    bundle: None,
+                    force: true,
+                },
                 quiet: false,
                 format: OutputFormat::Json,
             })

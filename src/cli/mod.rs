@@ -5,6 +5,8 @@
 //! `okfq links [--bundle <path>] <concept> [--depth <n>] [--direction <dir>] [--edge <kind>] [--quiet] [--format <fmt>]`,
 //! `okfq toc [--bundle <path>] [<subdir>] [--depth <n>] [--quiet] [--format <fmt>]`,
 //! `okfq index [--bundle <path> | <bundle>] [--force] [--quiet] [--format <fmt>]`,
+//! `okfq index --list [--quiet] [--format <fmt>]`,
+//! `okfq index --prune [--quiet] [--format <fmt>]`,
 //! `okfq search [--bundle <path> | <bundle>] <query> [--limit <n>] [--no-index] [--quiet] [--format <fmt>]`,
 //! `okfq help [<subcommand>]` / `--help` / `-h`,
 //! and `okfq version` / `--version` / `-V`
@@ -40,16 +42,18 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use okfq::bundle::{BundleWriteError, HostPathResolution, write_formatted_bundle};
 use okfq::{
-    AbsentFilterValue, BundleRoot, BundleSnapshot, ConceptGraph, DeadLinkFinding, FindQuery,
-    FindQueryError, FormatCheckFinding, FormatError, FormattedBundle, IndexDirectory, IndexError,
-    IndexState, LinksQuery, LinksQueryError, OperationalError, SearchHit, TocNode, TocQuery,
-    TocQueryError, TocSubdirErrorKind, TypeCount, UnknownConceptReason, UtcTimestamp,
-    ValidationFinding, build_toc, check_deadlinks, compare_freshness, evaluate_find,
-    extract_search_documents, format_bundle, load_bundle, render_toc, resolve_starting_concept,
-    resolve_toc_subdir, traverse_links, validate_bundle,
+    AbsentFilterValue, BundleRoot, BundleSnapshot, CachedIndexEntry, ConceptGraph, DeadLinkFinding,
+    FindQuery, FindQueryError, FormatCheckFinding, FormatError, FormattedBundle, IndexCache,
+    IndexDirectory, IndexError, IndexState, LinksQuery, LinksQueryError, OperationalError,
+    PruneReport, SearchHit, TocNode, TocQuery, TocQueryError, TocSubdirErrorKind, TypeCount,
+    UnknownConceptReason, UtcTimestamp, ValidationFinding, build_toc, check_deadlinks,
+    compare_freshness, evaluate_find, extract_search_documents, format_bundle, load_bundle,
+    render_toc, resolve_starting_concept, resolve_toc_subdir, traverse_links, validate_bundle,
 };
 
-use crate::cli::args::{Command, OutputFormat, USAGE_HINT, UsageError, parse_args_with_context};
+use crate::cli::args::{
+    Command, IndexMode, OutputFormat, USAGE_HINT, UsageError, parse_args_with_context,
+};
 use crate::cli::help::render_help;
 
 const NANOS_PER_SECOND: u32 = 1_000_000_000;
@@ -183,6 +187,37 @@ impl IndexOutcome {
     }
 }
 
+/// Single `<canonical bundle path>\t<bundle-key>\t<built_at>\t<concepts>` line emitted on
+/// standard output by `okfq index --list` in text mode (`docs/behaviors/build-index.md`,
+/// `REQ-IDX-11`).
+struct CachedIndexLine<'a>(&'a CachedIndexEntry);
+
+impl fmt::Display for CachedIndexLine<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let bundle = self.0.bundle.as_deref().unwrap_or("unknown");
+        let built_at = self.0.built_at.as_deref().unwrap_or("unknown");
+        match self.0.concepts {
+            Some(count) => write!(
+                f,
+                "{bundle}\t{}\t{built_at}\t{count} concepts",
+                self.0.bundle_key
+            ),
+            None => write!(f, "{bundle}\t{}\t{built_at}\tunknown", self.0.bundle_key),
+        }
+    }
+}
+
+/// Single `pruned: <bundle path> (<bundle-key>)` line emitted on standard output by
+/// `okfq index --prune` in text mode (`docs/behaviors/build-index.md`, `REQ-IDX-12`).
+struct PrunedIndexLine<'a>(&'a CachedIndexEntry);
+
+impl fmt::Display for PrunedIndexLine<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let bundle = self.0.bundle.as_deref().unwrap_or("unknown");
+        write!(f, "pruned: {bundle} ({})", self.0.bundle_key)
+    }
+}
+
 /// Single `<bundle-relative-path>: <snippet>` line emitted by `okfq search` in text mode,
 /// replacing `:` inside `<snippet>` with `\:` so consumers can split on the first unescaped `:`
 /// (`docs/behaviors/search.md`, `REQ-SRCH-04`).
@@ -303,6 +338,16 @@ enum CommandOutcome {
     Index {
         bundle: PathBuf,
         outcome: IndexOutcome,
+        quiet: bool,
+        format: OutputFormat,
+    },
+    IndexList {
+        entries: Vec<CachedIndexEntry>,
+        quiet: bool,
+        format: OutputFormat,
+    },
+    IndexPrune {
+        report: PruneReport,
         quiet: bool,
         format: OutputFormat,
     },
@@ -495,6 +540,14 @@ where
     )
 }
 
+struct CliDeps<FCwd, FNow, FIndexDir, FIndexCache, FWriteBundle> {
+    get_cwd: FCwd,
+    get_now: FNow,
+    resolve_index_dir: FIndexDir,
+    resolve_index_cache: FIndexCache,
+    write_bundle: FWriteBundle,
+}
+
 fn run_with_deps<I, FCwd, FNow, FIndexDir, WOut, WErr>(
     args: I,
     get_cwd: FCwd,
@@ -513,21 +566,21 @@ where
 {
     run_with_all_deps(
         args,
-        get_cwd,
-        get_now,
-        resolve_index_dir,
-        write_formatted_bundle,
+        CliDeps {
+            get_cwd,
+            get_now,
+            resolve_index_dir,
+            resolve_index_cache: IndexCache::for_platform,
+            write_bundle: write_formatted_bundle,
+        },
         stdout,
         stderr,
     )
 }
 
-fn run_with_all_deps<I, FCwd, FNow, FIndexDir, FWriteBundle, WOut, WErr>(
+fn run_with_all_deps<I, FCwd, FNow, FIndexDir, FIndexCache, FWriteBundle, WOut, WErr>(
     args: I,
-    get_cwd: FCwd,
-    get_now: FNow,
-    resolve_index_dir: FIndexDir,
-    write_bundle: FWriteBundle,
+    deps: CliDeps<FCwd, FNow, FIndexDir, FIndexCache, FWriteBundle>,
     stdout: &mut WOut,
     stderr: &mut WErr,
 ) -> Result<ExitCode, io::Error>
@@ -536,11 +589,12 @@ where
     FCwd: FnOnce() -> io::Result<PathBuf>,
     FNow: FnOnce() -> Result<UtcTimestamp, SystemClockError>,
     FIndexDir: FnOnce(&BundleRoot) -> Result<IndexDirectory, IndexError>,
+    FIndexCache: FnOnce() -> Result<IndexCache, IndexError>,
     FWriteBundle: FnOnce(&BundleRoot, &FormattedBundle) -> Result<Vec<String>, BundleWriteError>,
     WOut: Write,
     WErr: Write,
 {
-    let outcome = match execute(args, get_cwd, get_now, resolve_index_dir, write_bundle) {
+    let outcome = match execute(args, deps) {
         Ok(outcome) => outcome,
         Err(failure) => {
             match (failure.format, failure.command) {
@@ -803,24 +857,88 @@ where
                 ),
             }
         }
+        CommandOutcome::IndexList {
+            entries,
+            quiet,
+            format,
+        } => {
+            let stderr_summary = format!("okfq index: {} indexes", entries.len());
+            match format {
+                OutputFormat::Text => {
+                    let lines: Vec<CachedIndexLine<'_>> =
+                        entries.iter().map(CachedIndexLine).collect();
+                    emit_lines_with_summary(
+                        &lines,
+                        EXIT_OK,
+                        "index list",
+                        &stderr_summary,
+                        quiet,
+                        stdout,
+                        stderr,
+                    )
+                }
+                OutputFormat::Json => emit_json_with_summary(
+                    "index",
+                    json::serialize_index_list(&entries),
+                    EXIT_OK,
+                    &stderr_summary,
+                    quiet,
+                    stdout,
+                    stderr,
+                ),
+            }
+        }
+        CommandOutcome::IndexPrune {
+            report,
+            quiet,
+            format,
+        } => {
+            let stderr_summary = format!(
+                "okfq index: {} pruned, {} kept",
+                report.pruned.len(),
+                report.kept.len()
+            );
+            match format {
+                OutputFormat::Text => {
+                    let lines: Vec<PrunedIndexLine<'_>> =
+                        report.pruned.iter().map(PrunedIndexLine).collect();
+                    emit_lines_with_summary(
+                        &lines,
+                        EXIT_OK,
+                        "prune report",
+                        &stderr_summary,
+                        quiet,
+                        stdout,
+                        stderr,
+                    )
+                }
+                OutputFormat::Json => emit_json_with_summary(
+                    "index",
+                    json::serialize_index_prune(&report),
+                    EXIT_OK,
+                    &stderr_summary,
+                    quiet,
+                    stdout,
+                    stderr,
+                ),
+            }
+        }
         CommandOutcome::Search(outcome) => emit_search_results(&outcome, stdout, stderr),
         CommandOutcome::Help(rendered) => emit_text(rendered, "help text", stdout, stderr),
         CommandOutcome::Version(rendered) => emit_text(rendered, "version output", stdout, stderr),
     }
 }
 
-fn execute<I, FCwd, FNow, FIndexDir, FWriteBundle>(
+fn execute<I, FCwd, FNow, FIndexDir, FIndexCache, FWriteBundle>(
     args: I,
-    get_cwd: FCwd,
-    get_now: FNow,
-    resolve_index_dir: FIndexDir,
-    write_bundle: FWriteBundle,
+    deps: CliDeps<FCwd, FNow, FIndexDir, FIndexCache, FWriteBundle>,
 ) -> Result<CommandOutcome, CliFailure>
 where
     I: IntoIterator<Item = OsString>,
     FCwd: FnOnce() -> io::Result<PathBuf>,
     FNow: FnOnce() -> Result<UtcTimestamp, SystemClockError>,
     FIndexDir: FnOnce(&BundleRoot) -> Result<IndexDirectory, IndexError>,
+    FIndexCache: FnOnce() -> Result<IndexCache, IndexError>,
     FWriteBundle: FnOnce(&BundleRoot, &FormattedBundle) -> Result<Vec<String>, BundleWriteError>,
 {
     let command = parse_args_with_context(args).map_err(|parse_err| CliFailure {
@@ -830,28 +948,31 @@ where
     })?;
     let command_name = command.name();
     let output_format = command.output_format();
-    execute_command(command, get_cwd, get_now, resolve_index_dir, write_bundle).map_err(|error| {
-        CliFailure {
-            command: Some(command_name),
-            format: output_format,
-            error,
-        }
+    execute_command(command, deps).map_err(|error| CliFailure {
+        command: Some(command_name),
+        format: output_format,
+        error,
     })
 }
 
-fn execute_command<FCwd, FNow, FIndexDir, FWriteBundle>(
+fn execute_command<FCwd, FNow, FIndexDir, FIndexCache, FWriteBundle>(
     command: Command,
-    get_cwd: FCwd,
-    get_now: FNow,
-    resolve_index_dir: FIndexDir,
-    write_bundle: FWriteBundle,
+    deps: CliDeps<FCwd, FNow, FIndexDir, FIndexCache, FWriteBundle>,
 ) -> Result<CommandOutcome, CliError>
 where
     FCwd: FnOnce() -> io::Result<PathBuf>,
     FNow: FnOnce() -> Result<UtcTimestamp, SystemClockError>,
     FIndexDir: FnOnce(&BundleRoot) -> Result<IndexDirectory, IndexError>,
+    FIndexCache: FnOnce() -> Result<IndexCache, IndexError>,
     FWriteBundle: FnOnce(&BundleRoot, &FormattedBundle) -> Result<Vec<String>, BundleWriteError>,
 {
+    let CliDeps {
+        get_cwd,
+        get_now,
+        resolve_index_dir,
+        resolve_index_cache,
+        write_bundle,
+    } = deps;
     match command {
         Command::Deadlinks {
             bundle,
@@ -1058,15 +1179,17 @@ where
             })
         }
         Command::Index {
-            bundle,
-            force,
+            mode: IndexMode::Build { bundle, force },
             quiet,
             format,
         } => {
             let loaded = load_command_bundle(bundle, get_cwd)?;
             let documents = extract_search_documents(&loaded.snapshot);
             let index_dir = resolve_index_dir(&loaded.root).map_err(CliError::Index)?;
-            let (metadata, state) = index_dir.sync(&documents, force).map_err(CliError::Index)?;
+            let built_at = get_now().map_err(CliError::SystemClock)?;
+            let (metadata, state) = index_dir
+                .sync_at(&documents, force, built_at)
+                .map_err(CliError::Index)?;
             Ok(CommandOutcome::Index {
                 bundle: loaded.root.canonical_path().to_path_buf(),
                 outcome: IndexOutcome {
@@ -1074,6 +1197,32 @@ where
                     index_path: index_dir.path().to_path_buf(),
                     state,
                 },
+                quiet,
+                format,
+            })
+        }
+        Command::Index {
+            mode: IndexMode::List,
+            quiet,
+            format,
+        } => {
+            let cache = resolve_index_cache().map_err(CliError::Index)?;
+            let entries = cache.list_indexes().map_err(CliError::Index)?;
+            Ok(CommandOutcome::IndexList {
+                entries,
+                quiet,
+                format,
+            })
+        }
+        Command::Index {
+            mode: IndexMode::Prune,
+            quiet,
+            format,
+        } => {
+            let cache = resolve_index_cache().map_err(CliError::Index)?;
+            let report = cache.prune_indexes().map_err(CliError::Index)?;
+            Ok(CommandOutcome::IndexPrune {
+                report,
                 quiet,
                 format,
             })
@@ -1102,8 +1251,9 @@ where
                 }
                 (index, IndexState::UpToDate)
             } else {
+                let built_at = get_now().map_err(CliError::SystemClock)?;
                 index_dir
-                    .open_or_build(&current_documents)
+                    .open_or_build_at(&current_documents, built_at)
                     .map_err(CliError::Index)?
             };
             let hits = index.search(&query, limit.get()).map_err(CliError::Index)?;
@@ -1742,15 +1892,16 @@ mod tests {
     use std::process::ExitCode;
     use std::time::{Duration, UNIX_EPOCH};
 
-    use okfq::bundle::BundleWriteError;
+    use okfq::bundle::{BundleWriteError, write_formatted_bundle};
     use okfq::{
         BundleRoot, DepthErrorKind, FindQueryError, FormattedBundle, FrontmatterError,
-        INDEX_METADATA_FILENAME, IndexDirectory, IndexError, LinksQueryError, OperationalError,
-        TocDepthErrorKind, TocQueryError, TocSubdirErrorKind, UnknownConceptReason, UtcTimestamp,
+        INDEX_METADATA_FILENAME, IndexCache, IndexDirectory, IndexError, LinksQueryError,
+        OperationalError, TocDepthErrorKind, TocQueryError, TocSubdirErrorKind,
+        UnknownConceptReason, UtcTimestamp,
     };
 
     use super::{
-        CliError, EXIT_FINDINGS, EXIT_OK, EXIT_OPERATIONAL_ERROR, SystemClockError,
+        CliDeps, CliError, EXIT_FINDINGS, EXIT_OK, EXIT_OPERATIONAL_ERROR, SystemClockError,
         current_utc_timestamp, run_with_all_deps, run_with_deps, system_time_to_utc,
     };
 
@@ -2581,10 +2732,13 @@ mod tests {
         let mut text_err = Vec::new();
         let text_code = run_with_all_deps(
             os_args(&["okfq", "format", "--quiet"]),
-            || Ok(bundle_dir.clone()),
-            || Ok(UtcTimestamp::parse("2026-06-30T00:00:00Z").expect("valid")),
-            IndexDirectory::for_bundle,
-            failing_writer,
+            CliDeps {
+                get_cwd: || Ok(bundle_dir.clone()),
+                get_now: || Ok(UtcTimestamp::parse("2026-06-30T00:00:00Z").expect("valid")),
+                resolve_index_dir: IndexDirectory::for_bundle,
+                resolve_index_cache: IndexCache::for_platform,
+                write_bundle: failing_writer,
+            },
             &mut text_out,
             &mut text_err,
         )
@@ -2602,10 +2756,13 @@ mod tests {
         let mut json_err = Vec::new();
         let json_code = run_with_all_deps(
             os_args(&["okfq", "format", "--format", "json", "--quiet"]),
-            || Ok(bundle_dir.clone()),
-            || Ok(UtcTimestamp::parse("2026-06-30T00:00:00Z").expect("valid")),
-            IndexDirectory::for_bundle,
-            failing_writer,
+            CliDeps {
+                get_cwd: || Ok(bundle_dir.clone()),
+                get_now: || Ok(UtcTimestamp::parse("2026-06-30T00:00:00Z").expect("valid")),
+                resolve_index_dir: IndexDirectory::for_bundle,
+                resolve_index_cache: IndexCache::for_platform,
+                write_bundle: failing_writer,
+            },
             &mut json_out,
             &mut json_err,
         )
@@ -3536,6 +3693,9 @@ mod tests {
         );
         assert!(!cache_dir.exists());
 
+        let fixed_now =
+            UtcTimestamp::from_utc_ymd_hms(2026, 12, 13, 20, 57, 49).expect("valid UTC timestamp");
+
         // 2. First `okfq index` builds the index and reports singular `1 concept` + path on stdout
         //    and `okfq index: 1 concepts (built)` on stderr.
         let mut build_out = Vec::new();
@@ -3543,7 +3703,7 @@ mod tests {
         let build_code = run_with_deps(
             os_args(&["okfq", "index"]),
             || Ok(bundle_dir.clone()),
-            || Err(SystemClockError::OutOfRange),
+            || Ok(fixed_now),
             |root| IndexDirectory::new_in(&cache_dir, root),
             &mut build_out,
             &mut build_err,
@@ -3564,7 +3724,7 @@ mod tests {
         let noop_code = run_with_deps(
             os_args(&["okfq", "index"]),
             || Ok(bundle_dir.clone()),
-            || Err(SystemClockError::OutOfRange),
+            || Ok(fixed_now),
             |root| IndexDirectory::new_in(&cache_dir, root),
             &mut noop_out,
             &mut noop_err,
@@ -3583,7 +3743,7 @@ mod tests {
         let force_code = run_with_deps(
             os_args(&["okfq", "index", "--force", "--quiet"]),
             || Ok(bundle_dir.clone()),
-            || Err(SystemClockError::OutOfRange),
+            || Ok(fixed_now),
             |root| IndexDirectory::new_in(&cache_dir, root),
             &mut force_out,
             &mut force_err,
@@ -3597,16 +3757,22 @@ mod tests {
         // 4. Up-to-date `okfq search` (default and `--no-index`) returns `<path>: <snippet>` with
         //    `index: up to date` stderr summary; zero matches returns empty stdout and succeeds
         //    even with `FailingWriter`.
-        for argv in [
-            vec!["okfq", "search", "BM25"],
-            vec!["okfq", "search", "--no-index", "BM25"],
+        for (argv, expect_no_clock) in [
+            (vec!["okfq", "search", "BM25"], false),
+            (vec!["okfq", "search", "--no-index", "BM25"], true),
         ] {
             let mut search_out = Vec::new();
             let mut search_err = Vec::new();
             let search_code = run_with_deps(
                 os_args(&argv),
                 || Ok(bundle_dir.clone()),
-                || Err(SystemClockError::OutOfRange),
+                || {
+                    if expect_no_clock {
+                        Err(SystemClockError::OutOfRange)
+                    } else {
+                        Ok(fixed_now)
+                    }
+                },
                 |root| IndexDirectory::new_in(&cache_dir, root),
                 &mut search_out,
                 &mut search_err,
@@ -3626,7 +3792,7 @@ mod tests {
         let zero_code = run_with_deps(
             os_args(&["okfq", "search", "nomatchtoken"]),
             || Ok(bundle_dir.clone()),
-            || Err(SystemClockError::OutOfRange),
+            || Ok(fixed_now),
             |root| IndexDirectory::new_in(&cache_dir, root),
             &mut FailingWriter,
             &mut zero_err,
@@ -3669,7 +3835,7 @@ mod tests {
         let rebuilt_code = run_with_deps(
             os_args(&["okfq", "search", "Fresh"]),
             || Ok(bundle_dir.clone()),
-            || Err(SystemClockError::OutOfRange),
+            || Ok(fixed_now),
             |root| IndexDirectory::new_in(&cache_dir, root),
             &mut rebuilt_out,
             &mut rebuilt_err,
@@ -3694,7 +3860,7 @@ mod tests {
         let auto_built_code = run_with_deps(
             os_args(&["okfq", "search", "Fresh"]),
             || Ok(bundle_dir.clone()),
-            || Err(SystemClockError::OutOfRange),
+            || Ok(fixed_now),
             |root| IndexDirectory::new_in(&fresh_cache, root),
             &mut auto_built_out,
             &mut auto_built_err,
@@ -3716,7 +3882,7 @@ mod tests {
         let quiet_code = run_with_deps(
             os_args(&["okfq", "search", "--quiet", "Fresh"]),
             || Ok(bundle_dir.clone()),
-            || Err(SystemClockError::OutOfRange),
+            || Ok(fixed_now),
             |root| IndexDirectory::new_in(&fresh_cache, root),
             &mut quiet_out,
             &mut quiet_err,
@@ -3735,7 +3901,7 @@ mod tests {
         let idx_broken_code = run_with_deps(
             os_args(&["okfq", "index"]),
             || Ok(bundle_dir.clone()),
-            || Err(SystemClockError::OutOfRange),
+            || Ok(fixed_now),
             |root| IndexDirectory::new_in(&cache_dir, root),
             &mut FailingWriter,
             &mut idx_broken_err,
@@ -3748,7 +3914,7 @@ mod tests {
         let srch_broken_code = run_with_deps(
             os_args(&["okfq", "search", "Fresh"]),
             || Ok(bundle_dir.clone()),
-            || Err(SystemClockError::OutOfRange),
+            || Ok(fixed_now),
             |root| IndexDirectory::new_in(&cache_dir, root),
             &mut FailingWriter,
             &mut srch_broken_err,
@@ -3786,7 +3952,7 @@ mod tests {
         let auto_repair_code = run_with_deps(
             os_args(&["okfq", "search", "Fresh"]),
             || Ok(bundle_dir.clone()),
-            || Err(SystemClockError::OutOfRange),
+            || Ok(fixed_now),
             |r| IndexDirectory::new_in(&cache_dir, r),
             &mut auto_repair_out,
             &mut auto_repair_err,
@@ -3810,7 +3976,7 @@ mod tests {
         let rebuild_code = run_with_deps(
             os_args(&["okfq", "index"]),
             || Ok(bundle_dir.clone()),
-            || Err(SystemClockError::OutOfRange),
+            || Ok(fixed_now),
             |r| IndexDirectory::new_in(&cache_dir, r),
             &mut rebuild_out,
             &mut rebuild_err,
@@ -4022,12 +4188,14 @@ mod tests {
         assert_eq!(cwd_json["error"]["kind"], "current_dir_unresolvable");
 
         // 3. `search` escapes `:` as `\:` in text mode while keeping raw `:` in JSON mode.
+        let fixed_now =
+            UtcTimestamp::from_utc_ymd_hms(2026, 12, 13, 21, 0, 0).expect("valid UTC timestamp");
         let mut idx_out = Vec::new();
         let mut idx_err = Vec::new();
         let idx_code = run_with_deps(
             os_args(&["okfq", "index", "--format", "json"]),
             || Ok(bundle_dir.clone()),
-            || Err(SystemClockError::OutOfRange),
+            || Ok(fixed_now),
             |root| IndexDirectory::new_in(&cache_dir, root),
             &mut idx_out,
             &mut idx_err,
@@ -4040,7 +4208,7 @@ mod tests {
         let text_code = run_with_deps(
             os_args(&["okfq", "search", "foo"]),
             || Ok(bundle_dir.clone()),
-            || Err(SystemClockError::OutOfRange),
+            || Ok(fixed_now),
             |root| IndexDirectory::new_in(&cache_dir, root),
             &mut text_out,
             &mut text_err,
@@ -4058,7 +4226,7 @@ mod tests {
         let json_code = run_with_deps(
             os_args(&["okfq", "search", "--format", "json", "foo"]),
             || Ok(bundle_dir.clone()),
-            || Err(SystemClockError::OutOfRange),
+            || Ok(fixed_now),
             |root| IndexDirectory::new_in(&cache_dir, root),
             &mut json_out,
             &mut json_err,
@@ -4078,5 +4246,220 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn index_list_and_prune_ignore_cwd_and_clock_and_render_text_json_and_errors() {
+        let temp = TempTestDir(
+            std::env::temp_dir().join(format!("okfq-cli-index-list-prune-{}", std::process::id())),
+        );
+        let cache_dir = temp.0.join("cache");
+        let bundle_b = temp.0.join("z-bundle");
+        let bundle_a = temp.0.join("a-bundle");
+        std::fs::create_dir_all(&bundle_a).expect("bundle_a creatable");
+        std::fs::create_dir_all(&bundle_b).expect("bundle_b creatable");
+        std::fs::write(
+            bundle_a.join("one.md"),
+            "---\ntype: Concept\ntitle: One\n---\nBody one.\n",
+        )
+        .expect("one.md writable");
+        std::fs::write(
+            bundle_a.join("two.md"),
+            "---\ntype: Concept\ntitle: Two\n---\nBody two.\n",
+        )
+        .expect("two.md writable");
+        std::fs::write(
+            bundle_b.join("only.md"),
+            "---\ntype: Concept\ntitle: Only\n---\nBody only.\n",
+        )
+        .expect("only.md writable");
+
+        let run_cache_cmd = |argv: &[&str], out: &mut dyn io::Write, err: &mut dyn io::Write| {
+            let mut out_wrap = out;
+            let mut err_wrap = err;
+            run_with_all_deps(
+                os_args(argv),
+                CliDeps {
+                    get_cwd: || Err(io::Error::new(io::ErrorKind::NotFound, "cwd must not run")),
+                    get_now: || Err(SystemClockError::OutOfRange),
+                    resolve_index_dir: |root: &BundleRoot| IndexDirectory::new_in(&cache_dir, root),
+                    resolve_index_cache: || IndexCache::new_in(&cache_dir),
+                    write_bundle: write_formatted_bundle,
+                },
+                &mut out_wrap,
+                &mut err_wrap,
+            )
+            .expect("streams writable")
+        };
+
+        // 1. Empty cache: `--list` and `--prune` succeed without touching cwd/clock or creating dirs.
+        let mut empty_list_out = Vec::new();
+        let mut empty_list_err = Vec::new();
+        let code = run_cache_cmd(
+            &["okfq", "index", "--list"],
+            &mut empty_list_out,
+            &mut empty_list_err,
+        );
+        assert_eq!(code, ExitCode::from(EXIT_OK));
+        assert!(empty_list_out.is_empty());
+        assert_eq!(
+            String::from_utf8(empty_list_err).expect("UTF-8"),
+            "okfq index: 0 indexes\n"
+        );
+        assert!(!cache_dir.exists());
+
+        let mut empty_prune_out = Vec::new();
+        let mut empty_prune_err = Vec::new();
+        let code = run_cache_cmd(
+            &["okfq", "index", "--prune", "--format", "json", "--quiet"],
+            &mut empty_prune_out,
+            &mut empty_prune_err,
+        );
+        assert_eq!(code, ExitCode::from(EXIT_OK));
+        assert!(empty_prune_err.is_empty());
+        let empty_prune_json: serde_json::Value =
+            serde_json::from_slice(&empty_prune_out).expect("valid JSON");
+        assert_eq!(empty_prune_json["schema"], 1);
+        assert_eq!(empty_prune_json["command"], "index");
+        assert_eq!(empty_prune_json["status"], "ok");
+        assert_eq!(empty_prune_json["pruned"], serde_json::json!([]));
+        assert_eq!(empty_prune_json["kept"], serde_json::json!([]));
+
+        // 2. Index bundle_b first, then bundle_a at deterministic UTC timestamps; verify `--list`
+        //    sorts ascending by canonical bundle path (a before z) and renders exact TSV + JSON.
+        let ts_b = UtcTimestamp::from_utc_ymd_hms(2026, 12, 13, 10, 0, 0).expect("ts_b");
+        let ts_a = UtcTimestamp::from_utc_ymd_hms(2026, 12, 13, 11, 22, 33).expect("ts_a");
+        for (dir, ts) in [(&bundle_b, ts_b), (&bundle_a, ts_a)] {
+            let mut out = Vec::new();
+            let mut err = Vec::new();
+            let dir_str = dir.to_string_lossy().into_owned();
+            let code = run_with_deps(
+                os_args(&["okfq", "index", &dir_str]),
+                || Err(io::Error::new(io::ErrorKind::NotFound, "unused")),
+                || Ok(ts),
+                |root| IndexDirectory::new_in(&cache_dir, root),
+                &mut out,
+                &mut err,
+            )
+            .expect("writable");
+            assert_eq!(code, ExitCode::from(EXIT_OK));
+        }
+
+        let root_a = BundleRoot::new(&bundle_a).expect("root_a");
+        let root_b = BundleRoot::new(&bundle_b).expect("root_b");
+        let canon_a = root_a.canonical_path().to_string_lossy().into_owned();
+        let canon_b = root_b.canonical_path().to_string_lossy().into_owned();
+        let key_a = okfq::derive_bundle_key(&root_a);
+        let key_b = okfq::derive_bundle_key(&root_b);
+
+        // Add one corrupt directory under `<cache>/index/corruptkey`.
+        let corrupt_dir = cache_dir.join("index").join("corruptkey");
+        std::fs::create_dir_all(&corrupt_dir).expect("corrupt dir creatable");
+        std::fs::write(corrupt_dir.join(INDEX_METADATA_FILENAME), b"{broken").expect("write");
+
+        let mut list_out = Vec::new();
+        let mut list_err = Vec::new();
+        let code = run_cache_cmd(&["okfq", "index", "--list"], &mut list_out, &mut list_err);
+        assert_eq!(code, ExitCode::from(EXIT_OK));
+        assert_eq!(
+            String::from_utf8(list_err).expect("UTF-8"),
+            "okfq index: 3 indexes\n"
+        );
+        assert_eq!(
+            String::from_utf8(list_out).expect("UTF-8"),
+            format!(
+                "{canon_a}\t{key_a}\t2026-12-13T11:22:33Z\t2 concepts\n{canon_b}\t{key_b}\t2026-12-13T10:00:00Z\t1 concepts\nunknown\tcorruptkey\tunknown\tunknown\n"
+            )
+        );
+
+        let mut list_json_out = Vec::new();
+        let mut list_json_err = Vec::new();
+        let code = run_cache_cmd(
+            &["okfq", "index", "--list", "--format", "json", "--quiet"],
+            &mut list_json_out,
+            &mut list_json_err,
+        );
+        assert_eq!(code, ExitCode::from(EXIT_OK));
+        assert!(list_json_err.is_empty());
+        let list_val: serde_json::Value =
+            serde_json::from_slice(&list_json_out).expect("valid list JSON");
+        assert_eq!(list_val["indexes"].as_array().expect("array").len(), 3);
+        assert_eq!(list_val["indexes"][0]["bundle"], canon_a);
+        assert_eq!(list_val["indexes"][0]["bundle_key"], key_a);
+        assert_eq!(list_val["indexes"][0]["built_at"], "2026-12-13T11:22:33Z");
+        assert_eq!(list_val["indexes"][0]["concepts"], 2);
+        assert_eq!(list_val["indexes"][2]["bundle"], serde_json::Value::Null);
+        assert_eq!(list_val["indexes"][2]["bundle_key"], "corruptkey");
+        assert_eq!(list_val["indexes"][2]["built_at"], serde_json::Value::Null);
+        assert_eq!(list_val["indexes"][2]["concepts"], serde_json::Value::Null);
+
+        // 3. Broken stdout on `--list` exits 2 with diagnostic.
+        let mut broken_list_err = Vec::new();
+        let code = run_cache_cmd(
+            &["okfq", "index", "--list"],
+            &mut FailingWriter,
+            &mut broken_list_err,
+        );
+        assert_eq!(code, ExitCode::from(EXIT_OPERATIONAL_ERROR));
+        assert!(String::from_utf8_lossy(&broken_list_err).contains("index list"));
+
+        // 4. Delete `bundle_b`, run `--prune`, verify `bundle_b` and `corruptkey` are pruned while
+        //    `bundle_a` is kept.
+        std::fs::remove_dir_all(&bundle_b).expect("remove bundle_b");
+        let mut prune_out = Vec::new();
+        let mut prune_err = Vec::new();
+        let code = run_cache_cmd(
+            &["okfq", "index", "--prune"],
+            &mut prune_out,
+            &mut prune_err,
+        );
+        assert_eq!(code, ExitCode::from(EXIT_OK));
+        assert_eq!(
+            String::from_utf8(prune_out).expect("UTF-8"),
+            format!("pruned: {canon_b} ({key_b})\npruned: unknown (corruptkey)\n")
+        );
+        assert_eq!(
+            String::from_utf8(prune_err).expect("UTF-8"),
+            "okfq index: 2 pruned, 1 kept\n"
+        );
+        assert!(!corrupt_dir.exists());
+        assert!(cache_dir.join("index").join(&key_a).is_dir());
+
+        // 5. `CacheDirUnavailable` on `--list` and `--prune` exits 2 (both text and JSON).
+        for (argv, expect_json) in [
+            (vec!["okfq", "index", "--list"], false),
+            (vec!["okfq", "index", "--prune"], false),
+            (vec!["okfq", "index", "--list", "--format", "json"], true),
+            (vec!["okfq", "index", "--prune", "--format", "json"], true),
+        ] {
+            let mut out = Vec::new();
+            let mut err = Vec::new();
+            let code = run_with_all_deps(
+                os_args(&argv),
+                CliDeps {
+                    get_cwd: || Err(io::Error::new(io::ErrorKind::NotFound, "cwd unused")),
+                    get_now: || Err(SystemClockError::OutOfRange),
+                    resolve_index_dir: IndexDirectory::for_bundle,
+                    resolve_index_cache: || {
+                        Err(IndexError::CacheDirUnavailable {
+                            source: etcetera::HomeDirError,
+                        })
+                    },
+                    write_bundle: write_formatted_bundle,
+                },
+                &mut out,
+                &mut err,
+            )
+            .expect("stderr writable");
+            assert_eq!(code, ExitCode::from(EXIT_OPERATIONAL_ERROR));
+            assert!(out.is_empty());
+            if expect_json {
+                let val: serde_json::Value =
+                    serde_json::from_slice(&err).expect("valid JSON error");
+                assert_eq!(val["error"]["kind"], "cache_dir_unavailable");
+            } else {
+                assert!(String::from_utf8_lossy(&err).contains("cache directory"));
+            }
+        }
     }
 }

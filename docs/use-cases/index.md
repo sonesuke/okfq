@@ -8,5 +8,5 @@
 * [Show a Table of Contents for an OKF Bundle](show-toc.md) - Scenarios in which Developer displays a nested Markdown table of contents of an OKF bundle or subdirectory down to a chosen expansion depth by running toc.
 * [Show CLI Help for okfq](show-help.md) - Scenarios in which Developer displays global CLI usage or subcommand-specific help for okfq on standard output without accessing the filesystem by running help.
 * [Show Installed Version of okfq](show-version.md) - Scenarios in which Developer displays the installed okfq semantic version or version subcommand help on standard output without accessing the filesystem by running version.
-* [Index an OKF Bundle](index-bundle.md) - Scenarios in which Developer builds or updates a per-bundle Japanese and English BM25 full-text search index for an OKF bundle under the platform cache directory by running build-index.
+* [Index an OKF Bundle](index-bundle.md) - Scenarios in which Developer builds, updates, lists, or prunes per-bundle Japanese and English BM25 full-text search indexes for OKF bundles under the platform cache directory by running build-index.
 * [Search Concepts in an OKF Bundle](search-concepts.md) - Scenarios in which Developer runs ranked Japanese and English BM25 full-text queries against a per-bundle search index of an OKF bundle by running search.
