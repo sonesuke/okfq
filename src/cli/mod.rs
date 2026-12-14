@@ -7,7 +7,7 @@
 //! `okfq index [--bundle <path> | <bundle>] [--force] [--quiet] [--format <fmt>]`,
 //! `okfq index --list [--quiet] [--format <fmt>]`,
 //! `okfq index --prune [--quiet] [--format <fmt>]`,
-//! `okfq search [--bundle <path> | <bundle>] <query> [--limit <n>] [--no-index] [--quiet] [--format <fmt>]`,
+//! `okfq search [--bundle <path> | <bundle>] <query> [--limit <n>] [--no-index] [--explain] [--quiet] [--format <fmt>]`,
 //! `okfq help [<subcommand>]` / `--help` / `-h`,
 //! and `okfq version` / `--version` / `-V`
 //! to `okfq::bundle`, `okfq::core`, and `okfq::index`.
@@ -45,8 +45,8 @@ use okfq::{
     AbsentFilterValue, BundleRoot, BundleSnapshot, CachedIndexEntry, ConceptGraph, DeadLinkFinding,
     FindQuery, FindQueryError, FormatCheckFinding, FormatError, FormattedBundle, IndexCache,
     IndexDirectory, IndexError, IndexState, LinksQuery, LinksQueryError, OperationalError,
-    PruneReport, SearchHit, TocNode, TocQuery, TocQueryError, TocSubdirErrorKind, TypeCount,
-    UnknownConceptReason, UtcTimestamp, ValidationFinding, build_toc, check_deadlinks,
+    PruneReport, QueryExplanation, SearchHit, TocNode, TocQuery, TocQueryError, TocSubdirErrorKind,
+    TypeCount, UnknownConceptReason, UtcTimestamp, ValidationFinding, build_toc, check_deadlinks,
     compare_freshness, evaluate_find, extract_search_documents, format_bundle, load_bundle,
     render_toc, resolve_starting_concept, resolve_toc_subdir, traverse_links, validate_bundle,
 };
@@ -219,8 +219,9 @@ impl fmt::Display for PrunedIndexLine<'_> {
 }
 
 /// Single `<bundle-relative-path>: <snippet>` line emitted by `okfq search` in text mode,
-/// replacing `:` inside `<snippet>` with `\:` so consumers can split on the first unescaped `:`
-/// (`docs/behaviors/search.md`, `REQ-SRCH-04`).
+/// rendering the marked snippet (`[[ ]]` around matched terms, literal `[` / `]` escaped as
+/// `[\[` / `[\]]`) with `:` replaced by `\:` so consumers can split on the first unescaped `:`
+/// (`docs/behaviors/search.md`, `REQ-SRCH-04`, `REQ-SRCH-10`).
 struct SearchHitLine<'a>(&'a SearchHit);
 
 impl fmt::Display for SearchHitLine<'_> {
@@ -229,7 +230,7 @@ impl fmt::Display for SearchHitLine<'_> {
             f,
             "{}: {}",
             self.0.path,
-            escape_search_snippet(&self.0.snippet)
+            escape_search_snippet(&self.0.marked_snippet)
         )
     }
 }
@@ -282,6 +283,7 @@ enum FindOutput {
 struct SearchOutcome {
     bundle: PathBuf,
     hits: Vec<SearchHit>,
+    explanation: Option<QueryExplanation>,
     index_state: IndexState,
     bundle_key: String,
     quiet: bool,
@@ -1232,6 +1234,7 @@ where
             query,
             limit,
             no_index,
+            explain,
             quiet,
             format,
         } => {
@@ -1257,9 +1260,15 @@ where
                     .map_err(CliError::Index)?
             };
             let hits = index.search(&query, limit.get()).map_err(CliError::Index)?;
+            let explanation = if explain {
+                Some(index.explain_query(&query).map_err(CliError::Index)?)
+            } else {
+                None
+            };
             Ok(CommandOutcome::Search(SearchOutcome {
                 bundle: loaded.root.canonical_path().to_path_buf(),
                 hits,
+                explanation,
                 index_state,
                 bundle_key: index_dir.bundle_key().to_owned(),
                 quiet,
@@ -1871,6 +1880,9 @@ where
     }
 
     if !outcome.quiet {
+        if let Some(explanation) = &outcome.explanation {
+            stderr.write_all(explanation.render_lines().as_bytes())?;
+        }
         writeln!(
             stderr,
             "okfq search: {} results (index: {})",
@@ -4217,8 +4229,8 @@ mod tests {
         assert_eq!(text_code, ExitCode::from(EXIT_OK));
         let text_stdout = String::from_utf8(text_out).expect("UTF-8 stdout");
         assert!(
-            text_stdout.contains("key\\: value") && text_stdout.contains("foo\\:bar"),
-            "text snippet must escape ':' as '\\:': {text_stdout:?}"
+            text_stdout.contains("key\\: value") && text_stdout.contains("[[foo]]\\:bar"),
+            "text snippet must mark matched term and escape ':' as '\\:': {text_stdout:?}"
         );
 
         let mut json_out = Vec::new();
@@ -4241,8 +4253,19 @@ mod tests {
         assert!(
             snippet.contains("key: value")
                 && snippet.contains("foo:bar")
-                && !snippet.contains("\\:"),
-            "JSON snippet must stay raw unescaped: {snippet:?}"
+                && !snippet.contains("\\:")
+                && !snippet.contains("[[")
+                && !snippet.contains("]]"),
+            "JSON snippet must stay raw unmarked and unescaped: {snippet:?}"
+        );
+        let matches = json_val["results"][0]["matches"]
+            .as_array()
+            .expect("matches array");
+        assert!(
+            matches
+                .iter()
+                .any(|m| m["field"] == "body" && m["term"] == "foo"),
+            "JSON matches must include body match for foo: {matches:?}"
         );
 
         let _ = std::fs::remove_dir_all(&base);
@@ -4461,5 +4484,79 @@ mod tests {
                 assert!(String::from_utf8_lossy(&err).contains("cache directory"));
             }
         }
+    }
+
+    #[test]
+    fn search_explain_writes_before_summary_respects_quiet_and_handles_broken_stdout() {
+        let temp = TempTestDir(
+            std::env::temp_dir().join(format!("okfq-cli-search-explain-{}", std::process::id())),
+        );
+        let bundle_dir = temp.0.join("bundle");
+        let cache_dir = temp.0.join("cache");
+        std::fs::create_dir_all(&bundle_dir).expect("bundle dir creatable");
+        std::fs::write(
+            bundle_dir.join("doc.md"),
+            "---\ntype: Concept\ntitle: Fulltext Search\n---\n\nEach table aligns cells.\n",
+        )
+        .expect("doc writable");
+        let fixed_now =
+            UtcTimestamp::from_utc_ymd_hms(2026, 12, 14, 12, 0, 0).expect("valid UTC timestamp");
+
+        // 1. `--explain` on first search writes 4 explanation lines before `index: built` summary.
+        let mut out1 = Vec::new();
+        let mut err1 = Vec::new();
+        let code1 = run_with_deps(
+            os_args(&["okfq", "search", "--explain", "tables"]),
+            || Ok(bundle_dir.clone()),
+            || Ok(fixed_now),
+            |root| IndexDirectory::new_in(&cache_dir, root),
+            &mut out1,
+            &mut err1,
+        )
+        .expect("writable");
+        assert_eq!(code1, ExitCode::from(EXIT_OK));
+        assert_eq!(
+            String::from_utf8(out1).expect("UTF-8 stdout"),
+            "doc.md: Each [[table]] aligns cells.\n"
+        );
+        assert_eq!(
+            String::from_utf8(err1).expect("UTF-8 stderr"),
+            "tokens(ja): tables\ntokens(en): tabl\nhits(ja): tables=0\nhits(en): tabl=1\nokfq search: 1 results (index: built)\n"
+        );
+
+        // 2. `--explain --quiet` suppresses both explanation and summary while keeping stdout.
+        let mut out2 = Vec::new();
+        let mut err2 = Vec::new();
+        let code2 = run_with_deps(
+            os_args(&["okfq", "search", "--explain", "--quiet", "tables"]),
+            || Ok(bundle_dir.clone()),
+            || Ok(fixed_now),
+            |root| IndexDirectory::new_in(&cache_dir, root),
+            &mut out2,
+            &mut err2,
+        )
+        .expect("writable");
+        assert_eq!(code2, ExitCode::from(EXIT_OK));
+        assert_eq!(
+            String::from_utf8(out2).expect("UTF-8 stdout"),
+            "doc.md: Each [[table]] aligns cells.\n"
+        );
+        assert!(err2.is_empty());
+
+        // 3. Broken stdout with `--explain` exits 2 and emits operational error without explanation.
+        let mut broken_err = Vec::new();
+        let broken_code = run_with_deps(
+            os_args(&["okfq", "search", "--explain", "tables"]),
+            || Ok(bundle_dir),
+            || Ok(fixed_now),
+            |root| IndexDirectory::new_in(&cache_dir, root),
+            &mut FailingWriter,
+            &mut broken_err,
+        )
+        .expect("stderr writable");
+        assert_eq!(broken_code, ExitCode::from(EXIT_OPERATIONAL_ERROR));
+        let broken_text = String::from_utf8(broken_err).expect("UTF-8 stderr");
+        assert!(broken_text.contains("error: failed to write search results"));
+        assert!(!broken_text.contains("tokens(ja):"));
     }
 }

@@ -230,6 +230,15 @@ struct SearchJsonResult<'a> {
     path: &'a str,
     score: f32,
     snippet: &'a str,
+    matches: Vec<SearchJsonMatch<'a>>,
+}
+
+#[derive(Serialize)]
+struct SearchJsonMatch<'a> {
+    field: &'static str,
+    start: usize,
+    end: usize,
+    term: &'a str,
 }
 
 #[derive(Serialize)]
@@ -498,7 +507,9 @@ pub(crate) fn serialize_index_prune(report: &PruneReport) -> Result<String, serd
 }
 
 /// Serializes `okfq search --format json` stdout payload as compact single-line JSON with raw
-/// unescaped snippets and index state metadata (`"built"`, `"rebuilt"`, or `"up to date"`).
+/// unmarked, unescaped snippets, per-result `"matches"` byte offsets into stored `"title"`,
+/// `"headings"`, and `"body"` text, and index state metadata (`"built"`, `"rebuilt"`, or
+/// `"up to date"`).
 pub(crate) fn serialize_search(
     bundle: &Path,
     hits: &[SearchHit],
@@ -520,6 +531,16 @@ pub(crate) fn serialize_search(
                     0.0
                 },
                 snippet: hit.snippet.as_str(),
+                matches: hit
+                    .matches
+                    .iter()
+                    .map(|m| SearchJsonMatch {
+                        field: m.field.base_name(),
+                        start: m.start,
+                        end: m.end,
+                        term: m.term.as_str(),
+                    })
+                    .collect(),
             })
             .collect(),
         index: SearchIndexStatus {

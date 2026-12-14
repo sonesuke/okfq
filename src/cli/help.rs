@@ -408,7 +408,7 @@ const SEARCH_HELP: &str = "\
 okfq search - Run ranked Japanese/English BM25 full-text queries against an OKF v0.3 bundle
 
 Usage:
-  okfq search [--bundle <path> | <bundle>] <query> [--limit <n>] [--no-index] [--quiet] [--format <fmt>]
+  okfq search [--bundle <path> | <bundle>] <query> [--limit <n>] [--no-index] [--explain] [--quiet] [--format <fmt>]
   okfq search <--help|-h>
 
 Summary:
@@ -418,12 +418,18 @@ Summary:
   automatically builds or rebuilds the per-bundle index when it is missing or
   stale (matching okfq index freshness rules) before running the query; with
   --no-index, stays strictly read-only and exits 2 when the index is missing
-  or stale. Prints matching concepts as <bundle-relative-path>: <snippet>
-  lines (with : inside <snippet> escaped as \\:) ordered by descending score
-  then ascending path on stdout (or a single compact JSON object with
-  unescaped snippets and index state with --format json). Writes a one-line
-  summary (okfq search: <R> results (index: built|rebuilt|up to date)) to
-  stderr unless --quiet is set.
+  or stale. Prints up to --limit (default: 20) matching concepts as
+  <bundle-relative-path>: <snippet> lines ordered by descending score then
+  ascending path on stdout. In text mode (identical on a TTY and in a pipe,
+  no ANSI colors), every matched query term in <snippet> is wrapped in [[ ]]
+  markers (counted as zero width during 120-column truncation), literal [ and
+  ] in source text are escaped as [\\[ and [\\]], and : is escaped as \\:. With
+  --format json, emits a single compact JSON object with unmarked, unescaped
+  snippets, per-result matches byte offsets across title, headings, and body,
+  and index state. Writes a one-line summary (okfq search: <R> results
+  (index: built|rebuilt|up to date)) to stderr unless --quiet is set; with
+  --explain, prints tokens(ja), tokens(en), hits(ja), and hits(en) lines to
+  stderr before the summary (also suppressed by --quiet).
 
 Arguments:
   <bundle>  Optional bundle root directory before <query>, equivalent to --bundle <path> (default: .)
@@ -433,12 +439,13 @@ Options:
   --bundle <path>  Bundle root directory, cannot combine with <bundle> (default: .)
   --limit <n>      Maximum number of results >= 1 (default: 20)
   --no-index       Disable automatic index build/refresh; fail if index is missing or stale (default: disabled)
-  --quiet          Suppress the stderr summary line (default: disabled)
+  --explain        Print Japanese/English query tokens and per-token hit counts to stderr before the summary (default: disabled)
+  --quiet          Suppress the stderr explanation and summary lines (default: disabled)
   --format <fmt>   Output format: text or json (default: text)
   -h, --help       Display help for search and exit
 
 Exit Status:
-  0  Query succeeded (ranked results or JSON report on stdout; stderr summary unless --quiet)
+  0  Query succeeded (ranked results or JSON report on stdout; optional --explain and stderr summary unless --quiet)
   2  Operational, missing/stale (--no-index) or corrupt/inaccessible index, invalid --limit/query, or CLI usage error reported on stderr (JSON error object with --format json)
 
 Examples:
@@ -447,6 +454,9 @@ Examples:
 
   # Search strictly read-only without building or rebuilding the index
   okfq search --no-index docs validation
+
+  # Inspect Japanese/English query tokenization and per-token hit counts on stderr
+  okfq search --explain docs validation
 
   # Search for a term starting with - using -- to end option parsing
   okfq search -- --check
@@ -867,7 +877,7 @@ mod tests {
             (
                 HelpTopic::Search,
                 &[
-                    "okfq search [--bundle <path> | <bundle>] <query> [--limit <n>] [--no-index] [--quiet] [--format <fmt>]",
+                    "okfq search [--bundle <path> | <bundle>] <query> [--limit <n>] [--no-index] [--explain] [--quiet] [--format <fmt>]",
                     "<bundle>",
                     "<query>",
                     "required",
@@ -876,12 +886,16 @@ mod tests {
                     "--limit <n>",
                     "default: 20",
                     "--no-index",
+                    "--explain",
                     "default: disabled",
                     "--quiet",
                     "--format <fmt>",
                     "Output format: text or json (default: text)",
+                    "wrapped in [[ ]]",
+                    "escaped as [\\[ and [\\]]",
                     "escaped as \\:",
-                    "okfq search: <R> results (index: built|rebuilt|up to date)",
+                    "tokens(ja), tokens(en), hits(ja), and hits(en)",
+                    "okfq search: <R> results\n  (index: built|rebuilt|up to date)",
                     "read-only",
                     "<bundle-relative-path>: <snippet>",
                     "automatically builds or rebuilds",
@@ -891,6 +905,7 @@ mod tests {
                     "Examples:",
                     "okfq search --limit 5 docs validation",
                     "okfq search --no-index docs validation",
+                    "okfq search --explain docs validation",
                 ],
                 false,
             ),

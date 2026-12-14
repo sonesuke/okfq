@@ -7,7 +7,7 @@
 //! `okfq index [--bundle <path> | <bundle>] [--force] [--quiet] [--format <fmt>]`,
 //! `okfq index --list [--quiet] [--format <fmt>]`,
 //! `okfq index --prune [--quiet] [--format <fmt>]`,
-//! `okfq search [--bundle <path> | <bundle>] <query> [--limit <n>] [--no-index] [--quiet] [--format <fmt>]`,
+//! `okfq search [--bundle <path> | <bundle>] <query> [--limit <n>] [--no-index] [--explain] [--quiet] [--format <fmt>]`,
 //! `okfq help [<subcommand>]` / `--help` / `-h`,
 //! and `okfq version` / `--version` / `-V`.
 
@@ -125,13 +125,16 @@ pub enum Command {
     /// for `bundle` (or the current working directory `.` when `None`), automatically building or
     /// rebuilding the index under the platform cache directory when missing or stale unless
     /// `no_index == true` (staying strictly read-only), emitting at most `limit` ranked
-    /// `<bundle-relative-path>: <snippet>` lines and suppressing the stderr summary when
-    /// `quiet == true`.
+    /// `<bundle-relative-path>: <snippet>` lines (with `[[ ]]` markers in text mode, or JSON
+    /// `"matches"` offsets in JSON mode), optionally printing query tokenization and per-token hit
+    /// counts on stderr before the summary when `explain == true`, and suppressing the explanation
+    /// and stderr summary when `quiet == true`.
     Search {
         bundle: Option<PathBuf>,
         query: String,
         limit: NonZeroUsize,
         no_index: bool,
+        explain: bool,
         quiet: bool,
         format: OutputFormat,
     },
@@ -1045,6 +1048,7 @@ where
     let mut flag_bundle: Option<PathBuf> = None;
     let mut raw_limit: Option<String> = None;
     let mut no_index = false;
+    let mut explain = false;
     let mut quiet = false;
     let mut format: Option<OutputFormat> = None;
     let mut positionals: Vec<OsString> = Vec::new();
@@ -1058,6 +1062,7 @@ where
             }
             if try_parse_bundle_arg(&mut flag_bundle, &arg, iter)?
                 || try_parse_bool_flag(&mut no_index, &arg, "--no-index")?
+                || try_parse_bool_flag(&mut explain, &arg, "--explain")?
                 || try_parse_bool_flag(&mut quiet, &arg, "--quiet")?
                 || try_parse_format_arg(&mut format, &arg, iter)?
             {
@@ -1121,6 +1126,7 @@ where
         query,
         limit,
         no_index,
+        explain,
         quiet,
         format: format.unwrap_or_default(),
     })
@@ -3904,6 +3910,7 @@ mod tests {
                 query: "validation".into(),
                 limit: DEFAULT_SEARCH_LIMIT,
                 no_index: false,
+                explain: false,
                 quiet: false,
                 format: OutputFormat::Text,
             })
@@ -3918,6 +3925,7 @@ mod tests {
                 "--limit",
                 "5",
                 "--no-index",
+                "--explain",
                 "--quiet",
             ])),
             Ok(Command::Search {
@@ -3925,6 +3933,7 @@ mod tests {
                 query: "検索 engine".into(),
                 limit: NonZeroUsize::new(5).expect("5 is non-zero"),
                 no_index: true,
+                explain: true,
                 quiet: true,
                 format: OutputFormat::Text,
             })
@@ -3942,6 +3951,7 @@ mod tests {
                 query: "検索 engine bm25".into(),
                 limit: NonZeroUsize::MIN,
                 no_index: false,
+                explain: false,
                 quiet: false,
                 format: OutputFormat::Text,
             })
@@ -3954,6 +3964,7 @@ mod tests {
                 query: "validation".into(),
                 limit: DEFAULT_SEARCH_LIMIT,
                 no_index: false,
+                explain: false,
                 quiet: false,
                 format: OutputFormat::Text,
             })
@@ -3972,6 +3983,7 @@ mod tests {
                 query: "検索 engine".into(),
                 limit: NonZeroUsize::new(5).expect("5 is non-zero"),
                 no_index: false,
+                explain: false,
                 quiet: false,
                 format: OutputFormat::Text,
             })
@@ -3990,6 +4002,7 @@ mod tests {
                 query: "validation".into(),
                 limit: NonZeroUsize::new(3).expect("3 is non-zero"),
                 no_index: true,
+                explain: false,
                 quiet: false,
                 format: OutputFormat::Text,
             })
@@ -4010,6 +4023,7 @@ mod tests {
                 query: "--help -flag --limit 0".into(),
                 limit: DEFAULT_SEARCH_LIMIT,
                 no_index: false,
+                explain: false,
                 quiet: false,
                 format: OutputFormat::Text,
             })
@@ -4021,6 +4035,7 @@ mod tests {
                 query: "--".into(),
                 limit: DEFAULT_SEARCH_LIMIT,
                 no_index: false,
+                explain: false,
                 quiet: false,
                 format: OutputFormat::Text,
             })
@@ -4032,11 +4047,13 @@ mod tests {
                 query: "-bar".into(),
                 limit: DEFAULT_SEARCH_LIMIT,
                 no_index: false,
+                explain: false,
                 quiet: false,
                 format: OutputFormat::Text,
             })
         );
-        // After `--`, `--quiet` and `--no-index` are parsed as `<query>` rather than as flags.
+        // After `--`, `--quiet`, `--no-index`, and `--explain` are parsed as `<query>` rather than
+        // as flags.
         assert_eq!(
             parse_args(os_args(&["okfq", "search", "--", "--quiet"])),
             Ok(Command::Search {
@@ -4044,6 +4061,7 @@ mod tests {
                 query: "--quiet".into(),
                 limit: DEFAULT_SEARCH_LIMIT,
                 no_index: false,
+                explain: false,
                 quiet: false,
                 format: OutputFormat::Text,
             })
@@ -4055,6 +4073,7 @@ mod tests {
                 query: "--quiet".into(),
                 limit: DEFAULT_SEARCH_LIMIT,
                 no_index: false,
+                explain: false,
                 quiet: true,
                 format: OutputFormat::Text,
             })
@@ -4066,6 +4085,7 @@ mod tests {
                 query: "--no-index".into(),
                 limit: DEFAULT_SEARCH_LIMIT,
                 no_index: false,
+                explain: false,
                 quiet: false,
                 format: OutputFormat::Text,
             })
@@ -4083,6 +4103,31 @@ mod tests {
                 query: "--no-index".into(),
                 limit: DEFAULT_SEARCH_LIMIT,
                 no_index: true,
+                explain: false,
+                quiet: false,
+                format: OutputFormat::Text,
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "search", "--", "--explain"])),
+            Ok(Command::Search {
+                bundle: None,
+                query: "--explain".into(),
+                limit: DEFAULT_SEARCH_LIMIT,
+                no_index: false,
+                explain: false,
+                quiet: false,
+                format: OutputFormat::Text,
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "search", "--explain", "--", "--explain"])),
+            Ok(Command::Search {
+                bundle: None,
+                query: "--explain".into(),
+                limit: DEFAULT_SEARCH_LIMIT,
+                no_index: false,
+                explain: true,
                 quiet: false,
                 format: OutputFormat::Text,
             })
@@ -4095,6 +4140,7 @@ mod tests {
                 query: "title:foo (a OR b) !!!".into(),
                 limit: DEFAULT_SEARCH_LIMIT,
                 no_index: false,
+                explain: false,
                 quiet: false,
                 format: OutputFormat::Text,
             })
@@ -4334,6 +4380,7 @@ mod tests {
                 query: "term".into(),
                 limit: DEFAULT_SEARCH_LIMIT,
                 no_index: false,
+                explain: false,
                 quiet: false,
                 format: OutputFormat::Text,
             })
@@ -4351,6 +4398,7 @@ mod tests {
                 query: "term".into(),
                 limit: DEFAULT_SEARCH_LIMIT,
                 no_index: false,
+                explain: false,
                 quiet: false,
                 format: OutputFormat::Text,
             })
@@ -4633,6 +4681,7 @@ mod tests {
                 query: "query".into(),
                 limit: DEFAULT_SEARCH_LIMIT,
                 no_index: false,
+                explain: false,
                 quiet: false,
                 format: OutputFormat::Json,
             })
@@ -4645,6 +4694,7 @@ mod tests {
                 query: "--format".into(),
                 limit: DEFAULT_SEARCH_LIMIT,
                 no_index: false,
+                explain: false,
                 quiet: false,
                 format: OutputFormat::Text,
             })
@@ -4835,6 +4885,116 @@ mod tests {
                 },
             })
         );
+    }
+
+    #[test]
+    fn enforces_single_occurrence_explain_on_search_and_rejects_elsewhere() {
+        assert_eq!(
+            parse_args(os_args(&["okfq", "search", "--explain", "docs", "query"])),
+            Ok(Command::Search {
+                bundle: Some(PathBuf::from("docs")),
+                query: "query".into(),
+                limit: DEFAULT_SEARCH_LIMIT,
+                no_index: false,
+                explain: true,
+                quiet: false,
+                format: OutputFormat::Text,
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&[
+                "okfq",
+                "search",
+                "docs",
+                "query",
+                "--explain",
+                "--format",
+                "json",
+            ])),
+            Ok(Command::Search {
+                bundle: Some(PathBuf::from("docs")),
+                query: "query".into(),
+                limit: DEFAULT_SEARCH_LIMIT,
+                no_index: false,
+                explain: true,
+                quiet: false,
+                format: OutputFormat::Json,
+            })
+        );
+
+        assert_eq!(
+            parse_args(os_args(&[
+                "okfq",
+                "search",
+                "--explain",
+                "query",
+                "--explain",
+            ])),
+            Err(UsageError::DuplicateFlag { flag: "--explain" })
+        );
+        for bad in ["--explain=true", "--explain="] {
+            assert_eq!(
+                parse_args(os_args(&["okfq", "search", bad, "query"])),
+                Err(UsageError::UnexpectedArgument {
+                    argument: bad.into(),
+                })
+            );
+        }
+
+        // Rejected on every subcommand other than `search` (including `--format json` context).
+        for subcommand in [
+            "deadlinks",
+            "validate",
+            "format",
+            "find",
+            "links",
+            "toc",
+            "index",
+        ] {
+            let mut argv = vec!["okfq", subcommand, "--explain"];
+            if subcommand == "links" {
+                argv.push("a/b");
+            }
+            assert_eq!(
+                parse_args(os_args(&argv)),
+                Err(UsageError::UnexpectedArgument {
+                    argument: "--explain".into(),
+                }),
+                "{subcommand} must reject --explain"
+            );
+
+            let mut json_argv = vec!["okfq", subcommand, "--format", "json", "--explain"];
+            if subcommand == "links" {
+                json_argv.push("a/b");
+            }
+            assert_eq!(
+                parse_args_with_context(os_args(&json_argv)),
+                Err(ParseUsageError {
+                    command: Some(subcommand),
+                    format: OutputFormat::Json,
+                    error: UsageError::UnexpectedArgument {
+                        argument: "--explain".into(),
+                    },
+                }),
+                "{subcommand} --format json must classify --explain as JSON usage error"
+            );
+        }
+
+        for argv in [
+            vec!["okfq", "help", "--explain"],
+            vec!["okfq", "help", "search", "--explain"],
+            vec!["okfq", "--help", "--explain"],
+            vec!["okfq", "version", "--explain"],
+            vec!["okfq", "--version", "--explain"],
+        ] {
+            assert_eq!(
+                parse_args(os_args(&argv)),
+                Err(UsageError::UnexpectedArgument {
+                    argument: "--explain".into(),
+                }),
+                "help/version must reject --explain for {argv:?}"
+            );
+        }
     }
 
     #[cfg(unix)]

@@ -1,7 +1,7 @@
 ---
 type: Use Case
 title: Search Concepts in an OKF Bundle
-description: Scenarios in which Developer runs ranked Japanese and English BM25 full-text queries against an OKF bundle by running search, with automatic per-bundle index build/refresh by default and --no-index to opt out.
+description: Scenarios in which Developer runs ranked Japanese and English BM25 full-text queries against an OKF bundle by running search, with automatic per-bundle index build/refresh by default, --no-index to opt out, plain-text [[ ]] snippet match markers, JSON match offsets, and --explain query tokenization output.
 tags:
   - okfq
   - use-case
@@ -25,13 +25,31 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`search`](../be
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`search`](../behaviors/search.md) with `search options` = `default`, `<query>` = `English query`, `--format` = `text`.
+  1. `alice` runs [`search`](../behaviors/search.md) with `search options` = `default`, `--explain` = `omitted`, `<query>` = `English query`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `index up to date, matching body or heading passage`
   - `exit status` = `0`
   - `standard output` = `ranked results`
   - `standard error` = `index built summary line`
+
+### Build the search index automatically while explaining query tokenization with `--explain`
+
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `index absent, matching body or heading passage`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`search`](../behaviors/search.md) with `search options` = `default`, `--explain` = `--explain`, `<query>` = `English query`, `--format` = `text`.
+- **Expected ending state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `index up to date, matching body or heading passage`
+  - `exit status` = `0`
+  - `standard output` = `ranked results`
+  - `standard error` = `explanation and index built summary`
 
 ### Build the search index automatically and confirm a repeat search reuses it without rewriting
 
@@ -43,8 +61,8 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`search`](../be
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`search`](../behaviors/search.md) with `search options` = `default`, `<query>` = `English query`, `--format` = `text`.
-  2. `bob` ([`Developer`](../actors/developer.md)) runs [`search`](../behaviors/search.md) with `search options` = `default`, `<query>` = `English query`, `--format` = `text`.
+  1. `alice` runs [`search`](../behaviors/search.md) with `search options` = `default`, `--explain` = `omitted`, `<query>` = `English query`, `--format` = `text`.
+  2. `bob` ([`Developer`](../actors/developer.md)) runs [`search`](../behaviors/search.md) with `search options` = `default`, `--explain` = `omitted`, `<query>` = `English query`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `index up to date, matching body or heading passage`
@@ -62,7 +80,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`search`](../be
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`search`](../behaviors/search.md) with `search options` = `default`, `<query>` = `English query`, `--format` = `text`.
+  1. `alice` runs [`search`](../behaviors/search.md) with `search options` = `default`, `--explain` = `omitted`, `<query>` = `English query`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `index up to date, matching body or heading passage`
@@ -80,7 +98,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`search`](../be
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`search`](../behaviors/search.md) with `search options` = `default`, `<query>` = `English query`, `--format` = `text`.
+  1. `alice` runs [`search`](../behaviors/search.md) with `search options` = `default`, `--explain` = `omitted`, `<query>` = `English query`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `index up to date, no matching concepts`
@@ -98,7 +116,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`search`](../be
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`search`](../behaviors/search.md) with `search options` = `--quiet`, `<query>` = `English query`, `--format` = `text`.
+  1. `alice` runs [`search`](../behaviors/search.md) with `search options` = `--quiet`, `--explain` = `omitted`, `<query>` = `English query`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `index up to date, matching body or heading passage`
@@ -116,13 +134,67 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`search`](../be
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`search`](../behaviors/search.md) with `search options` = `default`, `<query>` = `Japanese query`, `--format` = `text`.
+  1. `alice` runs [`search`](../behaviors/search.md) with `search options` = `default`, `--explain` = `omitted`, `<query>` = `Japanese query`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `index up to date, matching body or heading passage`
   - `exit status` = `0`
   - `standard output` = `ranked results`
   - `standard error` = `summary line`
+
+### Explain Japanese query tokenization and per-token hit counts with `--explain`
+
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `index up to date, matching body or heading passage`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`search`](../behaviors/search.md) with `search options` = `default`, `--explain` = `--explain`, `<query>` = `Japanese query`, `--format` = `text`.
+- **Expected ending state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `index up to date, matching body or heading passage`
+  - `exit status` = `0`
+  - `standard output` = `ranked results`
+  - `standard error` = `explanation and summary`
+
+### Explain English query tokenization with zero matching concepts
+
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `index up to date, no matching concepts`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`search`](../behaviors/search.md) with `search options` = `default`, `--explain` = `--explain`, `<query>` = `English query`, `--format` = `text`.
+- **Expected ending state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `index up to date, no matching concepts`
+  - `exit status` = `0`
+  - `standard output` = `empty`
+  - `standard error` = `explanation and summary`
+
+### Suppress `--explain` output and summary with `--quiet`
+
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `index up to date, matching body or heading passage`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`search`](../behaviors/search.md) with `search options` = `--quiet`, `--explain` = `--explain`, `<query>` = `English query`, `--format` = `text`.
+- **Expected ending state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `index up to date, matching body or heading passage`
+  - `exit status` = `0`
+  - `standard output` = `ranked results`
+  - `standard error` = `empty`
 
 ### Search an up-to-date index with an English query ranked across title, heading, and body
 
@@ -134,7 +206,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`search`](../be
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`search`](../behaviors/search.md) with `search options` = `default`, `<query>` = `English query`, `--format` = `text`.
+  1. `alice` runs [`search`](../behaviors/search.md) with `search options` = `default`, `--explain` = `omitted`, `<query>` = `English query`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `index up to date, ranked across title, heading, and body`
@@ -152,7 +224,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`search`](../be
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`search`](../behaviors/search.md) with `search options` = `default`, `<query>` = `English query`, `--format` = `text`.
+  1. `alice` runs [`search`](../behaviors/search.md) with `search options` = `default`, `--explain` = `omitted`, `<query>` = `English query`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `index up to date, title-only match`
@@ -170,7 +242,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`search`](../be
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`search`](../behaviors/search.md) with `search options` = `--limit <n>`, `<query>` = `English query`, `--format` = `text`.
+  1. `alice` runs [`search`](../behaviors/search.md) with `search options` = `--limit <n>`, `--explain` = `omitted`, `<query>` = `English query`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `index up to date, matches exceeding limit`
@@ -188,7 +260,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`search`](../be
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`search`](../behaviors/search.md) with `search options` = `default`, `<query>` = `English query`, `--format` = `text`.
+  1. `alice` runs [`search`](../behaviors/search.md) with `search options` = `default`, `--explain` = `omitted`, `<query>` = `English query`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `index up to date, no matching concepts`
@@ -206,7 +278,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`search`](../be
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`search`](../behaviors/search.md) with `search options` = `default`, `<query>` = `Japanese query`, `--format` = `json`.
+  1. `alice` runs [`search`](../behaviors/search.md) with `search options` = `default`, `--explain` = `omitted`, `<query>` = `Japanese query`, `--format` = `json`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `index up to date, matching body or heading passage`
@@ -224,13 +296,31 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`search`](../be
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`search`](../behaviors/search.md) with `search options` = `default`, `<query>` = `Japanese query`, `--format` = `json`.
+  1. `alice` runs [`search`](../behaviors/search.md) with `search options` = `default`, `--explain` = `omitted`, `<query>` = `Japanese query`, `--format` = `json`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `index up to date, matching body or heading passage`
   - `exit status` = `0`
   - `standard output` = `JSON report`
   - `standard error` = `summary line`
+
+### Explain query tokenization while emitting a JSON report with `--format json`
+
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `index up to date, matching body or heading passage`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`search`](../behaviors/search.md) with `search options` = `default`, `--explain` = `--explain`, `<query>` = `Japanese query`, `--format` = `json`.
+- **Expected ending state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `index up to date, matching body or heading passage`
+  - `exit status` = `0`
+  - `standard output` = `JSON report`
+  - `standard error` = `explanation and summary`
 
 ### Search an up-to-date index using a positional `<bundle>`
 
@@ -242,7 +332,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`search`](../be
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`search`](../behaviors/search.md) with `search options` = `default`, `<query>` = `English query`, `--format` = `text`.
+  1. `alice` runs [`search`](../behaviors/search.md) with `search options` = `default`, `--explain` = `omitted`, `<query>` = `English query`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `positional existing directory`
   - `bundle content` = `index up to date, matching body or heading passage`
@@ -260,7 +350,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`search`](../be
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`search`](../behaviors/search.md) with `search options` = `default`, `<query>` = `mixed-language query`, `--format` = `text`.
+  1. `alice` runs [`search`](../behaviors/search.md) with `search options` = `default`, `--explain` = `omitted`, `<query>` = `mixed-language query`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `omitted`
   - `bundle content` = `index up to date, matching body or heading passage`
@@ -278,7 +368,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`search`](../be
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`search`](../behaviors/search.md) with `search options` = `--no-index`, `<query>` = `English query`, `--format` = `text`.
+  1. `alice` runs [`search`](../behaviors/search.md) with `search options` = `--no-index`, `--explain` = `omitted`, `<query>` = `English query`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `index up to date, matching body or heading passage`
@@ -296,7 +386,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`search`](../be
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`search`](../behaviors/search.md) with `search options` = `--no-index`, `<query>` = `English query`, `--format` = `text`.
+  1. `alice` runs [`search`](../behaviors/search.md) with `search options` = `--no-index`, `--explain` = `omitted`, `<query>` = `English query`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `index absent, matching body or heading passage`
@@ -314,7 +404,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`search`](../be
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`search`](../behaviors/search.md) with `search options` = `--no-index`, `<query>` = `English query`, `--format` = `text`.
+  1. `alice` runs [`search`](../behaviors/search.md) with `search options` = `--no-index`, `--explain` = `omitted`, `<query>` = `English query`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `index stale, matching body or heading passage`
@@ -332,10 +422,28 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`search`](../be
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`search`](../behaviors/search.md) with `search options` = `default`, `<query>` = `English query`, `--format` = `text`.
+  1. `alice` runs [`search`](../behaviors/search.md) with `search options` = `default`, `--explain` = `omitted`, `<query>` = `English query`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `index inaccessible`
+  - `exit status` = `2`
+  - `standard output` = `empty`
+  - `standard error` = `operational error diagnostic`
+
+### Fail with an operational error on an invalid `--explain` argument
+
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `not applicable`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`search`](../behaviors/search.md) with `search options` = `default`, `--explain` = `invalid --explain`, `<query>` = `not applicable`, `--format` = `text`.
+- **Expected ending state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `not applicable`
   - `exit status` = `2`
   - `standard output` = `empty`
   - `standard error` = `operational error diagnostic`
@@ -350,7 +458,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`search`](../be
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`search`](../behaviors/search.md) with `search options` = `default`, `<query>` = `missing query`, `--format` = `text`.
+  1. `alice` runs [`search`](../behaviors/search.md) with `search options` = `default`, `--explain` = `omitted`, `<query>` = `missing query`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `not applicable`
@@ -368,7 +476,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`search`](../be
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`search`](../behaviors/search.md) with `search options` = `invalid --limit`, `<query>` = `not applicable`, `--format` = `text`.
+  1. `alice` runs [`search`](../behaviors/search.md) with `search options` = `invalid --limit`, `--explain` = `not applicable`, `<query>` = `not applicable`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `existing directory`
   - `bundle content` = `not applicable`
@@ -386,7 +494,7 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`search`](../be
   - `standard output` = `not run`
   - `standard error` = `not run`
 - **Steps:**
-  1. `alice` runs [`search`](../behaviors/search.md) with `search options` = `not applicable`, `<query>` = `not applicable`, `--format` = `text`.
+  1. `alice` runs [`search`](../behaviors/search.md) with `search options` = `not applicable`, `--explain` = `not applicable`, `<query>` = `not applicable`, `--format` = `text`.
 - **Expected ending state:**
   - `--bundle path` = `missing path`
   - `bundle content` = `not applicable`

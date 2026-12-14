@@ -14,9 +14,9 @@ use tantivy::{Index, IndexSettings, TantivyDocument};
 use crate::bundle::BundleRoot;
 use crate::core::{
     DEFAULT_SNIPPET_MAX_COLUMNS, ENGLISH_TOKENIZER_NAME, INDEXED_FIELD_SPECS,
-    JAPANESE_TOKENIZER_NAME, MatchedField, PassageKind, SearchDocument, SearchFieldKind,
-    SearchLanguage, SearchPassage, UtcTimestamp, display_width, extract_search_document,
-    sha256_hex,
+    JAPANESE_TOKENIZER_NAME, MatchedField, PassageKind, QueryExplanation, SearchDocument,
+    SearchFieldKind, SearchLanguage, SearchMatch, SearchPassage, TokenHitCount, UtcTimestamp,
+    display_width, extract_search_document, sha256_hex, strip_snippet_markers,
 };
 use crate::index::{
     CURRENT_TOKENIZER_SIGNATURE, CachedIndexEntry, INDEX_METADATA_FILENAME, INDEX_SCHEMA_VERSION,
@@ -1528,4 +1528,290 @@ fn index_cache_lists_orders_and_prunes_missing_corrupt_and_legacy_entries_safely
             ..
         })
     ));
+}
+
+#[test]
+fn search_populates_marked_snippets_field_matches_and_explain_query() {
+    let tokenizers = SearchTokenizers::new().expect("init tokenizers");
+    let docs = vec![
+        doc_from_markdown(
+            "en/tables.md",
+            "---\ntype: Concept\ntitle: Table Layout [v1]\n---\n\n# Table Formatting\n\nEach table aligns [cells] consistently.\n",
+            None,
+        ),
+        doc_from_markdown(
+            "ja/search.md",
+            "---\ntype: Concept\ntitle: 全文検索\ndescription: 概要説明\n---\n\n# 検索エンジン\n\n日本語の全文検索で概念を検索する。\n",
+            None,
+        ),
+        doc_from_markdown(
+            "title-only-no-desc.md",
+            "---\ntype: Concept\ntitle: Quartz [Guide]\n---\n\nUnrelated prose.\n",
+            None,
+        ),
+        doc_from_markdown(
+            "title-only-with-desc.md",
+            "---\ntype: Concept\ntitle: Quartz Summary\ndescription: Description with [brackets].\n---\n\nUnrelated prose.\n",
+            None,
+        ),
+    ];
+    let doc_by_path: BTreeMap<&str, &SearchDocument> =
+        docs.iter().map(|doc| (doc.path.as_str(), doc)).collect();
+
+    let index = build_index_in_ram(&docs, &tokenizers).expect("build ram index");
+
+    // 1. Stemmed English match (`tables` -> `table`/`Table`) produces matches across title,
+    //    headings, and body with exact byte offsets into each stored field, unmarked `snippet`,
+    //    and marked `marked_snippet` with literal `[` / `]` escaped.
+    let en_hits = index.search("tables", 10).expect("search tables");
+    assert_eq!(en_hits.len(), 1);
+    let en_hit = &en_hits[0];
+    assert_eq!(en_hit.path, "en/tables.md");
+    assert_eq!(en_hit.snippet, "Table Formatting");
+    assert_eq!(en_hit.marked_snippet, "[[Table]] Formatting");
+    assert_eq!(
+        strip_snippet_markers(&en_hit.marked_snippet),
+        en_hit.snippet
+    );
+
+    let en_doc = doc_by_path["en/tables.md"];
+    assert_eq!(
+        en_hit.matches,
+        vec![
+            SearchMatch {
+                field: SearchFieldKind::Title,
+                start: 0,
+                end: "Table".len(),
+                term: "Table".to_owned(),
+            },
+            SearchMatch {
+                field: SearchFieldKind::Headings,
+                start: 0,
+                end: "Table".len(),
+                term: "Table".to_owned(),
+            },
+            SearchMatch {
+                field: SearchFieldKind::Body,
+                start: 0,
+                end: "Table".len(),
+                term: "Table".to_owned(),
+            },
+            SearchMatch {
+                field: SearchFieldKind::Body,
+                start: en_doc.body.find("table").expect("body table"),
+                end: en_doc.body.find("table").expect("body table") + "table".len(),
+                term: "table".to_owned(),
+            },
+        ]
+    );
+    for m in &en_hit.matches {
+        assert_eq!(
+            en_doc.field_text(m.field).get(m.start..m.end),
+            Some(m.term.as_str()),
+            "match offset must slice exact term bytes: {m:?}"
+        );
+    }
+
+    // Body passage containing literal `[cells]` escapes brackets and wraps `[[aligns]]`.
+    let align_hits = index.search("aligns", 10).expect("search aligns");
+    assert_eq!(align_hits.len(), 1);
+    assert_eq!(
+        align_hits[0].snippet,
+        "Each table aligns [cells] consistently."
+    );
+    assert_eq!(
+        align_hits[0].marked_snippet,
+        "Each table [[aligns]] [\\[cells[\\]] consistently."
+    );
+    assert_eq!(
+        strip_snippet_markers(&align_hits[0].marked_snippet),
+        align_hits[0].snippet
+    );
+
+    // 2. Japanese multi-term query (`全文 検索`) merges touching matched tokens (`全文` + `検索`)
+    //    into `[[全文検索]]` and reports exact UTF-8 byte offsets for every matched token across
+    //    title, headings, and body.
+    let ja_hits = index.search("全文 検索", 10).expect("search 全文 検索");
+    assert_eq!(ja_hits.len(), 1);
+    let ja_hit = &ja_hits[0];
+    assert_eq!(ja_hit.path, "ja/search.md");
+    assert_eq!(ja_hit.snippet, "日本語の全文検索で概念を検索する。");
+    assert_eq!(
+        ja_hit.marked_snippet,
+        "日本語の[[全文検索]]で概念を[[検索]]する。"
+    );
+    assert_eq!(
+        strip_snippet_markers(&ja_hit.marked_snippet),
+        ja_hit.snippet
+    );
+    let ja_doc = doc_by_path["ja/search.md"];
+    assert!(!ja_hit.matches.is_empty());
+    assert!(
+        ja_hit
+            .matches
+            .iter()
+            .any(|m| m.field == SearchFieldKind::Title && m.term == "全文")
+    );
+    assert!(
+        ja_hit
+            .matches
+            .iter()
+            .any(|m| m.field == SearchFieldKind::Headings && m.term == "検索")
+    );
+    assert!(
+        ja_hit
+            .matches
+            .iter()
+            .any(|m| m.field == SearchFieldKind::Body && m.term == "検索")
+    );
+    for m in &ja_hit.matches {
+        assert_eq!(
+            ja_doc.field_text(m.field).get(m.start..m.end),
+            Some(m.term.as_str()),
+            "Japanese match offset must slice exact UTF-8 bytes: {m:?}"
+        );
+    }
+
+    // 3. Title-only fallbacks: `title` fallback wraps matched title term and escapes `[` / `]`;
+    //    `description` fallback escapes `[` / `]` without wrapping match markers.
+    let quartz_hits = index.search("quartz", 10).expect("search quartz");
+    assert_eq!(quartz_hits.len(), 2);
+    let no_desc = quartz_hits
+        .iter()
+        .find(|h| h.path == "title-only-no-desc.md")
+        .expect("no-desc hit");
+    assert_eq!(no_desc.snippet, "Quartz [Guide]");
+    assert_eq!(no_desc.marked_snippet, "[[Quartz]] [\\[Guide[\\]]");
+    assert!(no_desc.matched_spans.is_empty());
+    assert_eq!(
+        no_desc.matches,
+        vec![SearchMatch {
+            field: SearchFieldKind::Title,
+            start: 0,
+            end: "Quartz".len(),
+            term: "Quartz".to_owned(),
+        }]
+    );
+
+    let with_desc = quartz_hits
+        .iter()
+        .find(|h| h.path == "title-only-with-desc.md")
+        .expect("with-desc hit");
+    assert_eq!(with_desc.snippet, "Description with [brackets].");
+    assert_eq!(
+        with_desc.marked_snippet,
+        "Description with [\\[brackets[\\]]."
+    );
+    assert!(with_desc.matched_spans.is_empty());
+    assert_eq!(with_desc.matches.len(), 1);
+    assert_eq!(with_desc.matches[0].field, SearchFieldKind::Title);
+
+    // 4. `explain_query` reports deduplicated Japanese & English tokens with distinct-concept
+    //    hit counts across all three indexed fields (a concept matching in title + heading + body
+    //    counts once, not three times), surfacing exact `vaporetto` compound segmentation.
+    assert_eq!(
+        index.explain_query("全文 検索").expect("explain ja spaced"),
+        QueryExplanation {
+            japanese: vec![
+                TokenHitCount {
+                    token: "全文".to_owned(),
+                    hits: 1,
+                },
+                TokenHitCount {
+                    token: "検索".to_owned(),
+                    hits: 1,
+                },
+            ],
+            english: vec![
+                TokenHitCount {
+                    token: "全文".to_owned(),
+                    hits: 0,
+                },
+                TokenHitCount {
+                    token: "検索".to_owned(),
+                    hits: 0,
+                },
+            ],
+        }
+    );
+    assert_eq!(
+        index
+            .explain_query("全文検索")
+            .expect("explain ja compound"),
+        QueryExplanation {
+            japanese: vec![
+                TokenHitCount {
+                    token: "全文".to_owned(),
+                    hits: 1,
+                },
+                TokenHitCount {
+                    token: "検".to_owned(),
+                    hits: 1,
+                },
+                TokenHitCount {
+                    token: "索".to_owned(),
+                    hits: 1,
+                },
+            ],
+            english: vec![TokenHitCount {
+                token: "全文検索".to_owned(),
+                hits: 1,
+            }],
+        }
+    );
+    assert_eq!(
+        index.explain_query("tables").expect("explain en"),
+        QueryExplanation {
+            japanese: vec![TokenHitCount {
+                token: "tables".to_owned(),
+                hits: 0,
+            }],
+            english: vec![TokenHitCount {
+                token: "tabl".to_owned(),
+                hits: 1,
+            }],
+        }
+    );
+    assert_eq!(
+        index.explain_query("quartz").expect("explain multi-doc"),
+        QueryExplanation {
+            japanese: vec![TokenHitCount {
+                token: "quartz".to_owned(),
+                hits: 2,
+            }],
+            english: vec![TokenHitCount {
+                token: "quartz".to_owned(),
+                hits: 2,
+            }],
+        }
+    );
+    assert_eq!(
+        index.explain_query("missingtoken").expect("explain zero"),
+        QueryExplanation {
+            japanese: vec![TokenHitCount {
+                token: "missingtoken".to_owned(),
+                hits: 0,
+            }],
+            english: vec![TokenHitCount {
+                token: "missingtoken".to_owned(),
+                hits: 0,
+            }],
+        }
+    );
+    assert_eq!(
+        index.explain_query("!!! --- ???").expect("explain punct"),
+        QueryExplanation {
+            japanese: Vec::new(),
+            english: Vec::new(),
+        }
+    );
+    assert_eq!(
+        index
+            .explain_query("the and of")
+            .expect("explain stopwords"),
+        QueryExplanation {
+            japanese: Vec::new(),
+            english: Vec::new(),
+        }
+    );
 }
