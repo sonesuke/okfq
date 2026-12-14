@@ -316,6 +316,9 @@ fn invalid_version_arguments_and_flags_exit_2_with_diagnostic_and_empty_stdout()
         (&["version", "--help", "extra"], "extra"),
         (&["version", "-h", "extra"], "extra"),
         (&["version", "--bundle", "./docs"], "--bundle"),
+        (&["version", "--quiet"], "--quiet"),
+        (&["--version", "--quiet"], "--quiet"),
+        (&["-V", "--quiet"], "--quiet"),
         (&["version", "--unknown"], "--unknown"),
         (&["version", "--version"], "--version"),
         (&["version", "-V"], "-V"),
@@ -641,20 +644,32 @@ fn other_subcommands_do_not_regress_and_preserve_version_tokens_in_flag_values()
     let docs_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("docs");
     let docs_arg = docs_dir.as_os_str();
 
-    for args in [
-        vec![OsStr::new("deadlinks"), OsStr::new("--bundle"), docs_arg],
-        vec![OsStr::new("validate"), OsStr::new("--bundle"), docs_arg],
-        vec![
-            OsStr::new("format"),
-            OsStr::new("--check"),
-            OsStr::new("--bundle"),
-            docs_arg,
-        ],
+    for (args, expected_stderr) in [
+        (
+            vec![OsStr::new("deadlinks"), OsStr::new("--bundle"), docs_arg],
+            "okfq deadlinks: 29 concepts, 0 dead links\n",
+        ),
+        (
+            vec![OsStr::new("validate"), OsStr::new("--bundle"), docs_arg],
+            "okfq validate: 29 concepts, 0 errors, 0 warnings\n",
+        ),
+        (
+            vec![
+                OsStr::new("format"),
+                OsStr::new("--check"),
+                OsStr::new("--bundle"),
+                docs_arg,
+            ],
+            "okfq format: 36 formatted, 0 need formatting, 0 invalid\n",
+        ),
     ] {
         let out = run_okfq(&args, None);
         assert_eq!(out.code, Some(0), "command {args:?} failed: {out:?}");
         assert!(out.stdout.is_empty(), "expected empty stdout for {args:?}");
-        assert!(out.stderr.is_empty(), "expected empty stderr for {args:?}");
+        assert_eq!(
+            out.stderr, expected_stderr,
+            "expected exact stderr summary for {args:?}"
+        );
     }
 
     let find_out = run_okfq(
@@ -669,7 +684,7 @@ fn other_subcommands_do_not_regress_and_preserve_version_tokens_in_flag_values()
     );
     assert_eq!(find_out.code, Some(0));
     assert_eq!(find_out.stdout, "actors/developer.md\n");
-    assert!(find_out.stderr.is_empty());
+    assert_eq!(find_out.stderr, "okfq find: 1 results\n");
 
     let links_out = run_okfq(
         [
@@ -683,7 +698,7 @@ fn other_subcommands_do_not_regress_and_preserve_version_tokens_in_flag_values()
     assert_eq!(links_out.code, Some(0));
     assert!(links_out.stdout.contains("actors/developer.md\n"));
     assert!(links_out.stdout.contains("behaviors/version.md\n"));
-    assert!(links_out.stderr.is_empty());
+    assert_eq!(links_out.stderr, "okfq links: 2 results\n");
 
     let toc_out = run_okfq(
         [
@@ -697,7 +712,7 @@ fn other_subcommands_do_not_regress_and_preserve_version_tokens_in_flag_values()
     );
     assert_eq!(toc_out.code, Some(0));
     assert!(toc_out.stdout.contains("- behaviors/\n"));
-    assert!(toc_out.stderr.is_empty());
+    assert_eq!(toc_out.stderr, "okfq toc: 29 concepts\n");
 
     // Passing `--version` and `-V` as values to `find --match` / `--tag` must match concepts
     // rather than printing the CLI version.
@@ -720,5 +735,31 @@ fn other_subcommands_do_not_regress_and_preserve_version_tokens_in_flag_values()
     );
     assert_eq!(match_out.code, Some(0));
     assert_eq!(match_out.stdout, "cli.md\n");
-    assert!(match_out.stderr.is_empty());
+    assert_eq!(match_out.stderr, "okfq find: 1 results\n");
+}
+
+#[test]
+fn version_rejects_format_flag_with_two_line_diagnostic() {
+    for argv in [
+        vec!["version", "--format", "json"],
+        vec!["version", "--format=json"],
+        vec!["version", "--format", "text"],
+        vec!["--version", "--format", "json"],
+        vec!["-V", "--format", "json"],
+        vec!["version", "--help", "--format", "json"],
+    ] {
+        let out = run_okfq(argv.clone(), None);
+        assert_eq!(out.code, Some(2), "{argv:?} must exit 2");
+        assert!(out.stdout.is_empty(), "{argv:?} must leave stdout empty");
+        assert_eq!(
+            out.stderr.lines().count(),
+            2,
+            "{argv:?} must emit two-line diagnostic on stderr: {:?}",
+            out.stderr
+        );
+        assert!(out.stderr.contains("error: unexpected argument '--format"));
+        assert!(out.stderr.contains(
+            "Run 'okfq help' for the full synopsis, or 'okfq help <subcommand>' for details."
+        ));
+    }
 }

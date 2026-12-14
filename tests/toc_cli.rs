@@ -58,6 +58,17 @@ fn run_toc_omitted(cwd: &Path, extra_args: &[&str]) -> CliOutput {
     run_okfq(args, Some(cwd))
 }
 
+fn parse_toc_summary_concepts(stderr: &str) -> usize {
+    let rest = stderr
+        .strip_prefix("okfq toc: ")
+        .and_then(|s| s.strip_suffix(" concepts\n"))
+        .unwrap_or_else(|| {
+            panic!("expected exact toc stderr summary `okfq toc: <N> concepts\\n`, got {stderr:?}")
+        });
+    rest.parse::<usize>()
+        .unwrap_or_else(|err| panic!("expected decimal concept count in {stderr:?}: {err}"))
+}
+
 fn assert_empty_toc(output: &CliOutput) {
     assert_eq!(
         output.code,
@@ -71,14 +82,14 @@ fn assert_empty_toc(output: &CliOutput) {
         "expected empty stdout, got {:?}",
         output.stdout
     );
-    assert!(
-        output.stderr.is_empty(),
-        "expected empty stderr, got {:?}",
+    assert_eq!(
+        output.stderr, "okfq toc: 0 concepts\n",
+        "expected exact zero-concept stderr summary, got {:?}",
         output.stderr
     );
 }
 
-fn assert_nested_toc(output: &CliOutput, expected_stdout: &str) {
+fn assert_nested_toc(output: &CliOutput, expected_stdout: &str) -> usize {
     assert_eq!(
         output.code,
         Some(0),
@@ -86,15 +97,17 @@ fn assert_nested_toc(output: &CliOutput, expected_stdout: &str) {
         output.stdout,
         output.stderr
     );
+    let count = parse_toc_summary_concepts(&output.stderr);
     assert!(
-        output.stderr.is_empty(),
-        "expected empty stderr on nested TOC, got {:?}",
+        count >= 1,
+        "non-empty TOC must report at least 1 concept, got {:?}",
         output.stderr
     );
     assert_eq!(
         output.stdout, expected_stdout,
         "unexpected nested Markdown TOC output"
     );
+    count
 }
 
 fn assert_operational_error(output: &CliOutput, expected_substrings: &[&str]) {
@@ -1415,7 +1428,7 @@ fn repeated_invocations_are_deterministic_and_leave_bundle_and_outside_unchanged
     assert_eq!(first.code, second.code);
     assert_eq!(first.stdout, second.stdout);
     assert_eq!(first.stderr, second.stderr);
-    assert!(first.stderr.is_empty());
+    assert!(parse_toc_summary_concepts(&first.stderr) >= 1);
 
     // Repeated full-bundle omitted `--bundle` invocations also produce identical output.
     let first_omitted = run_toc_omitted(&bundle_dir, &[]);
@@ -1442,7 +1455,7 @@ fn repository_docs_bundle_produces_expected_toc_across_depths_and_subdirs() {
     let docs_dir = repo_root.join("docs");
     let before = fingerprint_tree(&docs_dir);
 
-    let assert_valid_toc_format = |output: &CliOutput| {
+    let assert_valid_toc_format = |output: &CliOutput| -> usize {
         assert_eq!(
             output.code,
             Some(0),
@@ -1450,9 +1463,10 @@ fn repository_docs_bundle_produces_expected_toc_across_depths_and_subdirs() {
             output.stdout,
             output.stderr
         );
+        let concepts = parse_toc_summary_concepts(&output.stderr);
         assert!(
-            output.stderr.is_empty(),
-            "expected empty stderr, got {:?}",
+            concepts >= 1,
+            "non-empty TOC must report >= 1 concept, got {:?}",
             output.stderr
         );
         assert!(
@@ -1484,6 +1498,7 @@ fn repository_docs_bundle_produces_expected_toc_across_depths_and_subdirs() {
                 "reserved files must never appear in TOC: {line:?}"
             );
         }
+        concepts
     };
 
     // 1. `--depth 0` (explicit `--bundle docs` and omitted `--bundle` with cwd `docs`).
@@ -1610,4 +1625,514 @@ fn repository_docs_bundle_produces_expected_toc_across_depths_and_subdirs() {
         before,
         "running okfq toc against docs/ must never mutate docs/"
     );
+}
+
+#[test]
+fn host_path_resolution_inside_and_outside_bundle_preserves_containment_and_case_sensitivity() {
+    let temp = TempDir::new("toc-host-paths");
+    let bundle_dir = temp.child("docs");
+    let outside_dir = temp.child("outside");
+
+    populate_nested_hierarchy(&bundle_dir);
+    write_file(
+        &bundle_dir.join(".hidden/secret.md"),
+        concept_doc(Some("\"Hidden\""), None),
+    );
+    write_file(
+        &outside_dir.join("external.md"),
+        concept_doc(Some("\"External\""), None),
+    );
+    write_file(&outside_dir.join("bad.md"), [0xff_u8, 0xfe]);
+
+    #[cfg(unix)]
+    {
+        symlink(&outside_dir, &bundle_dir.join("ext-dir"));
+        symlink(
+            bundle_dir.join("constraints"),
+            &bundle_dir.join("constraints-link"),
+        );
+        symlink(
+            bundle_dir.join("constraints"),
+            &bundle_dir.join(".hidden-dir-link"),
+        );
+        symlink(".", &bundle_dir.join(".dot-root-loop"));
+    }
+
+    let canonical_bundle = std::fs::canonicalize(&bundle_dir)
+        .expect("bundle canonicalizes")
+        .display()
+        .to_string();
+    let expected_constraints = run_toc_bundle(&bundle_dir, &["constraints"]);
+    let expected_root = run_toc_bundle(&bundle_dir, &[]);
+    let abs_constraints = bundle_dir.join("constraints");
+    let canon_constraints =
+        std::fs::canonicalize(&abs_constraints).expect("constraints canonicalizes");
+
+    // 1. Host-relative and host-absolute paths to a subdirectory inside the bundle resolve.
+    for out in [
+        run_okfq(
+            ["toc", "--bundle", "docs", "docs/constraints"],
+            Some(temp.path()),
+        ),
+        run_okfq(
+            ["toc", "--bundle", "docs", "./docs/constraints/"],
+            Some(temp.path()),
+        ),
+        run_okfq(
+            [
+                OsStr::new("toc"),
+                OsStr::new("--bundle"),
+                bundle_dir.as_os_str(),
+                abs_constraints.as_os_str(),
+            ],
+            None,
+        ),
+        run_okfq(
+            [
+                OsStr::new("toc"),
+                OsStr::new("--bundle"),
+                bundle_dir.as_os_str(),
+                canon_constraints.as_os_str(),
+            ],
+            None,
+        ),
+    ] {
+        assert_nested_toc(&out, &expected_constraints.stdout);
+    }
+
+    // 2. Host path resolving to the bundle root itself renders the full bundle TOC.
+    for out in [
+        run_okfq(["toc", "--bundle", "docs", "docs"], Some(temp.path())),
+        run_okfq(["toc", "--bundle", "docs", "docs/"], Some(temp.path())),
+        run_okfq(
+            [
+                OsStr::new("toc"),
+                OsStr::new("--bundle"),
+                bundle_dir.as_os_str(),
+                bundle_dir.as_os_str(),
+            ],
+            None,
+        ),
+    ] {
+        assert_nested_toc(&out, &expected_root.stdout);
+    }
+
+    // 3. Case-mismatched host path, host path to a file, and host path to a dot-path fail cleanly.
+    assert_operational_error(
+        &run_okfq(
+            ["toc", "--bundle", "docs", "docs/Constraints"],
+            Some(temp.path()),
+        ),
+        &["docs/Constraints", "no in-bundle directory"],
+    );
+    assert_operational_error(
+        &run_okfq(
+            [
+                "toc",
+                "--bundle",
+                "docs",
+                "docs/constraints/local/rust-toolset.md",
+            ],
+            Some(temp.path()),
+        ),
+        &["docs/constraints/local/rust-toolset.md", "file"],
+    );
+    assert_operational_error(
+        &run_okfq(
+            ["toc", "--bundle", "docs", "docs/.hidden"],
+            Some(temp.path()),
+        ),
+        &["docs/.hidden", "dot-path"],
+    );
+
+    // 4. Host paths outside the canonical bundle root are rejected naming the bundle root.
+    let abs_outside_missing = outside_dir.join("missing");
+    for (args, expected_operand) in [
+        (
+            vec![
+                OsString::from("toc"),
+                OsString::from("--bundle"),
+                OsString::from("docs"),
+                OsString::from("outside"),
+            ],
+            "outside".to_owned(),
+        ),
+        (
+            vec![
+                OsString::from("toc"),
+                OsString::from("--bundle"),
+                bundle_dir.as_os_str().to_os_string(),
+                outside_dir.as_os_str().to_os_string(),
+            ],
+            outside_dir.display().to_string(),
+        ),
+        (
+            vec![
+                OsString::from("toc"),
+                OsString::from("--bundle"),
+                bundle_dir.as_os_str().to_os_string(),
+                abs_outside_missing.as_os_str().to_os_string(),
+            ],
+            abs_outside_missing.display().to_string(),
+        ),
+    ] {
+        let out = run_okfq(args, Some(temp.path()));
+        assert_operational_error(
+            &out,
+            &[
+                &expected_operand,
+                "outside the bundle root",
+                &canonical_bundle,
+            ],
+        );
+    }
+
+    // 5. Symlink containment: in-bundle symlink (with and without trailing `/`) resolves;
+    //    dot-prefixed, case-mismatched, and external symlinks are rejected.
+    #[cfg(unix)]
+    {
+        for out in [
+            run_okfq(
+                ["toc", "--bundle", "docs", "docs/constraints-link"],
+                Some(temp.path()),
+            ),
+            run_okfq(
+                ["toc", "--bundle", "docs", "docs/constraints-link/"],
+                Some(temp.path()),
+            ),
+        ] {
+            assert_nested_toc(&out, &expected_constraints.stdout);
+        }
+        let expected_constraints_link = run_toc_bundle(&bundle_dir, &["constraints-link"]);
+        assert_nested_toc(
+            &run_okfq(
+                ["toc", "--bundle", ".", "constraints-link/"],
+                Some(&bundle_dir),
+            ),
+            &expected_constraints_link.stdout,
+        );
+
+        // Single-component dot-prefixed symlinks under explicit `--bundle .` are rejected.
+        for dot_operand in [
+            ".hidden-dir-link",
+            ".hidden-dir-link/",
+            ".dot-root-loop",
+            ".dot-root-loop/",
+            ".dot-root-loop/constraints",
+        ] {
+            let out = run_okfq(["toc", "--bundle", ".", dot_operand], Some(&bundle_dir));
+            assert_operational_error(&out, &[dot_operand, "dot-path"]);
+        }
+
+        // In-bundle dot-prefixed symlink targeting `.` is also rejected under `--bundle docs`.
+        for dot_host in [
+            "docs/.dot-root-loop",
+            "docs/.dot-root-loop/",
+            "docs/.dot-root-loop/constraints",
+        ] {
+            let out = run_okfq(["toc", "--bundle", "docs", dot_host], Some(temp.path()));
+            assert_operational_error(&out, &[dot_host, "dot-path"]);
+        }
+
+        // Case-mismatched single-component and trailing-slash directory symlinks fail
+        // case-sensitively on both case-sensitive (Linux) and case-insensitive (macOS) FS.
+        for mismatched in ["CONSTRAINTS-LINK", "CONSTRAINTS-LINK/"] {
+            let out = run_okfq(["toc", "--bundle", ".", mismatched], Some(&bundle_dir));
+            assert_operational_error(&out, &[mismatched, "no in-bundle directory"]);
+        }
+        let mismatched_host = run_okfq(
+            ["toc", "--bundle", "docs", "docs/CONSTRAINTS-LINK/"],
+            Some(temp.path()),
+        );
+        assert_operational_error(
+            &mismatched_host,
+            &["docs/CONSTRAINTS-LINK/", "no in-bundle directory"],
+        );
+
+        for ext_host in ["docs/ext-dir", "docs/ext-dir/nested"] {
+            let ext_out = run_okfq(["toc", "--bundle", "docs", ext_host], Some(temp.path()));
+            assert_operational_error(
+                &ext_out,
+                &[ext_host, "outside the bundle root", &canonical_bundle],
+            );
+        }
+    }
+
+    // 6. Bundle located beneath a dot-prefixed parent directory resolves host paths cleanly.
+    let dot_parent_bundle = temp.child(".dot-parent/docs");
+    populate_nested_hierarchy(&dot_parent_bundle);
+    let dot_parent_abs = dot_parent_bundle.join("constraints");
+    assert_nested_toc(
+        &run_okfq(
+            [
+                OsStr::new("toc"),
+                OsStr::new("--bundle"),
+                dot_parent_bundle.as_os_str(),
+                dot_parent_abs.as_os_str(),
+            ],
+            None,
+        ),
+        &expected_constraints.stdout,
+    );
+    assert_nested_toc(
+        &run_okfq(
+            [
+                "toc",
+                "--bundle",
+                ".dot-parent/docs",
+                ".dot-parent/docs/constraints",
+            ],
+            Some(temp.path()),
+        ),
+        &expected_constraints.stdout,
+    );
+
+    // 7. Dogfood host-relative and absolute paths against repository `docs/`.
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let dogfood_rel = run_okfq(
+        [
+            "toc",
+            "--bundle",
+            "docs",
+            "docs/constraints",
+            "--depth",
+            "0",
+        ],
+        Some(&repo_root),
+    );
+    assert_eq!(assert_nested_toc(&dogfood_rel, "- specifications/\n"), 1);
+
+    let dogfood_abs = run_okfq(
+        [
+            OsStr::new("toc"),
+            OsStr::new("--bundle"),
+            OsStr::new("docs"),
+            repo_root.join("docs/constraints").as_os_str(),
+            OsStr::new("--depth"),
+            OsStr::new("0"),
+        ],
+        Some(&repo_root),
+    );
+    assert_eq!(assert_nested_toc(&dogfood_abs, "- specifications/\n"), 1);
+}
+
+#[test]
+fn quiet_suppresses_stderr_summary_and_counts_all_concepts_under_target_dir() {
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+
+    // Full docs/ bundle and `--depth 0` both count all 29 concepts in docs/.
+    let full = run_okfq(["toc", "--bundle", "docs"], Some(&repo_root));
+    assert_eq!(full.code, Some(0));
+    assert_eq!(full.stderr, "okfq toc: 29 concepts\n");
+
+    let depth0 = run_okfq(
+        ["toc", "--bundle", "docs", "--depth", "0"],
+        Some(&repo_root),
+    );
+    assert_eq!(depth0.code, Some(0));
+    assert_eq!(depth0.stderr, "okfq toc: 29 concepts\n");
+
+    // Scoped subdirectory counts concepts under that subdirectory.
+    let behaviors = run_okfq(["toc", "--bundle", "docs", "behaviors"], Some(&repo_root));
+    assert_eq!(behaviors.code, Some(0));
+    assert_eq!(behaviors.stderr, "okfq toc: 10 concepts\n");
+
+    // `--quiet` suppresses stderr while keeping stdout unchanged.
+    let quiet = run_okfq(
+        ["toc", "--quiet", "--bundle", "docs", "behaviors"],
+        Some(&repo_root),
+    );
+    assert_eq!(quiet.code, Some(0));
+    assert_eq!(quiet.stdout, behaviors.stdout);
+    assert!(quiet.stderr.is_empty());
+
+    // Operational and usage errors are never suppressed by `--quiet`.
+    let missing = run_okfq(
+        ["toc", "--bundle", "docs", "no-such-subdir", "--quiet"],
+        Some(&repo_root),
+    );
+    assert_operational_error(&missing, &["error:", "no-such-subdir"]);
+    assert!(!missing.stderr.contains("okfq toc:"));
+
+    for (args, needle) in [
+        (vec!["toc", "--quiet", "--quiet"], "duplicate --quiet"),
+        (vec!["toc", "--quiet=true"], "--quiet=true"),
+        (vec!["toc", "-q"], "-q"),
+        (vec!["toc", "--strict"], "--strict"),
+    ] {
+        let out = run_okfq(args, Some(&repo_root));
+        assert_operational_error(
+            &out,
+            &[
+                needle,
+                "Run 'okfq help' for the full synopsis, or 'okfq help <subcommand>' for details.",
+            ],
+        );
+        assert_eq!(out.stderr.lines().count(), 2);
+    }
+}
+
+fn count_json_toc_nodes(nodes: &[serde_json::Value]) -> usize {
+    let mut total = 0usize;
+    for node in nodes {
+        let obj = node.as_object().expect("toc node must be object");
+        assert!(obj["name"].is_string(), "toc node must have string name");
+        let children = obj["children"]
+            .as_array()
+            .expect("toc node must have children array");
+        if let Some(path) = obj.get("path") {
+            assert!(path.is_string(), "concept path must be string");
+            assert!(children.is_empty(), "concept node must have empty children");
+            assert!(obj.len() == 3 || (obj.len() == 4 && obj["description"].is_string()));
+        } else {
+            assert!(
+                obj.get("description").is_none(),
+                "directory node must omit description"
+            );
+            assert_eq!(obj.len(), 2, "directory node has only name and children");
+        }
+        total += 1 + count_json_toc_nodes(children);
+    }
+    total
+}
+
+#[test]
+fn format_json_fixture_emits_nested_tree_round_trips_counts_and_structured_errors() {
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let docs_canonical = std::fs::canonicalize(repo_root.join("docs")).expect("docs canonicalizes");
+
+    // 1. Full nested tree on `docs/`: recursive node count equals text line count.
+    let full_text = run_okfq(["toc", "--bundle", "docs"], Some(&repo_root));
+    let full_json = run_okfq(
+        ["toc", "--bundle", "docs", "--format", "json"],
+        Some(&repo_root),
+    );
+    assert_eq!(full_text.code, Some(0));
+    assert_eq!(full_json.code, Some(0));
+    assert_eq!(full_json.stderr, "okfq toc: 29 concepts\n");
+    assert!(full_json.stdout.ends_with('\n') && !full_json.stdout.contains('\r'));
+    assert_eq!(full_json.stdout.lines().count(), 1);
+    let full_val: serde_json::Value =
+        serde_json::from_str(&full_json.stdout).expect("valid toc JSON");
+    assert_eq!(full_val.as_object().expect("object").len(), 5);
+    assert_eq!(full_val["schema"], 1);
+    assert_eq!(full_val["command"], "toc");
+    assert_eq!(
+        full_val["bundle"],
+        docs_canonical.to_string_lossy().as_ref()
+    );
+    assert_eq!(full_val["status"], "ok");
+    let tree = full_val["tree"].as_array().expect("tree array");
+    assert_eq!(count_json_toc_nodes(tree), full_text.stdout.lines().count());
+    // Confirm nested structure: top-level `actors` directory contains `Developer` concept child.
+    let actors = tree
+        .iter()
+        .find(|node| node["name"] == "actors")
+        .expect("actors directory node present");
+    assert!(actors.get("path").is_none());
+    let actors_children = actors["children"].as_array().expect("actors children");
+    assert_eq!(actors_children.len(), 1);
+    assert_eq!(actors_children[0]["name"], "Developer");
+    assert_eq!(actors_children[0]["path"], "actors/developer.md");
+    assert!(actors_children[0]["description"].is_string());
+    assert_eq!(actors_children[0]["children"], serde_json::json!([]));
+
+    // 2. `--depth 0 --format=json`: directory nodes have empty children, count equals text lines.
+    let depth0_text = run_okfq(
+        ["toc", "--bundle", "docs", "--depth", "0"],
+        Some(&repo_root),
+    );
+    let depth0_json = run_okfq(
+        ["toc", "--bundle", "docs", "--depth", "0", "--format=json"],
+        Some(&repo_root),
+    );
+    assert_eq!(depth0_json.code, Some(0));
+    assert_eq!(depth0_json.stderr, "okfq toc: 29 concepts\n");
+    let depth0_val: serde_json::Value =
+        serde_json::from_str(&depth0_json.stdout).expect("valid depth 0 toc JSON");
+    let depth0_tree = depth0_val["tree"].as_array().expect("tree array");
+    assert_eq!(
+        count_json_toc_nodes(depth0_tree),
+        depth0_text.stdout.lines().count()
+    );
+    assert_eq!(depth0_tree.len(), 5);
+    for dir in depth0_tree {
+        assert_eq!(dir["children"], serde_json::json!([]));
+    }
+
+    // 3. Empty bundle + `--quiet`: `"tree": []`, empty stderr.
+    let temp = TempDir::new("toc-json-empty");
+    let empty_dir = temp.child("empty");
+    create_dir(&empty_dir);
+    let empty_json = run_okfq(
+        [
+            OsStr::new("toc"),
+            OsStr::new("--bundle"),
+            empty_dir.as_os_str(),
+            OsStr::new("--format"),
+            OsStr::new("json"),
+            OsStr::new("--quiet"),
+        ],
+        None,
+    );
+    assert_eq!(empty_json.code, Some(0));
+    assert!(empty_json.stderr.is_empty());
+    let empty_val: serde_json::Value =
+        serde_json::from_str(&empty_json.stdout).expect("valid empty toc JSON");
+    assert_eq!(empty_val["tree"], serde_json::json!([]));
+
+    // 4. Structured stderr JSON errors for invalid subdir, invalid depth, missing bundle.
+    let bad_subdir = run_okfq(
+        ["toc", "--bundle", "docs", "no-such-dir", "--format", "json"],
+        Some(&repo_root),
+    );
+    assert_eq!(bad_subdir.code, Some(2));
+    assert!(bad_subdir.stdout.is_empty());
+    let subdir_err: serde_json::Value =
+        serde_json::from_str(&bad_subdir.stderr).expect("valid subdir JSON error");
+    assert_eq!(subdir_err["schema"], 1);
+    assert_eq!(subdir_err["command"], "toc");
+    assert_eq!(subdir_err["status"], "error");
+    assert_eq!(subdir_err["error"]["kind"], "invalid_subdir");
+    assert_eq!(subdir_err["error"]["path"], "no-such-dir");
+
+    let bad_depth = run_okfq(
+        [
+            "toc", "--bundle", "docs", "--depth", "-1", "--format", "json",
+        ],
+        Some(&repo_root),
+    );
+    assert_eq!(bad_depth.code, Some(2));
+    assert!(bad_depth.stdout.is_empty());
+    let depth_err: serde_json::Value =
+        serde_json::from_str(&bad_depth.stderr).expect("valid depth JSON error");
+    assert_eq!(depth_err["error"]["kind"], "invalid_query");
+
+    let missing = temp.child("missing");
+    let missing_json = run_okfq(
+        [
+            OsStr::new("toc"),
+            OsStr::new("--bundle"),
+            missing.as_os_str(),
+            OsStr::new("--format"),
+            OsStr::new("json"),
+        ],
+        None,
+    );
+    assert_eq!(missing_json.code, Some(2));
+    assert!(missing_json.stdout.is_empty());
+    let missing_err: serde_json::Value =
+        serde_json::from_str(&missing_json.stderr).expect("valid missing bundle JSON error");
+    assert_eq!(missing_err["error"]["kind"], "bundle_not_found");
+    assert_eq!(
+        missing_err["error"]["path"],
+        missing.to_string_lossy().as_ref()
+    );
+
+    let bad_fmt = run_okfq(
+        ["toc", "--bundle", "docs", "--format", "yaml"],
+        Some(&repo_root),
+    );
+    assert_operational_error(&bad_fmt, &["invalid --format value 'yaml'", "okfq help"]);
+    assert_eq!(bad_fmt.stderr.lines().count(), 2);
 }

@@ -73,7 +73,30 @@ fn run_validate_omitted(cwd: &Path) -> CliOutput {
     run_okfq(["validate"], Some(cwd))
 }
 
-fn assert_no_findings(output: &CliOutput) {
+fn parse_validate_summary_concepts(
+    stderr: &str,
+    expected_errors: usize,
+    expected_warnings: usize,
+    strict: bool,
+) -> usize {
+    let suffix = if strict {
+        format!(
+            " concepts, {expected_errors} errors, {expected_warnings} warnings (--strict: warnings fail)\n"
+        )
+    } else {
+        format!(" concepts, {expected_errors} errors, {expected_warnings} warnings\n")
+    };
+    let rest = stderr
+        .strip_prefix("okfq validate: ")
+        .and_then(|s| s.strip_suffix(&suffix))
+        .unwrap_or_else(|| {
+            panic!("expected validate summary ending with {suffix:?}, got {stderr:?}")
+        });
+    rest.parse::<usize>()
+        .unwrap_or_else(|err| panic!("expected decimal concept count in {stderr:?}: {err}"))
+}
+
+fn assert_no_findings(output: &CliOutput) -> usize {
     assert_eq!(
         output.code,
         Some(0),
@@ -86,11 +109,7 @@ fn assert_no_findings(output: &CliOutput) {
         "expected empty stdout, got {:?}",
         output.stdout
     );
-    assert!(
-        output.stderr.is_empty(),
-        "expected empty stderr, got {:?}",
-        output.stderr
-    );
+    parse_validate_summary_concepts(&output.stderr, 0, 0, false)
 }
 
 fn assert_finding_prefixes(output: &CliOutput, expected_code: i32, expected_prefixes: &[&str]) {
@@ -99,11 +118,6 @@ fn assert_finding_prefixes(output: &CliOutput, expected_code: i32, expected_pref
         Some(expected_code),
         "expected exit {expected_code}; stdout={:?}, stderr={:?}",
         output.stdout,
-        output.stderr
-    );
-    assert!(
-        output.stderr.is_empty(),
-        "expected empty stderr on bundle findings, got {:?}",
         output.stderr
     );
     let actual_lines: Vec<&str> = output.stdout.lines().collect();
@@ -118,6 +132,15 @@ fn assert_finding_prefixes(output: &CliOutput, expected_code: i32, expected_pref
             "expected finding line {line:?} to start with {prefix:?}"
         );
     }
+    let expected_errors = actual_lines
+        .iter()
+        .filter(|line| line.contains(": error:"))
+        .count();
+    let expected_warnings = actual_lines
+        .iter()
+        .filter(|line| line.contains(": warning:"))
+        .count();
+    parse_validate_summary_concepts(&output.stderr, expected_errors, expected_warnings, false);
 }
 
 fn assert_warnings_only(output: &CliOutput, expected_prefixes: &[&str]) {
@@ -324,7 +347,13 @@ fn non_utf8_markdown_file_exits_2_naming_failing_path() {
 #[test]
 fn invalid_cli_usage_exits_2_without_panicking() {
     let cases: &[(&[&str], &[&str])] = &[
-        (&[], &["missing subcommand", "--bundle <path>"]),
+        (
+            &[],
+            &[
+                "missing subcommand",
+                "Run 'okfq help' for the full synopsis, or 'okfq help <subcommand>' for details.",
+            ],
+        ),
         (&["unknown"], &["unknown subcommand", "unknown"]),
         (&["--bundle", "docs", "validate"], &["unknown subcommand"]),
         (&["validate", "--bundle"], &["missing value", "--bundle"]),
@@ -333,17 +362,38 @@ fn invalid_cli_usage_exits_2_without_panicking() {
             &["duplicate", "--bundle"],
         ),
         (
-            &["validate", "--strict"],
-            &["unexpected argument", "--strict"],
+            &["validate", "--strict", "--strict"],
+            &["duplicate", "--strict"],
         ),
+        (
+            &["validate", "--strict=true"],
+            &["unexpected argument", "--strict=true"],
+        ),
+        (
+            &["validate", "--quiet", "--quiet"],
+            &["duplicate", "--quiet"],
+        ),
+        (
+            &["validate", "--quiet=true"],
+            &["unexpected argument", "--quiet=true"],
+        ),
+        (&["validate", "-q"], &["unexpected argument", "-q"]),
         (&["validate", "--json"], &["unexpected argument", "--json"]),
         (
             &["validate", "--now", "2026-12-12"],
             &["unexpected argument", "--now"],
         ),
         (
-            &["validate", "extra-positional"],
-            &["unexpected argument", "extra-positional"],
+            &["validate", "--bundle", "docs", "extra-positional"],
+            &["cannot specify both --bundle", "extra-positional"],
+        ),
+        (
+            &["validate", "docs", "--bundle", "other"],
+            &["cannot specify both --bundle", "docs"],
+        ),
+        (
+            &["validate", "docs", "extra-positional"],
+            &["extra-positional", "at most one <bundle>"],
         ),
         (&["validate", "--bundle", ""], &["--bundle path"]),
     ];
@@ -676,10 +726,10 @@ fn non_concept_markdown_files_exit_0_with_warnings_only() {
     assert_warnings_only(
         &output,
         &[
-            "README.md: warning: non-concept .md file: frontmatter:",
-            "concepts/empty-type.md: warning: non-concept .md file: type:",
-            "concepts/missing-type.md: warning: non-concept .md file: type:",
-            "concepts/null-type.md: warning: non-concept .md file: type:",
+            "README.md:1: warning: non-concept .md file: frontmatter:",
+            "concepts/empty-type.md:2: warning: non-concept .md file: type:",
+            "concepts/missing-type.md:1: warning: non-concept .md file: type:",
+            "concepts/null-type.md:2: warning: non-concept .md file: type:",
         ],
     );
 }
@@ -713,13 +763,13 @@ parameters:
     assert_warnings_only(
         &output,
         &[
-            "concepts/incomplete.md: warning: missing required entry key: sources[0].resource:",
-            "concepts/incomplete.md: warning: missing required entry key: generated.by:",
-            "concepts/incomplete.md: warning: missing required entry key: verified[0].by:",
-            "concepts/incomplete.md: warning: missing required entry key: verified[1].at:",
-            "concepts/incomplete.md: warning: missing required entry key: runtime:",
-            "concepts/incomplete.md: warning: missing required entry key: parameters[0].name:",
-            "concepts/incomplete.md: warning: missing required entry key: parameters[1].type:",
+            "concepts/incomplete.md:4: warning: missing required entry key: sources[0].resource:",
+            "concepts/incomplete.md:5: warning: missing required entry key: generated.by:",
+            "concepts/incomplete.md:8: warning: missing required entry key: verified[0].by:",
+            "concepts/incomplete.md:9: warning: missing required entry key: verified[1].at:",
+            "concepts/incomplete.md:1: warning: missing required entry key: runtime:",
+            "concepts/incomplete.md:11: warning: missing required entry key: parameters[0].name:",
+            "concepts/incomplete.md:12: warning: missing required entry key: parameters[1].type:",
         ],
     );
 }
@@ -781,20 +831,20 @@ attester: [not-a-mapping]
     assert_warnings_only(
         &output,
         &[
-            "concepts/bad-shapes.md: warning: malformed field shape: usage_count:",
-            "concepts/bad-shapes.md: warning: malformed field shape: usage_window:",
-            "concepts/bad-shapes.md: warning: malformed field shape: generated:",
-            "concepts/bad-shapes.md: warning: malformed field shape: parameters[0].required:",
-            "concepts/bad-shapes.md: warning: malformed field shape: executor:",
-            "concepts/bad-shapes.md: warning: malformed field shape: attester:",
-            "concepts/bad-timestamps.md: warning: malformed timestamp: sources[0].last_modified:",
-            "concepts/bad-timestamps.md: warning: malformed timestamp: sources[0].usage_window.from:",
-            "concepts/bad-timestamps.md: warning: malformed timestamp: sources[0].usage_window.to:",
-            "concepts/bad-timestamps.md: warning: malformed timestamp: usage_window.from:",
-            "concepts/bad-timestamps.md: warning: malformed timestamp: generated.at:",
-            "concepts/bad-timestamps.md: warning: malformed timestamp: verified[0].at:",
-            "concepts/bad-timestamps.md: warning: malformed timestamp: stale_after:",
-            "index.md: warning: malformed field shape: okf_version:",
+            "concepts/bad-shapes.md:3: warning: malformed field shape: usage_count:",
+            "concepts/bad-shapes.md:4: warning: malformed field shape: usage_window:",
+            "concepts/bad-shapes.md:5: warning: malformed field shape: generated:",
+            "concepts/bad-shapes.md:9: warning: malformed field shape: parameters[0].required:",
+            "concepts/bad-shapes.md:10: warning: malformed field shape: executor:",
+            "concepts/bad-shapes.md:11: warning: malformed field shape: attester:",
+            "concepts/bad-timestamps.md:12: warning: malformed timestamp: sources[0].last_modified:",
+            "concepts/bad-timestamps.md:14: warning: malformed timestamp: sources[0].usage_window.from:",
+            "concepts/bad-timestamps.md:15: warning: malformed timestamp: sources[0].usage_window.to:",
+            "concepts/bad-timestamps.md:17: warning: malformed timestamp: usage_window.from:",
+            "concepts/bad-timestamps.md:6: warning: malformed timestamp: generated.at:",
+            "concepts/bad-timestamps.md:9: warning: malformed timestamp: verified[0].at:",
+            "concepts/bad-timestamps.md:3: warning: malformed timestamp: stale_after:",
+            "index.md:2: warning: malformed field shape: okf_version:",
         ],
     );
 
@@ -821,7 +871,7 @@ fn unknown_vocabulary_value_exits_0_with_warnings_only() {
     let output = assert_explicit_matches_omitted(&bundle_dir);
     assert_warnings_only(
         &output,
-        &["concepts/archived.md: warning: unknown vocabulary value: status:"],
+        &["concepts/archived.md:3: warning: unknown vocabulary value: status:"],
     );
     assert!(output.stdout.contains("archived"));
 }
@@ -853,10 +903,10 @@ fn invalid_yaml_frontmatter_exits_1_with_conformance_errors() {
     assert_conformance_errors(
         &output,
         &[
-            "concepts/bad-syntax.md: error: invalid YAML frontmatter: frontmatter:",
-            "concepts/scalar-root.md: error: invalid YAML frontmatter: frontmatter:",
-            "concepts/unclosed.md: error: invalid YAML frontmatter: frontmatter:",
-            "index.md: error: invalid YAML frontmatter: frontmatter:",
+            "concepts/bad-syntax.md:3: error: invalid YAML frontmatter: frontmatter:",
+            "concepts/scalar-root.md:1: error: invalid YAML frontmatter: frontmatter:",
+            "concepts/unclosed.md:1: error: invalid YAML frontmatter: frontmatter:",
+            "index.md:1: error: invalid YAML frontmatter: frontmatter:",
         ],
     );
 }
@@ -889,11 +939,15 @@ sources:
     assert_conformance_errors(
         &output,
         &[
-            "concepts/dup-nested.md: error: duplicate frontmatter keys: frontmatter:",
-            "concepts/dup-top.md: error: duplicate frontmatter keys: frontmatter:",
-            "index.md: error: duplicate frontmatter keys: frontmatter:",
+            "concepts/dup-nested.md:5: error: duplicate frontmatter keys: frontmatter:",
+            "concepts/dup-top.md:3: error: duplicate frontmatter keys: frontmatter:",
+            "index.md:3: error: duplicate frontmatter keys: frontmatter:",
         ],
     );
+    let dup_lines: Vec<&str> = output.stdout.lines().collect();
+    assert!(dup_lines[0].contains("line 4"));
+    assert!(dup_lines[1].contains("line 2"));
+    assert!(dup_lines[2].contains("line 2"));
 }
 
 #[test]
@@ -913,8 +967,8 @@ fn invalid_subdirectory_index_exits_1_with_conformance_errors() {
     assert_conformance_errors(
         &output,
         &[
-            "a/b/index.md: error: invalid subdirectory index.md: frontmatter:",
-            "actors/index.md: error: invalid subdirectory index.md: frontmatter:",
+            "a/b/index.md:1: error: invalid subdirectory index.md: frontmatter:",
+            "actors/index.md:1: error: invalid subdirectory index.md: frontmatter:",
         ],
     );
 }
@@ -950,9 +1004,9 @@ title: Forbidden Frontmatter
     assert_conformance_errors(
         &output,
         &[
-            "log.md: error: invalid log.md: frontmatter:",
-            "log.md: error: invalid log.md: ## 2026-02-29:",
-            "sub/log.md: error: invalid log.md: ## December 12, 2026:",
+            "log.md:1: error: invalid log.md: frontmatter:",
+            "log.md:11: error: invalid log.md: ## 2026-02-29:",
+            "sub/log.md:3: error: invalid log.md: ## December 12, 2026:",
         ],
     );
 }
@@ -980,12 +1034,12 @@ fn conformance_error_and_warning_exits_1_reporting_both() {
     assert_errors_and_warnings(
         &output,
         &[
-            "README.md: warning: non-concept .md file: frontmatter:",
-            "concepts/bad-meta.md: warning: unknown vocabulary value: status:",
-            "concepts/bad-meta.md: warning: malformed timestamp: stale_after:",
-            "concepts/dup.md: error: duplicate frontmatter keys: frontmatter:",
-            "log.md: error: invalid log.md: ## 2026-04-31:",
-            "sub/index.md: error: invalid subdirectory index.md: frontmatter:",
+            "README.md:1: warning: non-concept .md file: frontmatter:",
+            "concepts/bad-meta.md:3: warning: unknown vocabulary value: status:",
+            "concepts/bad-meta.md:4: warning: malformed timestamp: stale_after:",
+            "concepts/dup.md:3: error: duplicate frontmatter keys: frontmatter:",
+            "log.md:3: error: invalid log.md: ## 2026-04-31:",
+            "sub/index.md:1: error: invalid subdirectory index.md: frontmatter:",
         ],
     );
 }
@@ -1034,7 +1088,7 @@ fn read_only_and_repeatable_execution_leaves_bundle_unchanged() {
 
     assert_warnings_only(
         &first_warn,
-        &["README.md: warning: non-concept .md file: frontmatter:"],
+        &["README.md:1: warning: non-concept .md file: frontmatter:"],
     );
     assert_eq!(first_warn.code, second_warn.code);
     assert_eq!(first_warn.stdout, second_warn.stdout);
@@ -1059,8 +1113,8 @@ fn read_only_and_repeatable_execution_leaves_bundle_unchanged() {
     assert_errors_and_warnings(
         &first_mixed,
         &[
-            "README.md: warning: non-concept .md file: frontmatter:",
-            "dup.md: error: duplicate frontmatter keys: frontmatter:",
+            "README.md:1: warning: non-concept .md file: frontmatter:",
+            "dup.md:3: error: duplicate frontmatter keys: frontmatter:",
         ],
     );
     assert_eq!(first_mixed.code, second_mixed.code);
@@ -1079,10 +1133,25 @@ fn repository_docs_bundle_passes_with_explicit_bundle_and_omitted_cwd() {
     let before = fingerprint_tree(&docs_dir);
 
     let explicit = run_okfq(["validate", "--bundle", "docs"], Some(&repo_root));
-    assert_no_findings(&explicit);
+    assert_eq!(assert_no_findings(&explicit), 29);
+    assert_eq!(
+        explicit.stderr,
+        "okfq validate: 29 concepts, 0 errors, 0 warnings\n"
+    );
 
     let omitted = run_validate_omitted(&docs_dir);
-    assert_no_findings(&omitted);
+    assert_eq!(assert_no_findings(&omitted), 29);
+
+    let strict = run_okfq(
+        ["validate", "--strict", "--bundle", "docs"],
+        Some(&repo_root),
+    );
+    assert_eq!(strict.code, Some(0));
+    assert!(strict.stdout.is_empty());
+    assert_eq!(
+        strict.stderr,
+        "okfq validate: 29 concepts, 0 errors, 0 warnings (--strict: warnings fail)\n"
+    );
 
     let after = fingerprint_tree(&docs_dir);
     assert_eq!(after, before, "validating docs/ must not mutate docs/");
@@ -1125,7 +1194,7 @@ x-ratio: .nan
     let err_out = assert_explicit_matches_omitted(&err_dir);
     assert_conformance_errors(
         &err_out,
-        &["concepts/broken.md: error: invalid YAML frontmatter: frontmatter:"],
+        &["concepts/broken.md:3: error: invalid YAML frontmatter: frontmatter:"],
     );
 
     // 3. Empty `.schema/` directory (0 direct `.json` files) performs no schema validation.
@@ -1450,7 +1519,7 @@ fn schema_symlinks_escaping_bundle_root_or_looping_are_skipped_while_in_bundle_s
         let output = assert_explicit_matches_omitted(&bundle_dir);
         assert_conformance_errors(
             &output,
-            &["concepts/actor.md: error: frontmatter schema violation: required:"],
+            &["concepts/actor.md:1: error: frontmatter schema violation: required:"],
         );
         assert!(output.stdout.contains(".schema/actor-alias.json"));
     }
@@ -1528,13 +1597,13 @@ fn frontmatter_schema_violation_exits_1_with_concept_schema_and_keyword_paths() 
     assert_conformance_errors(
         &output,
         &[
-            "concepts/bad-empty.md: error: frontmatter schema violation: additionalProperties:",
-            "concepts/bad-empty.md: error: frontmatter schema violation: properties/tags/minItems:",
-            "concepts/bad-empty.md: error: frontmatter schema violation: properties/title/minLength:",
-            "concepts/bad-null.md: error: frontmatter schema violation: properties/tags/items/$ref/pattern:",
-            "concepts/bad-null.md: error: frontmatter schema violation: properties/title/type:",
-            "concepts/bad-scalar.md: error: frontmatter schema violation: properties/tags/type:",
-            "concepts/bad-scalar.md: error: frontmatter schema violation: required:",
+            "concepts/bad-empty.md:5: error: frontmatter schema violation: additionalProperties:",
+            "concepts/bad-empty.md:4: error: frontmatter schema violation: properties/tags/minItems:",
+            "concepts/bad-empty.md:3: error: frontmatter schema violation: properties/title/minLength:",
+            "concepts/bad-null.md:5: error: frontmatter schema violation: properties/tags/items/$ref/pattern:",
+            "concepts/bad-null.md:3: error: frontmatter schema violation: properties/title/type:",
+            "concepts/bad-scalar.md:3: error: frontmatter schema violation: properties/tags/type:",
+            "concepts/bad-scalar.md:1: error: frontmatter schema violation: required:",
         ],
     );
     assert!(
@@ -1569,8 +1638,8 @@ fn frontmatter_schema_violation_exits_1_with_concept_schema_and_keyword_paths() 
     assert_conformance_errors(
         &non_matching_out,
         &[
-            "concepts/bad-yaml.md: error: invalid YAML frontmatter: frontmatter:",
-            "concepts/dup.md: error: duplicate frontmatter keys: frontmatter:",
+            "concepts/bad-yaml.md:3: error: invalid YAML frontmatter: frontmatter:",
+            "concepts/dup.md:3: error: duplicate frontmatter keys: frontmatter:",
         ],
     );
     assert!(
@@ -1615,14 +1684,14 @@ custom_tag: !custom hello
     assert_conformance_errors(
         &output,
         &[
-            "concepts/unrepresentable.md: error: unrepresentable YAML frontmatter value: frontmatter:",
-            "concepts/unrepresentable.md: error: unrepresentable YAML frontmatter value: pos_inf:",
-            "concepts/unrepresentable.md: error: unrepresentable YAML frontmatter value: neg_inf:",
-            "concepts/unrepresentable.md: error: unrepresentable YAML frontmatter value: ratio:",
-            "concepts/unrepresentable.md: error: unrepresentable YAML frontmatter value: nested:",
-            "concepts/unrepresentable.md: error: unrepresentable YAML frontmatter value: nested.items[1]:",
-            "concepts/unrepresentable.md: error: unrepresentable YAML frontmatter value: bad_ts:",
-            "concepts/unrepresentable.md: error: unrepresentable YAML frontmatter value: custom_tag:",
+            "concepts/unrepresentable.md:3: error: unrepresentable YAML frontmatter value: frontmatter:",
+            "concepts/unrepresentable.md:4: error: unrepresentable YAML frontmatter value: pos_inf:",
+            "concepts/unrepresentable.md:5: error: unrepresentable YAML frontmatter value: neg_inf:",
+            "concepts/unrepresentable.md:6: error: unrepresentable YAML frontmatter value: ratio:",
+            "concepts/unrepresentable.md:8: error: unrepresentable YAML frontmatter value: nested:",
+            "concepts/unrepresentable.md:11: error: unrepresentable YAML frontmatter value: nested.items[1]:",
+            "concepts/unrepresentable.md:12: error: unrepresentable YAML frontmatter value: bad_ts:",
+            "concepts/unrepresentable.md:13: error: unrepresentable YAML frontmatter value: custom_tag:",
         ],
     );
     let lines: Vec<&str> = output.stdout.lines().collect();
@@ -1657,7 +1726,7 @@ fn invalid_json_schema_file_exits_1_while_valid_schemas_continue_validating() {
     let single_out = assert_explicit_matches_omitted(&single_dir);
     assert_conformance_errors(
         &single_out,
-        &[".schema/broken.json: error: invalid JSON schema file: json:"],
+        &[".schema/broken.json:1: error: invalid JSON schema file: json:"],
     );
 
     // 2. Invalid JSON schema alongside a valid schema: valid schema continues validating.
@@ -1675,8 +1744,8 @@ fn invalid_json_schema_file_exits_1_while_valid_schemas_continue_validating() {
     assert_conformance_errors(
         &mixed_out,
         &[
-            ".schema/broken.json: error: invalid JSON schema file: json:",
-            "concepts/actor.md: error: frontmatter schema violation: required:",
+            ".schema/broken.json:1: error: invalid JSON schema file: json:",
+            "concepts/actor.md:1: error: frontmatter schema violation: required:",
         ],
     );
     assert!(mixed_out.stdout.contains(".schema/actor.json"));
@@ -1735,14 +1804,14 @@ fn invalid_draft_2020_12_schema_exits_1_without_validating_its_type() {
     assert_conformance_errors(
         &output,
         &[
-            ".schema/a-draft07.json: error: invalid Draft 2020-12 schema: $schema:",
-            ".schema/b-custom-meta.json: error: invalid Draft 2020-12 schema: $schema:",
-            ".schema/c-non-object-root.json: error: invalid Draft 2020-12 schema: schema:",
-            ".schema/d-bad-type.json: error: invalid Draft 2020-12 schema: type:",
-            ".schema/e-bad-required.json: error: invalid Draft 2020-12 schema: required:",
-            ".schema/f-bad-regex.json: error: invalid Draft 2020-12 schema: pattern:",
-            ".schema/g-bad-local-ref.json: error: invalid Draft 2020-12 schema:",
-            "concepts/actor.md: error: frontmatter schema violation: required:",
+            ".schema/a-draft07.json:1: error: invalid Draft 2020-12 schema: $schema:",
+            ".schema/b-custom-meta.json:1: error: invalid Draft 2020-12 schema: $schema:",
+            ".schema/c-non-object-root.json:1: error: invalid Draft 2020-12 schema: schema:",
+            ".schema/d-bad-type.json:1: error: invalid Draft 2020-12 schema: type:",
+            ".schema/e-bad-required.json:1: error: invalid Draft 2020-12 schema: required:",
+            ".schema/f-bad-regex.json:1: error: invalid Draft 2020-12 schema: pattern:",
+            ".schema/g-bad-local-ref.json:1: error: invalid Draft 2020-12 schema:",
+            "concepts/actor.md:1: error: frontmatter schema violation: required:",
         ],
     );
     assert!(!output.stdout.contains("concepts/draft7.md"));
@@ -1784,12 +1853,12 @@ fn schema_missing_or_invalid_x_okf_type_exits_1() {
     assert_conformance_errors(
         &output,
         &[
-            ".schema/a-missing.json: error: schema missing or invalid x-okf-type: x-okf-type:",
-            ".schema/b-empty.json: error: schema missing or invalid x-okf-type: x-okf-type:",
-            ".schema/c-blank.json: error: schema missing or invalid x-okf-type: x-okf-type:",
-            ".schema/d-number.json: error: schema missing or invalid x-okf-type: x-okf-type:",
-            ".schema/e-null.json: error: schema missing or invalid x-okf-type: x-okf-type:",
-            ".schema/f-boolean.json: error: schema missing or invalid x-okf-type: x-okf-type:",
+            ".schema/a-missing.json:1: error: schema missing or invalid x-okf-type: x-okf-type:",
+            ".schema/b-empty.json:1: error: schema missing or invalid x-okf-type: x-okf-type:",
+            ".schema/c-blank.json:1: error: schema missing or invalid x-okf-type: x-okf-type:",
+            ".schema/d-number.json:1: error: schema missing or invalid x-okf-type: x-okf-type:",
+            ".schema/e-null.json:1: error: schema missing or invalid x-okf-type: x-okf-type:",
+            ".schema/f-boolean.json:1: error: schema missing or invalid x-okf-type: x-okf-type:",
         ],
     );
 }
@@ -1836,8 +1905,8 @@ fn duplicate_schema_x_okf_type_exits_1_naming_duplicate_and_conflicting_file() {
     assert_conformance_errors(
         &output,
         &[
-            ".schema/b-metric.json: error: duplicate schema x-okf-type: x-okf-type:",
-            "concepts/actor.md: error: frontmatter schema violation: required:",
+            ".schema/b-metric.json:1: error: duplicate schema x-okf-type: x-okf-type:",
+            "concepts/actor.md:1: error: frontmatter schema violation: required:",
         ],
     );
     let lines: Vec<&str> = output.stdout.lines().collect();
@@ -1909,16 +1978,16 @@ fn schema_with_external_or_out_of_bundle_ref_exits_1_without_network_access() {
     );
 
     let mut expected_prefixes = vec![
-        ".schema/a-http-local.json: error: schema with external or out-of-bundle $ref: $ref:",
-        ".schema/b-https.json: error: schema with external or out-of-bundle $ref: $ref:",
-        ".schema/c-file-url.json: error: schema with external or out-of-bundle $ref: properties/x/$ref:",
-        ".schema/d-escape-root.json: error: schema with external or out-of-bundle $ref: properties/x/$ref:",
-        ".schema/e-outside-schema-dir.json: error: schema with external or out-of-bundle $ref: properties/x/$ref:",
-        ".schema/f-unused-def-http.json: error: schema with external or out-of-bundle $ref: $defs/evil/$ref:",
+        ".schema/a-http-local.json:1: error: schema with external or out-of-bundle $ref: $ref:",
+        ".schema/b-https.json:1: error: schema with external or out-of-bundle $ref: $ref:",
+        ".schema/c-file-url.json:1: error: schema with external or out-of-bundle $ref: properties/x/$ref:",
+        ".schema/d-escape-root.json:1: error: schema with external or out-of-bundle $ref: properties/x/$ref:",
+        ".schema/e-outside-schema-dir.json:1: error: schema with external or out-of-bundle $ref: properties/x/$ref:",
+        ".schema/f-unused-def-http.json:1: error: schema with external or out-of-bundle $ref: $defs/evil/$ref:",
     ];
     #[cfg(unix)]
     expected_prefixes.push(
-        ".schema/g-ext-symlink-ref.json: error: schema with external or out-of-bundle $ref: properties/x/$ref:",
+        ".schema/g-ext-symlink-ref.json:1: error: schema with external or out-of-bundle $ref: properties/x/$ref:",
     );
 
     let output = assert_explicit_matches_omitted(&bundle_dir);
@@ -1962,11 +2031,11 @@ fn schema_errors_coexisting_with_okf_warnings_exit_1_while_valid_schema_with_war
     assert_warnings_only(
         &warn_only_out,
         &[
-            "README.md: warning: non-concept .md file: frontmatter:",
-            "concepts/empty-type.md: warning: non-concept .md file: type:",
-            "concepts/metric.md: warning: unknown vocabulary value: status:",
-            "concepts/metric.md: warning: malformed timestamp: stale_after:",
-            "concepts/missing-type.md: warning: non-concept .md file: type:",
+            "README.md:1: warning: non-concept .md file: frontmatter:",
+            "concepts/empty-type.md:2: warning: non-concept .md file: type:",
+            "concepts/metric.md:4: warning: unknown vocabulary value: status:",
+            "concepts/metric.md:5: warning: malformed timestamp: stale_after:",
+            "concepts/missing-type.md:1: warning: non-concept .md file: type:",
         ],
     );
 
@@ -1992,12 +2061,12 @@ fn schema_errors_coexisting_with_okf_warnings_exit_1_while_valid_schema_with_war
     assert_errors_and_warnings(
         &mixed_out,
         &[
-            ".schema/broken.json: error: invalid JSON schema file: json:",
-            "README.md: warning: non-concept .md file: frontmatter:",
-            "concepts/metric.md: warning: unknown vocabulary value: status:",
-            "concepts/metric.md: warning: malformed timestamp: stale_after:",
-            "concepts/metric.md: error: frontmatter schema violation: required:",
-            "concepts/unrep.md: error: unrepresentable YAML frontmatter value: score:",
+            ".schema/broken.json:1: error: invalid JSON schema file: json:",
+            "README.md:1: warning: non-concept .md file: frontmatter:",
+            "concepts/metric.md:3: warning: unknown vocabulary value: status:",
+            "concepts/metric.md:4: warning: malformed timestamp: stale_after:",
+            "concepts/metric.md:1: error: frontmatter schema violation: required:",
+            "concepts/unrep.md:4: error: unrepresentable YAML frontmatter value: score:",
         ],
     );
     assert!(mixed_out.stdout.contains(".schema/metric.json"));
@@ -2162,10 +2231,10 @@ fn read_only_and_repeatable_execution_with_schema_leaves_bundle_unchanged() {
     assert_errors_and_warnings(
         &first_mixed,
         &[
-            ".schema/broken.json: error: invalid JSON schema file: json:",
-            "README.md: warning: non-concept .md file: frontmatter:",
-            "concepts/metric.md: error: frontmatter schema violation: required:",
-            "concepts/unrep.md: error: unrepresentable YAML frontmatter value: ratio:",
+            ".schema/broken.json:1: error: invalid JSON schema file: json:",
+            "README.md:1: warning: non-concept .md file: frontmatter:",
+            "concepts/metric.md:1: error: frontmatter schema violation: required:",
+            "concepts/unrep.md:4: error: unrepresentable YAML frontmatter value: ratio:",
         ],
     );
     assert_eq!(first_mixed.code, second_mixed.code);
@@ -2282,9 +2351,9 @@ See [Alpha](../concepts/alpha.md).
     assert_conformance_errors(
         &validate_with,
         &[
-            ".schema/broken.json: error: invalid JSON schema file: json:",
-            "concepts/alpha.md: error: frontmatter schema violation: required:",
-            "concepts/beta.md: error: frontmatter schema violation: required:",
+            ".schema/broken.json:1: error: invalid JSON schema file: json:",
+            "concepts/alpha.md:1: error: frontmatter schema violation: required:",
+            "concepts/beta.md:1: error: frontmatter schema violation: required:",
         ],
     );
 
@@ -2351,17 +2420,17 @@ See [Alpha](../concepts/alpha.md).
     assert!(
         deadlinks_out
             .stdout
-            .contains("concepts/alpha.md: resource: /.schema/concept.json")
+            .contains("concepts/alpha.md:5: resource: /.schema/concept.json")
     );
     assert!(
         deadlinks_out
             .stdout
-            .contains("concepts/alpha.md: markdown link: ../.schema/concept.json")
+            .contains("concepts/alpha.md:14: markdown link: ../.schema/concept.json")
     );
     assert!(
         deadlinks_out
             .stdout
-            .contains("concepts/alpha.md: markdown link: ../.schema/")
+            .contains("concepts/alpha.md:14: markdown link: ../.schema/")
     );
 
     let format_check_out = run_okfq(
@@ -2420,4 +2489,403 @@ See [Alpha](../concepts/alpha.md).
         after_with_schema, before_with_schema,
         "all read-only commands must leave the bundle with .schema/ unchanged"
     );
+}
+
+#[test]
+fn reports_exact_path_line_text_without_column_for_key_paths_duplicates_crlf_and_unclosed() {
+    let temp = TempDir::new("validate-exact-positions");
+    let bundle_dir = temp.child("docs");
+
+    write_file(
+        &bundle_dir.join("concepts/crlf-fields.md"),
+        "---\r\ntype: Concept\r\nsources:\r\n  - title: Missing Resource\r\nstatus: archived\r\n---\r\n",
+    );
+    write_file(
+        &bundle_dir.join("concepts/dup.md"),
+        "---\ntype: Concept\ntitle: First\ntype: Second\n---\n",
+    );
+    write_file(
+        &bundle_dir.join("concepts/unclosed.md"),
+        "---\ntype: Concept\n",
+    );
+
+    let output = assert_explicit_matches_omitted(&bundle_dir);
+    assert_eq!(output.code, Some(1));
+    assert_eq!(
+        output.stderr,
+        "okfq validate: 1 concepts, 2 errors, 2 warnings\n"
+    );
+    let actual: Vec<&str> = output.stdout.lines().collect();
+    assert_eq!(
+        actual,
+        vec![
+            "concepts/crlf-fields.md:4: warning: missing required entry key: sources[0].resource: missing required key `sources[0].resource`",
+            "concepts/crlf-fields.md:5: warning: unknown vocabulary value: status: unknown status value \"archived\" (expected one of: draft, stable, deprecated)",
+            "concepts/dup.md:4: error: duplicate frontmatter keys: frontmatter: duplicate key in YAML frontmatter: duplicated key \"type\" (first defined on line 2)",
+            "concepts/unclosed.md:1: error: invalid YAML frontmatter: frontmatter: unclosed frontmatter block: missing closing `---` line",
+        ]
+    );
+}
+
+#[test]
+fn positional_bundle_matches_explicit_bundle_and_rejects_conflict_with_two_line_diagnostic() {
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    assert_eq!(
+        assert_no_findings(&run_okfq(["validate", "docs"], Some(&repo_root))),
+        29
+    );
+
+    let temp = TempDir::new("validate-positional-bundle");
+    let bundle_dir = temp.child("bundle");
+    write_file(&bundle_dir.join("README.md"), "# Non-concept\n");
+    write_file(&bundle_dir.join("dup.md"), "---\ntype: A\ntype: B\n---\n");
+
+    let explicit = run_validate_bundle(&bundle_dir);
+    let positional = run_okfq([OsStr::new("validate"), bundle_dir.as_os_str()], None);
+    assert_eq!(positional.code, explicit.code);
+    assert_eq!(positional.stdout, explicit.stdout);
+    assert_eq!(positional.stderr, explicit.stderr);
+
+    // Passing both `--bundle` and positional `<bundle>` exits 2 with a two-line usage diagnostic.
+    for args in [
+        vec![
+            OsStr::new("validate"),
+            OsStr::new("--bundle"),
+            bundle_dir.as_os_str(),
+            bundle_dir.as_os_str(),
+        ],
+        vec![
+            OsStr::new("validate"),
+            bundle_dir.as_os_str(),
+            OsStr::new("--bundle"),
+            bundle_dir.as_os_str(),
+        ],
+    ] {
+        let conflict = run_okfq(args, None);
+        assert_operational_error(
+            &conflict,
+            &[
+                "cannot specify both --bundle",
+                "Run 'okfq help' for the full synopsis, or 'okfq help <subcommand>' for details.",
+            ],
+        );
+        assert_eq!(conflict.stderr.lines().count(), 2);
+    }
+}
+
+#[test]
+fn strict_fails_on_warnings_only_passes_on_clean_and_quiet_suppresses_summary_only() {
+    let temp = TempDir::new("validate-strict-and-quiet");
+    let clean_dir = temp.child("clean");
+    let warn_dir = temp.child("warnings-only");
+    let err_dir = temp.child("errors-only");
+
+    write_file(
+        &clean_dir.join("concepts/ok.md"),
+        "---\ntype: Concept\ntitle: Clean\n---\n\n# Clean\n",
+    );
+    write_file(
+        &warn_dir.join("concepts/warn.md"),
+        "---\ntype: Concept\ntitle: Warn\nstatus: archived\n---\n\n# Warn\n",
+    );
+    write_file(&warn_dir.join("README.md"), "# Plain non-concept\n");
+    write_file(
+        &err_dir.join("concepts/bad.md"),
+        "---\ntype: [unclosed\n---\n",
+    );
+
+    // 1. Clean bundle with `--strict` exits 0 and includes `(--strict: warnings fail)`.
+    let clean_strict = run_okfq(
+        [
+            OsStr::new("validate"),
+            OsStr::new("--strict"),
+            clean_dir.as_os_str(),
+        ],
+        None,
+    );
+    assert_eq!(clean_strict.code, Some(0));
+    assert!(clean_strict.stdout.is_empty());
+    assert_eq!(
+        clean_strict.stderr,
+        "okfq validate: 1 concepts, 0 errors, 0 warnings (--strict: warnings fail)\n"
+    );
+
+    // 2. Warnings-only bundle exits 0 without `--strict`, exits 1 with `--strict`.
+    let warn_default = run_validate_bundle(&warn_dir);
+    assert_eq!(warn_default.code, Some(0));
+    assert_eq!(
+        warn_default.stderr,
+        "okfq validate: 1 concepts, 0 errors, 2 warnings\n"
+    );
+    assert!(
+        warn_default
+            .stdout
+            .contains("README.md:1: warning: non-concept .md file:")
+    );
+    assert!(
+        warn_default
+            .stdout
+            .contains("concepts/warn.md:4: warning: unknown vocabulary value: status:")
+    );
+
+    let warn_strict = run_okfq(
+        [
+            OsStr::new("validate"),
+            warn_dir.as_os_str(),
+            OsStr::new("--strict"),
+        ],
+        None,
+    );
+    assert_eq!(warn_strict.code, Some(1));
+    assert_eq!(warn_strict.stdout, warn_default.stdout);
+    assert_eq!(
+        warn_strict.stderr,
+        "okfq validate: 1 concepts, 0 errors, 2 warnings (--strict: warnings fail)\n"
+    );
+
+    // 3. `--strict` with errors still exits 1 and states `(--strict: warnings fail)`.
+    let err_strict = run_okfq(
+        [
+            OsStr::new("validate"),
+            OsStr::new("--strict"),
+            OsStr::new("--bundle"),
+            err_dir.as_os_str(),
+        ],
+        None,
+    );
+    assert_eq!(err_strict.code, Some(1));
+    assert!(
+        err_strict
+            .stdout
+            .contains("concepts/bad.md:3: error: invalid YAML frontmatter:")
+    );
+    assert_eq!(
+        err_strict.stderr,
+        "okfq validate: 0 concepts, 1 errors, 0 warnings (--strict: warnings fail)\n"
+    );
+
+    // 4. `--quiet` suppresses the summary on clean, warnings-only (both normal and `--strict`),
+    //    and error bundles while preserving stdout findings and never suppressing exit-2 errors.
+    let clean_quiet = run_okfq(
+        [
+            OsStr::new("validate"),
+            OsStr::new("--strict"),
+            OsStr::new("--quiet"),
+            clean_dir.as_os_str(),
+        ],
+        None,
+    );
+    assert_eq!(clean_quiet.code, Some(0));
+    assert!(clean_quiet.stdout.is_empty());
+    assert!(clean_quiet.stderr.is_empty());
+
+    let warn_strict_quiet = run_okfq(
+        [
+            OsStr::new("validate"),
+            OsStr::new("--quiet"),
+            OsStr::new("--strict"),
+            warn_dir.as_os_str(),
+        ],
+        None,
+    );
+    assert_eq!(warn_strict_quiet.code, Some(1));
+    assert_eq!(warn_strict_quiet.stdout, warn_default.stdout);
+    assert!(warn_strict_quiet.stderr.is_empty());
+
+    let err_quiet = run_okfq(
+        [
+            OsStr::new("validate"),
+            err_dir.as_os_str(),
+            OsStr::new("--quiet"),
+        ],
+        None,
+    );
+    assert_eq!(err_quiet.code, Some(1));
+    assert_eq!(err_quiet.stdout, err_strict.stdout);
+    assert!(err_quiet.stderr.is_empty());
+
+    let missing = temp.child("no-such");
+    let missing_quiet = run_okfq(
+        [
+            OsStr::new("validate"),
+            OsStr::new("--strict"),
+            OsStr::new("--quiet"),
+            missing.as_os_str(),
+        ],
+        None,
+    );
+    assert_operational_error(
+        &missing_quiet,
+        &["error:", "--bundle path", &missing.display().to_string()],
+    );
+    assert!(!missing_quiet.stderr.contains("okfq validate:"));
+}
+
+#[test]
+fn format_json_fixture_round_trips_counts_and_emits_structured_errors() {
+    let temp = TempDir::new("validate-json-fixture");
+    let clean_dir = temp.child("clean");
+    write_file(
+        &clean_dir.join("ok.md"),
+        "---\ntype: Concept\ntitle: Clean\n---\n\n# Clean\n",
+    );
+    let clean_canonical = std::fs::canonicalize(&clean_dir).expect("clean bundle canonicalizes");
+
+    // 1. Clean bundle: status = "ok", findings = [], exit 0.
+    let clean_json = run_okfq(
+        [
+            OsStr::new("validate"),
+            clean_dir.as_os_str(),
+            OsStr::new("--format"),
+            OsStr::new("json"),
+        ],
+        None,
+    );
+    assert_eq!(clean_json.code, Some(0));
+    assert_eq!(
+        clean_json.stderr,
+        "okfq validate: 1 concepts, 0 errors, 0 warnings\n"
+    );
+    assert!(clean_json.stdout.ends_with('\n') && !clean_json.stdout.contains('\r'));
+    assert_eq!(clean_json.stdout.lines().count(), 1);
+    let clean_val: serde_json::Value =
+        serde_json::from_str(&clean_json.stdout).expect("valid validate JSON");
+    assert_eq!(clean_val.as_object().expect("object").len(), 5);
+    assert_eq!(clean_val["schema"], 1);
+    assert_eq!(clean_val["command"], "validate");
+    assert_eq!(
+        clean_val["bundle"],
+        clean_canonical.to_string_lossy().as_ref()
+    );
+    assert_eq!(clean_val["status"], "ok");
+    assert_eq!(clean_val["findings"].as_array().expect("array").len(), 0);
+
+    // 2. Warnings-only: non-strict -> exit 0 & status "ok"; --strict -> exit 1 & status "findings".
+    let warn_dir = temp.child("warn");
+    write_file(&warn_dir.join("README.md"), "# Non-concept\n");
+    write_file(
+        &warn_dir.join("bad-ts.md"),
+        "---\ntype: Concept\nstale_after: not-a-date\n---\n\nBody.\n",
+    );
+    let warn_text = run_okfq([OsStr::new("validate"), warn_dir.as_os_str()], None);
+    let warn_json = run_okfq(
+        [
+            OsStr::new("validate"),
+            warn_dir.as_os_str(),
+            OsStr::new("--format=json"),
+        ],
+        None,
+    );
+    assert_eq!(warn_text.code, Some(0));
+    assert_eq!(warn_json.code, Some(0));
+    let warn_val: serde_json::Value =
+        serde_json::from_str(&warn_json.stdout).expect("valid warnings JSON");
+    assert_eq!(warn_val["status"], "ok");
+    let warn_findings = warn_val["findings"].as_array().expect("findings array");
+    assert_eq!(warn_findings.len(), warn_text.stdout.lines().count());
+    assert_eq!(warn_findings.len(), 2);
+    for finding in warn_findings {
+        let obj = finding.as_object().expect("finding object");
+        assert_eq!(obj.len(), 7);
+        assert!(obj["path"].is_string());
+        assert!(obj["line"].as_u64().expect("line int") >= 1);
+        assert!(obj["column"].as_u64().expect("column int") >= 1);
+        assert_eq!(obj["severity"], "warning");
+        assert!(obj["rule"].is_string());
+        assert!(obj["message"].is_string());
+        assert!(obj["detail"].is_string());
+    }
+
+    let strict_json = run_okfq(
+        [
+            OsStr::new("validate"),
+            OsStr::new("--strict"),
+            OsStr::new("--format"),
+            OsStr::new("json"),
+            warn_dir.as_os_str(),
+        ],
+        None,
+    );
+    assert_eq!(strict_json.code, Some(1));
+    assert_eq!(
+        strict_json.stderr,
+        "okfq validate: 1 concepts, 0 errors, 2 warnings (--strict: warnings fail)\n"
+    );
+    let strict_val: serde_json::Value =
+        serde_json::from_str(&strict_json.stdout).expect("valid strict JSON");
+    assert_eq!(strict_val["status"], "findings");
+    assert_eq!(
+        strict_val["findings"].as_array().expect("findings").len(),
+        warn_findings.len()
+    );
+
+    // 3. Mixed errors + warnings + `--quiet`.
+    let mixed_dir = temp.child("mixed");
+    write_file(&mixed_dir.join("README.md"), "# Warning\n");
+    write_file(&mixed_dir.join("broken.md"), "---\ntype: Concept\n");
+    let mixed_text = run_okfq([OsStr::new("validate"), mixed_dir.as_os_str()], None);
+    let mixed_json = run_okfq(
+        [
+            OsStr::new("validate"),
+            mixed_dir.as_os_str(),
+            OsStr::new("--format"),
+            OsStr::new("json"),
+            OsStr::new("--quiet"),
+        ],
+        None,
+    );
+    assert_eq!(mixed_text.code, Some(1));
+    assert_eq!(mixed_json.code, Some(1));
+    assert!(mixed_json.stderr.is_empty());
+    let mixed_val: serde_json::Value =
+        serde_json::from_str(&mixed_json.stdout).expect("valid mixed JSON");
+    assert_eq!(mixed_val["status"], "findings");
+    assert_eq!(
+        mixed_val["findings"].as_array().expect("findings").len(),
+        mixed_text.stdout.lines().count()
+    );
+
+    // 4. Structured stderr JSON errors for missing path & usage error, plus invalid `--format yaml`.
+    let missing = temp.child("missing");
+    let missing_json = run_okfq(
+        [
+            OsStr::new("validate"),
+            OsStr::new("--format"),
+            OsStr::new("json"),
+            missing.as_os_str(),
+        ],
+        None,
+    );
+    assert_eq!(missing_json.code, Some(2));
+    assert!(missing_json.stdout.is_empty());
+    assert_eq!(missing_json.stderr.lines().count(), 1);
+    let err_val: serde_json::Value =
+        serde_json::from_str(&missing_json.stderr).expect("valid JSON error");
+    assert_eq!(err_val["schema"], 1);
+    assert_eq!(err_val["command"], "validate");
+    assert_eq!(err_val["status"], "error");
+    assert_eq!(err_val["error"]["kind"], "bundle_not_found");
+    assert_eq!(err_val["error"]["path"], missing.to_string_lossy().as_ref());
+
+    let usage_json = run_okfq(["validate", "--unknown", "--format", "json"], None);
+    assert_eq!(usage_json.code, Some(2));
+    assert!(usage_json.stdout.is_empty());
+    let usage_val: serde_json::Value =
+        serde_json::from_str(&usage_json.stderr).expect("valid JSON usage error");
+    assert_eq!(usage_val["schema"], 1);
+    assert_eq!(usage_val["command"], "validate");
+    assert_eq!(usage_val["status"], "error");
+    assert_eq!(usage_val["error"]["kind"], "usage");
+
+    let bad_fmt = run_okfq(
+        [
+            OsStr::new("validate"),
+            clean_dir.as_os_str(),
+            OsStr::new("--format"),
+            OsStr::new("yaml"),
+        ],
+        None,
+    );
+    assert_operational_error(&bad_fmt, &["invalid --format value 'yaml'", "okfq help"]);
+    assert_eq!(bad_fmt.stderr.lines().count(), 2);
 }

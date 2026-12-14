@@ -6,9 +6,46 @@ use pulldown_cmark::{Event, LinkType, Options, Parser, Tag};
 
 use crate::core::bundle::{has_dot_path_segment, is_reserved_filename};
 use crate::core::frontmatter::{
-    FrontmatterSplit, YamlMapping, YamlValue, is_concept_frontmatter, parse_frontmatter_yaml,
-    split_frontmatter,
+    FrontmatterSplit, SourcePosition, YamlMapping, YamlValue, is_concept_frontmatter,
+    parse_frontmatter_yaml_with_line_offset, split_frontmatter,
 };
+
+/// Maps UTF-8 byte offsets in a text slice to 1-based `(line, column)` positions, where both LF
+/// (`\n`) and CRLF (`\r\n`) end one line and `column` counts Unicode scalar values from the start
+/// of the line.
+pub(crate) struct LineOffsetIndex<'a> {
+    source: &'a str,
+    line_starts: Vec<usize>,
+}
+
+impl<'a> LineOffsetIndex<'a> {
+    pub(crate) fn new(source: &'a str) -> Self {
+        let mut line_starts = vec![0];
+        for (idx, byte) in source.bytes().enumerate() {
+            if byte == b'\n' {
+                line_starts.push(idx.saturating_add(1));
+            }
+        }
+        Self {
+            source,
+            line_starts,
+        }
+    }
+
+    pub(crate) fn position_of(&self, byte_offset: usize, line_offset: usize) -> SourcePosition {
+        let clamped = byte_offset.min(self.source.len());
+        let line_idx = self
+            .line_starts
+            .partition_point(|&start| start <= clamped)
+            .saturating_sub(1);
+        let line_start = self.line_starts.get(line_idx).copied().unwrap_or(0);
+        let prefix = self.source.get(line_start..clamped).unwrap_or("");
+        SourcePosition::new(
+            line_idx.saturating_add(1).saturating_add(line_offset),
+            prefix.chars().count().saturating_add(1),
+        )
+    }
+}
 
 /// Kind of reference extracted from an in-bundle OKF Markdown document (`SPEC.md` Section 6.1, Section 6.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -58,20 +95,33 @@ pub struct ExtractedReference {
     pub kind: ReferenceKind,
     /// Unmodified target value as written in the Markdown link or frontmatter field.
     pub target: String,
+    /// 1-based line number from the beginning of the file (including frontmatter).
+    pub line: usize,
+    /// 1-based column counting Unicode scalar values from the start of the line.
+    pub column: usize,
 }
 
 /// Extracts CommonMark inline and reference-style Markdown links from `markdown_body`.
 ///
 /// Enables CommonMark with GFM tables and footnotes (`SPEC.md` Section 4.2) while excluding code spans,
 /// fenced and indented code blocks, email autolinks, and non-OKF syntaxes such as `[[wikilinks]]`
-/// (`SPEC.md` Section 6.1).
+/// (`SPEC.md` Section 6.1). Returned `line` and `column` values are 1-based relative to
+/// `markdown_body`.
 #[must_use]
 pub fn extract_markdown_links(markdown_body: &str) -> Vec<ExtractedReference> {
+    extract_markdown_links_with_line_offset(markdown_body, 0)
+}
+
+fn extract_markdown_links_with_line_offset(
+    markdown_body: &str,
+    line_offset: usize,
+) -> Vec<ExtractedReference> {
     let options = Options::ENABLE_TABLES | Options::ENABLE_FOOTNOTES;
-    let parser = Parser::new_ext(markdown_body, options);
+    let index = LineOffsetIndex::new(markdown_body);
+    let parser = Parser::new_ext(markdown_body, options).into_offset_iter();
     let mut references = Vec::new();
 
-    for event in parser {
+    for (event, range) in parser {
         if let Event::Start(Tag::Link {
             link_type:
                 LinkType::Inline | LinkType::Reference | LinkType::Collapsed | LinkType::Shortcut,
@@ -79,9 +129,12 @@ pub fn extract_markdown_links(markdown_body: &str) -> Vec<ExtractedReference> {
             ..
         }) = event
         {
+            let pos = index.position_of(range.start, line_offset);
             references.push(ExtractedReference {
                 kind: ReferenceKind::MarkdownLink,
                 target: dest_url.into_string(),
+                line: pos.line,
+                column: pos.column,
             });
         }
     }
@@ -100,9 +153,14 @@ pub fn extract_okf_path_fields(frontmatter: &YamlMapping) -> Vec<ExtractedRefere
     let mut references = Vec::new();
 
     if let Some(target) = frontmatter.get_non_empty_str("resource") {
+        let pos = frontmatter
+            .key_position("resource")
+            .unwrap_or(SourcePosition::START);
         references.push(ExtractedReference {
             kind: ReferenceKind::Resource,
             target: target.to_owned(),
+            line: pos.line,
+            column: pos.column,
         });
     }
 
@@ -112,9 +170,14 @@ pub fn extract_okf_path_fields(frontmatter: &YamlMapping) -> Vec<ExtractedRefere
                 if let YamlValue::Mapping(entry) = item
                     && let Some(target) = entry.get_non_empty_str("resource")
                 {
+                    let pos = entry
+                        .key_position("resource")
+                        .unwrap_or(SourcePosition::START);
                     references.push(ExtractedReference {
                         kind: ReferenceKind::SourcesResource,
                         target: target.to_owned(),
+                        line: pos.line,
+                        column: pos.column,
                     });
                 }
             }
@@ -122,9 +185,14 @@ pub fn extract_okf_path_fields(frontmatter: &YamlMapping) -> Vec<ExtractedRefere
         Some(YamlValue::Mapping(entry)) => {
             // OKF v0.3 Section 11.2: list fields accept a single item as a one-item list.
             if let Some(target) = entry.get_non_empty_str("resource") {
+                let pos = entry
+                    .key_position("resource")
+                    .unwrap_or(SourcePosition::START);
                 references.push(ExtractedReference {
                     kind: ReferenceKind::SourcesResource,
                     target: target.to_owned(),
+                    line: pos.line,
+                    column: pos.column,
                 });
             }
         }
@@ -132,34 +200,54 @@ pub fn extract_okf_path_fields(frontmatter: &YamlMapping) -> Vec<ExtractedRefere
     }
 
     if let Some(target) = frontmatter.get_non_empty_str("computation") {
+        let pos = frontmatter
+            .key_position("computation")
+            .unwrap_or(SourcePosition::START);
         references.push(ExtractedReference {
             kind: ReferenceKind::Computation,
             target: target.to_owned(),
+            line: pos.line,
+            column: pos.column,
         });
     }
 
     if let Some(YamlValue::Mapping(executor)) = frontmatter.get("executor")
         && let Some(target) = executor.get_non_empty_str("resource")
     {
+        let pos = executor
+            .key_position("resource")
+            .unwrap_or(SourcePosition::START);
         references.push(ExtractedReference {
             kind: ReferenceKind::ExecutorResource,
             target: target.to_owned(),
+            line: pos.line,
+            column: pos.column,
         });
     }
 
     if let Some(YamlValue::Mapping(attester)) = frontmatter.get("attester")
         && let Some(target) = attester.get_non_empty_str("resource")
     {
+        let pos = attester
+            .key_position("resource")
+            .unwrap_or(SourcePosition::START);
         references.push(ExtractedReference {
             kind: ReferenceKind::AttesterResource,
             target: target.to_owned(),
+            line: pos.line,
+            column: pos.column,
         });
     }
 
     if let Some(target) = frontmatter.get_non_empty_str("superseded_by") {
+        let pos = frontmatter
+            .key_position("superseded_by")
+            .unwrap_or(SourcePosition::START);
         references.push(ExtractedReference {
             kind: ReferenceKind::SupersededBy,
             target: target.to_owned(),
+            line: pos.line,
+            column: pos.column,
         });
     }
 
@@ -168,22 +256,25 @@ pub fn extract_okf_path_fields(frontmatter: &YamlMapping) -> Vec<ExtractedRefere
 
 /// Extracts all OKF path fields (for valid concept `.md` files) and CommonMark Markdown links
 /// (for every in-bundle `.md` file, including reserved `index.md` / `log.md` and non-concept `.md`
-/// files) from a single UTF-8 Markdown document in deterministic order.
+/// files) from a single UTF-8 Markdown document in deterministic order, with 1-based file line and
+/// Unicode-scalar column positions.
 #[must_use]
 pub fn extract_document_references(source_path: &str, content: &str) -> Vec<ExtractedReference> {
     let mut references = Vec::new();
+    let split = split_frontmatter(content);
+    let body_line_offset = split.body_start_line().saturating_sub(1);
 
-    match split_frontmatter(content) {
+    match split {
         FrontmatterSplit::None { body } => {
-            references.extend(extract_markdown_links(body));
+            references.extend(extract_markdown_links_with_line_offset(body, 0));
         }
         FrontmatterSplit::Unclosed => {
             // Unclosed frontmatter is not valid concept frontmatter; scan content as Markdown body.
-            references.extend(extract_markdown_links(content));
+            references.extend(extract_markdown_links_with_line_offset(content, 0));
         }
         FrontmatterSplit::Closed { raw_yaml, body } => {
             if !is_reserved_filename(source_path) && !has_dot_path_segment(source_path) {
-                match parse_frontmatter_yaml(raw_yaml) {
+                match parse_frontmatter_yaml_with_line_offset(raw_yaml, 1) {
                     Ok(mapping) => {
                         if is_concept_frontmatter(&mapping) {
                             references.extend(extract_okf_path_fields(&mapping));
@@ -195,7 +286,10 @@ pub fn extract_document_references(source_path: &str, content: &str) -> Vec<Extr
                     }
                 }
             }
-            references.extend(extract_markdown_links(body));
+            references.extend(extract_markdown_links_with_line_offset(
+                body,
+                body_line_offset,
+            ));
         }
     }
 
@@ -299,30 +393,44 @@ superseded_by: ./v2.md
                 ExtractedReference {
                     kind: ReferenceKind::Resource,
                     target: "/assets/schema.sql".into(),
+                    line: 2,
+                    column: 1,
                 },
                 ExtractedReference {
                     kind: ReferenceKind::SourcesResource,
                     target: "../tables/orders.md".into(),
+                    line: 4,
+                    column: 5,
                 },
                 ExtractedReference {
                     kind: ReferenceKind::SourcesResource,
                     target: "all queries in BigQuery project X".into(),
+                    line: 7,
+                    column: 5,
                 },
                 ExtractedReference {
                     kind: ReferenceKind::Computation,
                     target: "./query.sql".into(),
+                    line: 8,
+                    column: 1,
                 },
                 ExtractedReference {
                     kind: ReferenceKind::ExecutorResource,
                     target: "/runners/duckdb.md".into(),
+                    line: 10,
+                    column: 3,
                 },
                 ExtractedReference {
                     kind: ReferenceKind::AttesterResource,
                     target: "/actors/auditor.md".into(),
+                    line: 12,
+                    column: 3,
                 },
                 ExtractedReference {
                     kind: ReferenceKind::SupersededBy,
                     target: "./v2.md".into(),
+                    line: 13,
+                    column: 1,
                 },
             ]
         );
@@ -339,6 +447,8 @@ sources:
             vec![ExtractedReference {
                 kind: ReferenceKind::SourcesResource,
                 target: "./single-source.md".into(),
+                line: 3,
+                column: 3,
             }]
         );
     }
@@ -359,6 +469,8 @@ See [body link](body.md).
                 vec![ExtractedReference {
                     kind: ReferenceKind::MarkdownLink,
                     target: "body.md".into(),
+                    line: 5,
+                    column: 5,
                 }]
             );
         }
@@ -376,6 +488,8 @@ See [note link](note.md).
             vec![ExtractedReference {
                 kind: ReferenceKind::MarkdownLink,
                 target: "note.md".into(),
+                line: 5,
+                column: 5,
             }]
         );
 
@@ -393,7 +507,81 @@ See [after bad fm](after.md).
             vec![ExtractedReference {
                 kind: ReferenceKind::MarkdownLink,
                 target: "after.md".into(),
+                line: 6,
+                column: 5,
             }]
+        );
+    }
+
+    #[test]
+    fn records_positions_for_two_links_on_same_line_multiline_frontmatter_crlf_and_fullwidth_text()
+    {
+        // Two links on the same line plus full-width CJK text before a link.
+        let doc = "\
+---
+type: Concept
+title: Positions
+sources:
+  - resource: ./missing-src.md
+---
+
+See [first](one.md) and [second](two.md).
+\u{65e5}\u{672c}\u{8a9e} [cjk](three.md)
+";
+        assert_eq!(
+            extract_document_references("concepts/pos.md", doc),
+            vec![
+                ExtractedReference {
+                    kind: ReferenceKind::SourcesResource,
+                    target: "./missing-src.md".into(),
+                    line: 5,
+                    column: 5,
+                },
+                ExtractedReference {
+                    kind: ReferenceKind::MarkdownLink,
+                    target: "one.md".into(),
+                    line: 8,
+                    column: 5,
+                },
+                ExtractedReference {
+                    kind: ReferenceKind::MarkdownLink,
+                    target: "two.md".into(),
+                    line: 8,
+                    column: 25,
+                },
+                ExtractedReference {
+                    kind: ReferenceKind::MarkdownLink,
+                    target: "three.md".into(),
+                    line: 9,
+                    column: 5,
+                },
+            ]
+        );
+
+        // CRLF file with multi-line frontmatter and full-width text before link.
+        let crlf_doc = "---\r\ntype: Concept\r\nresource: /missing.sql\r\n---\r\n\r\n\u{65e5}\u{672c}\u{8a9e} [a](a.md) and [b](b.md)\r\n";
+        assert_eq!(
+            extract_document_references("concepts/crlf.md", crlf_doc),
+            vec![
+                ExtractedReference {
+                    kind: ReferenceKind::Resource,
+                    target: "/missing.sql".into(),
+                    line: 3,
+                    column: 1,
+                },
+                ExtractedReference {
+                    kind: ReferenceKind::MarkdownLink,
+                    target: "a.md".into(),
+                    line: 6,
+                    column: 5,
+                },
+                ExtractedReference {
+                    kind: ReferenceKind::MarkdownLink,
+                    target: "b.md".into(),
+                    line: 6,
+                    column: 19,
+                },
+            ]
         );
     }
 }

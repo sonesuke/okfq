@@ -16,7 +16,10 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use okfq::{BundleRoot, INDEX_CACHE_SUBDIR, INDEX_METADATA_FILENAME, derive_bundle_key};
+use okfq::{
+    BundleRoot, CURRENT_TOKENIZER_SIGNATURE, INDEX_CACHE_SUBDIR, INDEX_METADATA_FILENAME,
+    INDEX_SCHEMA_VERSION, derive_bundle_key, is_utc_rfc3339_seconds,
+};
 
 use crate::common::{TempDir, create_dir, fingerprint_tree, write_file};
 #[cfg(unix)]
@@ -127,7 +130,12 @@ where
     }
 }
 
-fn assert_index_built(output: &CliOutput, expected_count: usize, expected_index_dir: &Path) {
+fn assert_index_written(
+    output: &CliOutput,
+    expected_count: usize,
+    expected_index_dir: &Path,
+    expected_state: &str,
+) {
     assert_eq!(
         output.code,
         Some(0),
@@ -135,9 +143,10 @@ fn assert_index_built(output: &CliOutput, expected_count: usize, expected_index_
         output.stdout,
         output.stderr
     );
-    assert!(
-        output.stderr.is_empty(),
-        "expected empty stderr on build success, got {:?}",
+    assert_eq!(
+        output.stderr,
+        format!("okfq index: {expected_count} concepts ({expected_state})\n"),
+        "expected exact stderr summary on build success, got {:?}",
         output.stderr
     );
     let noun = if expected_count == 1 {
@@ -154,6 +163,14 @@ fn assert_index_built(output: &CliOutput, expected_count: usize, expected_index_
     assert!(!output.stdout.contains('\r'));
 }
 
+fn assert_index_built(output: &CliOutput, expected_count: usize, expected_index_dir: &Path) {
+    assert_index_written(output, expected_count, expected_index_dir, "built");
+}
+
+fn assert_index_rebuilt(output: &CliOutput, expected_count: usize, expected_index_dir: &Path) {
+    assert_index_written(output, expected_count, expected_index_dir, "rebuilt");
+}
+
 fn assert_already_up_to_date(output: &CliOutput, expected_count: usize, expected_index_dir: &Path) {
     assert_eq!(
         output.code,
@@ -162,9 +179,10 @@ fn assert_already_up_to_date(output: &CliOutput, expected_count: usize, expected
         output.stdout,
         output.stderr
     );
-    assert!(
-        output.stderr.is_empty(),
-        "expected empty stderr on up-to-date success, got {:?}",
+    assert_eq!(
+        output.stderr,
+        format!("okfq index: {expected_count} concepts (up to date)\n"),
+        "expected exact stderr summary on up-to-date success, got {:?}",
         output.stderr
     );
     let noun = if expected_count == 1 {
@@ -392,7 +410,19 @@ fn invalid_usage_exits_2_for_explicit_and_omitted_bundle_without_panicking() {
             ],
             "extra",
         ),
-        (vec!["index".into(), "extra".into()], "extra"),
+        (
+            vec![
+                "index".into(),
+                bundle_str.clone(),
+                "--bundle".into(),
+                bundle_str.clone(),
+            ],
+            "cannot specify both --bundle",
+        ),
+        (
+            vec!["index".into(), bundle_str.clone(), "extra".into()],
+            "extra",
+        ),
         (vec!["index".into(), "--bundle".into()], "--bundle"),
         (
             vec!["index".into(), "--force".into(), "--bundle".into()],
@@ -441,8 +471,16 @@ fn invalid_usage_exits_2_for_explicit_and_omitted_bundle_without_panicking() {
             &["--bad-", "okfq help"],
         );
         assert_operational_error(
-            &run_okfq([OsStr::new("index"), raw_pos], Some(&bundle_dir), &cache),
+            &run_okfq(
+                [OsStr::new("index"), bundle_dir.as_os_str(), raw_pos],
+                Some(&bundle_dir),
+                &cache,
+            ),
             &["pos-", "okfq help"],
+        );
+        assert_operational_error(
+            &run_okfq([OsStr::new("index"), raw_bundle], Some(&bundle_dir), &cache),
+            &["--bundle path"],
         );
         assert_operational_error(
             &run_okfq(
@@ -528,7 +566,7 @@ fn empty_and_concept_free_bundles_build_0_concepts_skip_noop_and_force_rebuild()
             None,
             &cache,
         );
-        assert_index_built(&forced, 0, &expected_idx);
+        assert_index_rebuilt(&forced, 0, &expected_idx);
         assert_eq!(fingerprint_tree(bundle_dir), bundle_before);
     }
 }
@@ -698,7 +736,7 @@ fn japanese_english_and_mixed_concepts_build_noop_stale_rebuild_and_force_flows(
     }
 
     // --force from up to date rebuilds and rewrites from scratch.
-    assert_index_built(
+    assert_index_rebuilt(
         &run_okfq(
             [
                 OsStr::new("index"),
@@ -718,7 +756,7 @@ fn japanese_english_and_mixed_concepts_build_noop_stale_rebuild_and_force_flows(
         &mixed_bundle.join("en/tables.md"),
         "---\ntype: Concept\ntitle: Updated Table Layout\n---\n\n# Alignment\n\nUpdated token zirconium.\n",
     );
-    assert_index_built(
+    assert_index_rebuilt(
         &run_okfq(
             [
                 OsStr::new("index"),
@@ -758,14 +796,17 @@ fn japanese_english_and_mixed_concepts_build_noop_stale_rebuild_and_force_flows(
     );
     assert_eq!(search_new.code, Some(0));
     assert!(search_new.stdout.contains("en/tables.md:"));
-    assert!(search_new.stderr.is_empty());
+    assert_eq!(
+        search_new.stderr,
+        "okfq search: 1 results (index: up to date)\n"
+    );
 
     // Add concept -> stale -> --force rebuilds (4 concepts).
     write_file(
         &mixed_bundle.join("extra.md"),
         "---\ntype: Concept\ntitle: Extra Concept\n---\n\nAdditional content.\n",
     );
-    assert_index_built(
+    assert_index_rebuilt(
         &run_okfq(
             [
                 OsStr::new("index"),
@@ -782,7 +823,7 @@ fn japanese_english_and_mixed_concepts_build_noop_stale_rebuild_and_force_flows(
 
     // Remove concept -> stale -> default rebuilds (3 concepts).
     fs::remove_file(mixed_bundle.join("extra.md")).expect("extra.md removable");
-    assert_index_built(
+    assert_index_rebuilt(
         &run_okfq(
             [
                 OsStr::new("index"),
@@ -798,7 +839,7 @@ fn japanese_english_and_mixed_concepts_build_noop_stale_rebuild_and_force_flows(
 
     // Missing metadata file alongside Tantivy meta.json -> treated as stale and rebuilt cleanly.
     fs::remove_file(mixed_idx.join(INDEX_METADATA_FILENAME)).expect("meta removable");
-    assert_index_built(
+    assert_index_rebuilt(
         &run_okfq(
             [
                 OsStr::new("index"),
@@ -814,7 +855,7 @@ fn japanese_english_and_mixed_concepts_build_noop_stale_rebuild_and_force_flows(
 
     // Corrupt metadata JSON -> treated as stale and rebuilt cleanly.
     fs::write(mixed_idx.join(INDEX_METADATA_FILENAME), b"{broken json").expect("corrupt writable");
-    assert_index_built(
+    assert_index_rebuilt(
         &run_okfq(
             [
                 OsStr::new("index"),
@@ -834,7 +875,7 @@ fn japanese_english_and_mixed_concepts_build_noop_stale_rebuild_and_force_flows(
         b"{\"schema_version\":999,\"tokenizer_signature\":\"old\",\"documents\":[]}\n",
     )
     .expect("incompatible meta writable");
-    assert_index_built(
+    assert_index_rebuilt(
         &run_okfq(
             [
                 OsStr::new("index"),
@@ -900,7 +941,7 @@ fn omitted_bundle_matches_explicit_bundle_and_shares_exact_same_index_directory(
 
     // Omitted `--bundle` with `--force` from up to date -> rebuilds.
     let forced = run_okfq(["index", "--force"], Some(&bundle_dir), &cache);
-    assert_index_built(&forced, 3, &expected_idx);
+    assert_index_rebuilt(&forced, 3, &expected_idx);
 
     assert_eq!(fingerprint_tree(&bundle_dir), bundle_before);
 
@@ -910,7 +951,7 @@ fn omitted_bundle_matches_explicit_bundle_and_shares_exact_same_index_directory(
         "---\ntype: Concept\ntitle: Table Layout v2\n---\n\nRevised body.\n",
     );
     let rebuilt = run_okfq(["index"], Some(&bundle_dir), &cache);
-    assert_index_built(&rebuilt, 3, &expected_idx);
+    assert_index_rebuilt(&rebuilt, 3, &expected_idx);
 }
 
 // -----------------------------------------------------------------------------
@@ -1061,7 +1102,10 @@ fn excluded_targets_dot_paths_schema_external_symlinks_and_malformed_frontmatter
     );
     assert_eq!(valid_hit.code, Some(0));
     assert!(valid_hit.stdout.starts_with("valid-one.md: "));
-    assert!(valid_hit.stderr.is_empty());
+    assert_eq!(
+        valid_hit.stderr,
+        "okfq search: 1 results (index: up to date)\n"
+    );
 
     let valid_beta = run_okfq(
         [
@@ -1117,7 +1161,10 @@ fn excluded_targets_dot_paths_schema_external_symlinks_and_malformed_frontmatter
             "excluded target token {excluded_token:?} must not match, got {:?}",
             search_out.stdout
         );
-        assert!(search_out.stderr.is_empty());
+        assert_eq!(
+            search_out.stderr,
+            "okfq search: 0 results (index: up to date)\n"
+        );
     }
 }
 
@@ -1524,7 +1571,7 @@ fn distinct_bundles_do_not_collide_and_repository_docs_indexes_cleanly_read_only
         &cache,
     );
     assert_eq!(docs_first.code, Some(0));
-    assert!(docs_first.stderr.is_empty());
+    assert_eq!(docs_first.stderr, "okfq index: 29 concepts (built)\n");
     assert!(docs_first.stdout.starts_with("indexed "));
     assert!(docs_first.stdout.contains(&docs_idx.display().to_string()));
 
@@ -1539,7 +1586,7 @@ fn distinct_bundles_do_not_collide_and_repository_docs_indexes_cleanly_read_only
         &cache,
     );
     assert_eq!(docs_second.code, Some(0));
-    assert!(docs_second.stderr.is_empty());
+    assert_eq!(docs_second.stderr, "okfq index: 29 concepts (up to date)\n");
     assert!(docs_second.stdout.starts_with("index already up to date ("));
     assert_eq!(fingerprint_tree(&docs_idx), docs_idx_fp);
     assert_eq!(fingerprint_tree(&docs_dir), docs_before);
@@ -1692,19 +1739,817 @@ fn broken_stdout_reports_operational_error_without_panicking_and_other_commands_
     // Existing commands remain unaffected.
     let docs_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("docs");
     let docs_arg = docs_dir.as_os_str();
-    for args in [
-        vec![OsStr::new("deadlinks"), OsStr::new("--bundle"), docs_arg],
-        vec![OsStr::new("validate"), OsStr::new("--bundle"), docs_arg],
-        vec![
-            OsStr::new("format"),
-            OsStr::new("--check"),
-            OsStr::new("--bundle"),
-            docs_arg,
-        ],
+    for (args, expected_stderr) in [
+        (
+            vec![OsStr::new("deadlinks"), OsStr::new("--bundle"), docs_arg],
+            "okfq deadlinks: 29 concepts, 0 dead links\n",
+        ),
+        (
+            vec![OsStr::new("validate"), OsStr::new("--bundle"), docs_arg],
+            "okfq validate: 29 concepts, 0 errors, 0 warnings\n",
+        ),
+        (
+            vec![
+                OsStr::new("format"),
+                OsStr::new("--check"),
+                OsStr::new("--bundle"),
+                docs_arg,
+            ],
+            "okfq format: 36 formatted, 0 need formatting, 0 invalid\n",
+        ),
     ] {
         let out = run_okfq(&args, None, &cache);
         assert_eq!(out.code, Some(0), "command {args:?} failed: {out:?}");
         assert!(out.stdout.is_empty());
-        assert!(out.stderr.is_empty());
+        assert_eq!(out.stderr, expected_stderr);
     }
+}
+
+#[test]
+fn positional_bundle_builds_skips_and_force_rebuilds_and_rejects_conflict() {
+    let temp = TempDir::new("index-cli-positional-bundle");
+    let cache = IsolatedCache::new(&temp);
+    let bundle_dir = temp.child("bundle");
+    populate_mixed_bundle(&bundle_dir);
+    let expected_idx = cache.expected_index_dir(&bundle_dir);
+
+    // First build using positional `<bundle>`.
+    let built = run_okfq([OsStr::new("index"), bundle_dir.as_os_str()], None, &cache);
+    assert_index_built(&built, 3, &expected_idx);
+
+    // Second run using positional `<bundle>` skips rebuilding.
+    let noop = run_okfq([OsStr::new("index"), bundle_dir.as_os_str()], None, &cache);
+    assert_already_up_to_date(&noop, 3, &expected_idx);
+
+    // `--force` works both before and after positional `<bundle>`.
+    let force_before = run_okfq(
+        [
+            OsStr::new("index"),
+            OsStr::new("--force"),
+            bundle_dir.as_os_str(),
+        ],
+        None,
+        &cache,
+    );
+    assert_index_rebuilt(&force_before, 3, &expected_idx);
+
+    let force_after = run_okfq(
+        [
+            OsStr::new("index"),
+            bundle_dir.as_os_str(),
+            OsStr::new("--force"),
+        ],
+        None,
+        &cache,
+    );
+    assert_index_rebuilt(&force_after, 3, &expected_idx);
+
+    // Passing both `--bundle` and positional `<bundle>` exits 2 with a two-line diagnostic.
+    let conflict = run_okfq(
+        [
+            OsStr::new("index"),
+            OsStr::new("--bundle"),
+            bundle_dir.as_os_str(),
+            bundle_dir.as_os_str(),
+        ],
+        None,
+        &cache,
+    );
+    assert_operational_error(
+        &conflict,
+        &[
+            "cannot specify both --bundle",
+            "Run 'okfq help' for the full synopsis, or 'okfq help <subcommand>' for details.",
+        ],
+    );
+    assert_eq!(conflict.stderr.lines().count(), 2);
+}
+
+#[test]
+fn quiet_suppresses_stderr_summary_while_preserving_stdout_and_errors() {
+    let temp = TempDir::new("index-cli-quiet");
+    let cache = IsolatedCache::new(&temp);
+    let bundle_dir = temp.child("bundle");
+    populate_mixed_bundle(&bundle_dir);
+    let expected_idx = cache.expected_index_dir(&bundle_dir);
+
+    let built_quiet = run_okfq(
+        [
+            OsStr::new("index"),
+            OsStr::new("--quiet"),
+            bundle_dir.as_os_str(),
+        ],
+        None,
+        &cache,
+    );
+    assert_eq!(built_quiet.code, Some(0));
+    assert_eq!(
+        built_quiet.stdout,
+        format!("indexed 3 concepts in {}\n", expected_idx.display())
+    );
+    assert!(built_quiet.stderr.is_empty());
+
+    let noop_quiet = run_okfq(
+        [
+            OsStr::new("index"),
+            bundle_dir.as_os_str(),
+            OsStr::new("--quiet"),
+        ],
+        None,
+        &cache,
+    );
+    assert_eq!(noop_quiet.code, Some(0));
+    assert_eq!(
+        noop_quiet.stdout,
+        format!(
+            "index already up to date (3 concepts) in {}\n",
+            expected_idx.display()
+        )
+    );
+    assert!(noop_quiet.stderr.is_empty());
+
+    // Operational and usage errors are never suppressed by `--quiet`.
+    let missing = temp.child("no-such");
+    let missing_quiet = run_okfq(
+        [
+            OsStr::new("index"),
+            OsStr::new("--quiet"),
+            missing.as_os_str(),
+        ],
+        None,
+        &cache,
+    );
+    assert_operational_error(&missing_quiet, &["error:", "--bundle path"]);
+    assert!(!missing_quiet.stderr.contains("okfq index:"));
+
+    for (args, needle) in [
+        (vec!["index", "--quiet", "--quiet"], "duplicate --quiet"),
+        (vec!["index", "--quiet=true"], "--quiet=true"),
+        (vec!["index", "-q"], "-q"),
+        (vec!["index", "--strict"], "--strict"),
+    ] {
+        let out = run_okfq(args, None, &cache);
+        assert_operational_error(
+            &out,
+            &[
+                needle,
+                "Run 'okfq help' for the full synopsis, or 'okfq help <subcommand>' for details.",
+            ],
+        );
+        assert_eq!(out.stderr.lines().count(), 2);
+    }
+}
+
+#[test]
+fn format_json_fixture_covers_build_noop_force_quiet_and_structured_errors() {
+    let temp = TempDir::new("index-json-fixture");
+    let cache = IsolatedCache::new(&temp);
+    let bundle_dir = temp.child("bundle");
+    write_file(
+        &bundle_dir.join("a.md"),
+        "---\ntype: Concept\ntitle: Alpha\n---\n\nAlpha body.\n",
+    );
+    write_file(
+        &bundle_dir.join("b.md"),
+        "---\ntype: Concept\ntitle: Beta\n---\n\nBeta body.\n",
+    );
+    let canonical = fs::canonicalize(&bundle_dir).expect("bundle canonicalizes");
+    let expected_idx = cache.expected_index_dir(&bundle_dir);
+
+    // 1. Initial build -> rebuilt: true, indexed: 2, exact index_dir, stderr summary present.
+    let build_json = run_okfq(
+        [
+            OsStr::new("index"),
+            bundle_dir.as_os_str(),
+            OsStr::new("--format"),
+            OsStr::new("json"),
+        ],
+        None,
+        &cache,
+    );
+    assert_eq!(build_json.code, Some(0));
+    assert_eq!(build_json.stderr, "okfq index: 2 concepts (built)\n");
+    assert!(build_json.stdout.ends_with('\n') && !build_json.stdout.contains('\r'));
+    assert_eq!(build_json.stdout.lines().count(), 1);
+    let build_val: serde_json::Value =
+        serde_json::from_str(&build_json.stdout).expect("valid index JSON");
+    assert_eq!(build_val.as_object().expect("object").len(), 7);
+    assert_eq!(build_val["schema"], 1);
+    assert_eq!(build_val["command"], "index");
+    assert_eq!(build_val["bundle"], canonical.to_string_lossy().as_ref());
+    assert_eq!(build_val["status"], "ok");
+    assert_eq!(build_val["indexed"], 2);
+    assert_eq!(
+        build_val["index_dir"],
+        expected_idx.to_string_lossy().as_ref()
+    );
+    assert_eq!(build_val["rebuilt"], true);
+
+    // 2. Second run without changes -> rebuilt: false; text run reports same count and path.
+    let noop_json = run_okfq(
+        [
+            OsStr::new("index"),
+            bundle_dir.as_os_str(),
+            OsStr::new("--format=json"),
+        ],
+        None,
+        &cache,
+    );
+    let noop_text = run_okfq([OsStr::new("index"), bundle_dir.as_os_str()], None, &cache);
+    assert_eq!(noop_json.code, Some(0));
+    assert_eq!(noop_json.stderr, noop_text.stderr);
+    let noop_val: serde_json::Value =
+        serde_json::from_str(&noop_json.stdout).expect("valid noop index JSON");
+    assert_eq!(noop_val["indexed"], 2);
+    assert_eq!(noop_val["rebuilt"], false);
+    assert!(noop_text.stdout.contains("2 concepts"));
+    assert!(
+        noop_text
+            .stdout
+            .contains(&expected_idx.display().to_string())
+    );
+
+    // 3. `--force --quiet` -> rebuilt: true, empty stderr.
+    let force_quiet = run_okfq(
+        [
+            OsStr::new("index"),
+            bundle_dir.as_os_str(),
+            OsStr::new("--force"),
+            OsStr::new("--quiet"),
+            OsStr::new("--format"),
+            OsStr::new("json"),
+        ],
+        None,
+        &cache,
+    );
+    assert_eq!(force_quiet.code, Some(0));
+    assert!(force_quiet.stderr.is_empty());
+    let force_val: serde_json::Value =
+        serde_json::from_str(&force_quiet.stdout).expect("valid force index JSON");
+    assert_eq!(force_val["rebuilt"], true);
+    assert_eq!(force_val["indexed"], 2);
+
+    // 4. Structured JSON errors for missing path & usage error, plus invalid `--format yaml`.
+    let missing = temp.child("missing");
+    let missing_json = run_okfq(
+        [
+            OsStr::new("index"),
+            OsStr::new("--format"),
+            OsStr::new("json"),
+            missing.as_os_str(),
+        ],
+        None,
+        &cache,
+    );
+    assert_eq!(missing_json.code, Some(2));
+    assert!(missing_json.stdout.is_empty());
+    let err_val: serde_json::Value =
+        serde_json::from_str(&missing_json.stderr).expect("valid missing bundle JSON error");
+    assert_eq!(err_val["schema"], 1);
+    assert_eq!(err_val["command"], "index");
+    assert_eq!(err_val["status"], "error");
+    assert_eq!(err_val["error"]["kind"], "bundle_not_found");
+    assert_eq!(err_val["error"]["path"], missing.to_string_lossy().as_ref());
+
+    let usage_json = run_okfq(["index", "--format", "json", "--unknown"], None, &cache);
+    assert_eq!(usage_json.code, Some(2));
+    assert!(usage_json.stdout.is_empty());
+    let usage_val: serde_json::Value =
+        serde_json::from_str(&usage_json.stderr).expect("valid usage JSON error");
+    assert_eq!(usage_val["error"]["kind"], "usage");
+
+    let bad_fmt = run_okfq(
+        [
+            OsStr::new("index"),
+            bundle_dir.as_os_str(),
+            OsStr::new("--format"),
+            OsStr::new("yaml"),
+        ],
+        None,
+        &cache,
+    );
+    assert_operational_error(&bad_fmt, &["invalid --format value 'yaml'", "okfq help"]);
+    assert_eq!(bad_fmt.stderr.lines().count(), 2);
+}
+
+// -----------------------------------------------------------------------------
+// `okfq index --list` and `okfq index --prune` (`REQ-IDX-10`, `REQ-IDX-11`,
+// `REQ-IDX-12`)
+// -----------------------------------------------------------------------------
+
+#[test]
+fn index_list_handles_empty_cache_two_bundles_ordering_json_quiet_and_corrupt_or_legacy_entries() {
+    let temp = TempDir::new("index-cli-list");
+    let cache = IsolatedCache::new(&temp);
+
+    // 1. Empty cache: exit 0, empty stdout, stderr summary, zero cache dirs created.
+    let empty_text = run_okfq(["index", "--list"], None, &cache);
+    assert_eq!(empty_text.code, Some(0));
+    assert!(empty_text.stdout.is_empty());
+    assert_eq!(empty_text.stderr, "okfq index: 0 indexes\n");
+    assert!(!cache.app_cache_dir().exists());
+
+    let empty_quiet = run_okfq(["index", "--list", "--quiet"], None, &cache);
+    assert_eq!(empty_quiet.code, Some(0));
+    assert!(empty_quiet.stdout.is_empty());
+    assert!(empty_quiet.stderr.is_empty());
+
+    let empty_json = run_okfq(["index", "--list", "--format", "json"], None, &cache);
+    assert_eq!(empty_json.code, Some(0));
+    assert_eq!(empty_json.stderr, "okfq index: 0 indexes\n");
+    assert!(empty_json.stdout.ends_with('\n') && !empty_json.stdout.contains('\r'));
+    assert_eq!(empty_json.stdout.lines().count(), 1);
+    let empty_val: serde_json::Value =
+        serde_json::from_str(&empty_json.stdout).expect("valid empty list JSON");
+    assert_eq!(empty_val["schema"], 1);
+    assert_eq!(empty_val["command"], "index");
+    assert_eq!(empty_val["status"], "ok");
+    assert_eq!(empty_val["indexes"], serde_json::json!([]));
+
+    // 2. Index two bundles in reverse path order (`z-bundle`, then `a-bundle`) and verify
+    //    `--list` sorts ascending by canonical bundle path.
+    let bundle_z = temp.child("z-bundle");
+    let bundle_a = temp.child("a-bundle");
+    write_file(
+        &bundle_z.join("only.md"),
+        "---\ntype: Concept\ntitle: Zeta\n---\n\nZeta concept.\n",
+    );
+    populate_mixed_bundle(&bundle_a);
+    let fp_a_before = fingerprint_tree(&bundle_a);
+    let fp_z_before = fingerprint_tree(&bundle_z);
+
+    let out_z = run_okfq([OsStr::new("index"), bundle_z.as_os_str()], None, &cache);
+    assert_index_built(&out_z, 1, &cache.expected_index_dir(&bundle_z));
+    let out_a = run_okfq([OsStr::new("index"), bundle_a.as_os_str()], None, &cache);
+    assert_index_built(&out_a, 3, &cache.expected_index_dir(&bundle_a));
+
+    let root_a = BundleRoot::new(&bundle_a).expect("root_a");
+    let root_z = BundleRoot::new(&bundle_z).expect("root_z");
+    let canon_a = root_a.canonical_path().to_string_lossy().into_owned();
+    let canon_z = root_z.canonical_path().to_string_lossy().into_owned();
+    let key_a = derive_bundle_key(&root_a);
+    let key_z = derive_bundle_key(&root_z);
+
+    let list_two = run_okfq(["index", "--list"], None, &cache);
+    assert_eq!(list_two.code, Some(0));
+    assert_eq!(list_two.stderr, "okfq index: 2 indexes\n");
+    assert!(list_two.stdout.ends_with('\n') && !list_two.stdout.contains('\r'));
+    let lines: Vec<&str> = list_two.stdout.lines().collect();
+    assert_eq!(lines.len(), 2);
+
+    let fields_a: Vec<&str> = lines[0].split('\t').collect();
+    let fields_z: Vec<&str> = lines[1].split('\t').collect();
+    assert_eq!(fields_a.len(), 4);
+    assert_eq!(fields_z.len(), 4);
+    assert_eq!(fields_a[0], canon_a);
+    assert_eq!(fields_a[1], key_a);
+    assert!(
+        is_utc_rfc3339_seconds(fields_a[2]),
+        "expected YYYY-MM-DDTHH:MM:SSZ, got {:?}",
+        fields_a[2]
+    );
+    assert_eq!(fields_a[3], "3 concepts");
+
+    assert_eq!(fields_z[0], canon_z);
+    assert_eq!(fields_z[1], key_z);
+    assert!(
+        is_utc_rfc3339_seconds(fields_z[2]),
+        "expected YYYY-MM-DDTHH:MM:SSZ, got {:?}",
+        fields_z[2]
+    );
+    assert_eq!(fields_z[3], "1 concepts");
+
+    // 3. JSON output matches text entries 1:1.
+    let list_json = run_okfq(
+        ["index", "--list", "--format=json", "--quiet"],
+        None,
+        &cache,
+    );
+    assert_eq!(list_json.code, Some(0));
+    assert!(list_json.stderr.is_empty());
+    let list_val: serde_json::Value =
+        serde_json::from_str(&list_json.stdout).expect("valid list JSON");
+    assert_eq!(list_val["schema"], 1);
+    assert_eq!(list_val["command"], "index");
+    assert_eq!(list_val["status"], "ok");
+    let indexes = list_val["indexes"].as_array().expect("indexes array");
+    assert_eq!(indexes.len(), 2);
+    assert_eq!(indexes[0]["bundle"], canon_a);
+    assert_eq!(indexes[0]["bundle_key"], key_a);
+    assert_eq!(indexes[0]["built_at"], fields_a[2]);
+    assert_eq!(indexes[0]["concepts"], 3);
+    assert_eq!(indexes[1]["bundle"], canon_z);
+    assert_eq!(indexes[1]["bundle_key"], key_z);
+    assert_eq!(indexes[1]["built_at"], fields_z[2]);
+    assert_eq!(indexes[1]["concepts"], 1);
+
+    // 4. Corrupt and legacy v1 index directories are listed deterministically after valid entries.
+    let index_root = cache.app_cache_dir().join(INDEX_CACHE_SUBDIR);
+    let corrupt_dir = index_root.join("0000corrupt00000");
+    write_file(&corrupt_dir.join(INDEX_METADATA_FILENAME), "{corrupt json");
+
+    let legacy_dir = index_root.join("1111legacy111111");
+    create_dir(&legacy_dir);
+    fs::copy(
+        cache.expected_index_dir(&bundle_z).join("meta.json"),
+        legacy_dir.join("meta.json"),
+    )
+    .expect("copy tantivy meta.json");
+    write_file(
+        &legacy_dir.join(INDEX_METADATA_FILENAME),
+        format!(
+            "{{\"schema_version\":1,\"tokenizer_signature\":\"{CURRENT_TOKENIZER_SIGNATURE}\",\"documents\":[{{\"path\":\"only.md\",\"modified_time\":null,\"content_hash\":\"{}\"}}]}}\n",
+            "0".repeat(64)
+        ),
+    );
+
+    let list_mixed = run_okfq(["index", "--list"], None, &cache);
+    assert_eq!(list_mixed.code, Some(0));
+    assert_eq!(list_mixed.stderr, "okfq index: 4 indexes\n");
+    let mixed_lines: Vec<&str> = list_mixed.stdout.lines().collect();
+    assert_eq!(mixed_lines.len(), 4);
+    assert_eq!(
+        mixed_lines[2],
+        "unknown\t0000corrupt00000\tunknown\tunknown"
+    );
+    assert_eq!(
+        mixed_lines[3],
+        "unknown\t1111legacy111111\tunknown\t1 concepts"
+    );
+
+    let list_mixed_json = run_okfq(["index", "--list", "--format", "json"], None, &cache);
+    assert_eq!(list_mixed_json.code, Some(0));
+    let mixed_val: serde_json::Value =
+        serde_json::from_str(&list_mixed_json.stdout).expect("valid mixed JSON");
+    assert_eq!(mixed_val["indexes"][2]["bundle"], serde_json::Value::Null);
+    assert_eq!(mixed_val["indexes"][2]["bundle_key"], "0000corrupt00000");
+    assert_eq!(mixed_val["indexes"][2]["built_at"], serde_json::Value::Null);
+    assert_eq!(mixed_val["indexes"][2]["concepts"], serde_json::Value::Null);
+    assert_eq!(mixed_val["indexes"][3]["bundle"], serde_json::Value::Null);
+    assert_eq!(mixed_val["indexes"][3]["bundle_key"], "1111legacy111111");
+    assert_eq!(mixed_val["indexes"][3]["built_at"], serde_json::Value::Null);
+    assert_eq!(mixed_val["indexes"][3]["concepts"], 1);
+
+    // 5. Unresolvable CWD does not affect `--list` (Unix).
+    #[cfg(unix)]
+    {
+        let doomed = temp.child("doomed-list-cwd");
+        create_dir(&doomed);
+        let mut command = Command::new("sh");
+        cache.apply(&mut command);
+        command
+            .arg("-c")
+            .arg(r#"dir="$1"; bin="$2"; cd "$dir" && rmdir "$dir" && exec "$bin" index --list"#)
+            .arg("sh")
+            .arg(&doomed)
+            .arg(OKFQ_BIN);
+        let raw = command.output().expect("shell executes okfq index --list");
+        assert_eq!(raw.status.code(), Some(0));
+        assert_eq!(
+            String::from_utf8(raw.stderr).expect("UTF-8"),
+            "okfq index: 4 indexes\n"
+        );
+    }
+
+    // Bundles remain completely untouched.
+    assert_eq!(fingerprint_tree(&bundle_a), fp_a_before);
+    assert_eq!(fingerprint_tree(&bundle_z), fp_z_before);
+}
+
+#[test]
+fn index_prune_removes_missing_and_unreadable_indexes_preserves_bundles_kept_indexes_and_skips_symlinks()
+ {
+    let temp = TempDir::new("index-cli-prune");
+    let cache = IsolatedCache::new(&temp);
+
+    // 1. Empty cache: exit 0, empty stdout, `0 pruned, 0 kept`, creates no cache dirs.
+    let empty_prune = run_okfq(["index", "--prune"], None, &cache);
+    assert_eq!(empty_prune.code, Some(0));
+    assert!(empty_prune.stdout.is_empty());
+    assert_eq!(empty_prune.stderr, "okfq index: 0 pruned, 0 kept\n");
+    assert!(!cache.app_cache_dir().exists());
+
+    // 2. Index two bundles; pruning while both exist removes nothing and keeps all files intact.
+    let keep_bundle = temp.child("keep-bundle");
+    let gone_bundle = temp.child("gone-bundle");
+    populate_mixed_bundle(&keep_bundle);
+    write_file(
+        &gone_bundle.join("temp.md"),
+        "---\ntype: Concept\ntitle: Temporary\n---\n\nTemporary body.\n",
+    );
+    let keep_idx = cache.expected_index_dir(&keep_bundle);
+    let gone_idx = cache.expected_index_dir(&gone_bundle);
+    let root_keep = BundleRoot::new(&keep_bundle).expect("root_keep");
+    let root_gone = BundleRoot::new(&gone_bundle).expect("root_gone");
+    let canon_keep = root_keep.canonical_path().to_string_lossy().into_owned();
+    let canon_gone = root_gone.canonical_path().to_string_lossy().into_owned();
+    let key_keep = derive_bundle_key(&root_keep);
+    let key_gone = derive_bundle_key(&root_gone);
+
+    assert_index_built(
+        &run_okfq([OsStr::new("index"), keep_bundle.as_os_str()], None, &cache),
+        3,
+        &keep_idx,
+    );
+    assert_index_built(
+        &run_okfq([OsStr::new("index"), gone_bundle.as_os_str()], None, &cache),
+        1,
+        &gone_idx,
+    );
+
+    let keep_bundle_fp = fingerprint_tree(&keep_bundle);
+    let keep_idx_fp = fingerprint_tree(&keep_idx);
+    let gone_bundle_fp = fingerprint_tree(&gone_bundle);
+
+    let noop_prune = run_okfq(["index", "--prune"], None, &cache);
+    assert_eq!(noop_prune.code, Some(0));
+    assert!(noop_prune.stdout.is_empty());
+    assert_eq!(noop_prune.stderr, "okfq index: 0 pruned, 2 kept\n");
+    assert_eq!(fingerprint_tree(&keep_bundle), keep_bundle_fp);
+    assert_eq!(fingerprint_tree(&keep_idx), keep_idx_fp);
+    assert_eq!(fingerprint_tree(&gone_bundle), gone_bundle_fp);
+
+    // 3. Delete `gone_bundle`, add a corrupt index dir and (on Unix) a symlinked `index/<key>`
+    //    pointing outside the cache, then run text `--prune`.
+    fs::remove_dir_all(&gone_bundle).expect("delete gone_bundle");
+    let index_root = cache.app_cache_dir().join(INDEX_CACHE_SUBDIR);
+    let corrupt_dir = index_root.join("cccccorrupt00000");
+    write_file(&corrupt_dir.join(INDEX_METADATA_FILENAME), "{corrupt");
+
+    let external_dir = temp.child("external-do-not-touch");
+    write_file(&external_dir.join("guard.txt"), "intact\n");
+    let external_fp = fingerprint_tree(&external_dir);
+    #[cfg(unix)]
+    let symlink_path = {
+        let link = index_root.join("eeeeesymlink0000");
+        symlink(&external_dir, &link);
+        link
+    };
+
+    let prune_text = run_okfq(["index", "--prune"], None, &cache);
+    assert_eq!(prune_text.code, Some(0));
+    assert_eq!(
+        prune_text.stdout,
+        format!("pruned: {canon_gone} ({key_gone})\npruned: unknown (cccccorrupt00000)\n")
+    );
+    assert_eq!(prune_text.stderr, "okfq index: 2 pruned, 1 kept\n");
+    assert!(!gone_idx.exists());
+    assert!(!corrupt_dir.exists());
+    assert!(keep_idx.is_dir());
+    assert_eq!(fingerprint_tree(&keep_bundle), keep_bundle_fp);
+    assert_eq!(fingerprint_tree(&keep_idx), keep_idx_fp);
+    assert_eq!(fingerprint_tree(&external_dir), external_fp);
+    #[cfg(unix)]
+    assert!(
+        fs::symlink_metadata(&symlink_path)
+            .expect("skipped symlink remains")
+            .file_type()
+            .is_symlink()
+    );
+
+    // 4. Verify `--prune --format json --quiet` on a second deleted bundle.
+    let gone2_bundle = temp.child("gone2-bundle");
+    write_file(
+        &gone2_bundle.join("g2.md"),
+        "---\ntype: Concept\ntitle: Gone Two\n---\n\nGone two.\n",
+    );
+    let gone2_idx = cache.expected_index_dir(&gone2_bundle);
+    let root_gone2 = BundleRoot::new(&gone2_bundle).expect("root_gone2");
+    let canon_gone2 = root_gone2.canonical_path().to_string_lossy().into_owned();
+    let key_gone2 = derive_bundle_key(&root_gone2);
+    assert_index_built(
+        &run_okfq(
+            [OsStr::new("index"), gone2_bundle.as_os_str()],
+            None,
+            &cache,
+        ),
+        1,
+        &gone2_idx,
+    );
+    fs::remove_dir_all(&gone2_bundle).expect("delete gone2_bundle");
+
+    let prune_json = run_okfq(
+        ["index", "--prune", "--format", "json", "--quiet"],
+        None,
+        &cache,
+    );
+    assert_eq!(prune_json.code, Some(0));
+    assert!(prune_json.stderr.is_empty());
+    assert!(prune_json.stdout.ends_with('\n') && !prune_json.stdout.contains('\r'));
+    assert_eq!(prune_json.stdout.lines().count(), 1);
+    let val: serde_json::Value =
+        serde_json::from_str(&prune_json.stdout).expect("valid prune JSON");
+    assert_eq!(val["schema"], 1);
+    assert_eq!(val["command"], "index");
+    assert_eq!(val["status"], "ok");
+    let pruned_arr = val["pruned"].as_array().expect("pruned array");
+    let kept_arr = val["kept"].as_array().expect("kept array");
+    assert_eq!(pruned_arr.len(), 1);
+    assert_eq!(pruned_arr[0]["bundle"], canon_gone2);
+    assert_eq!(pruned_arr[0]["bundle_key"], key_gone2);
+    assert_eq!(pruned_arr[0]["concepts"], 1);
+    assert!(
+        pruned_arr[0]["built_at"]
+            .as_str()
+            .is_some_and(is_utc_rfc3339_seconds)
+    );
+    assert_eq!(kept_arr.len(), 1);
+    assert_eq!(kept_arr[0]["bundle"], canon_keep);
+    assert_eq!(kept_arr[0]["bundle_key"], key_keep);
+    assert_eq!(kept_arr[0]["concepts"], 3);
+    assert_eq!(fingerprint_tree(&keep_bundle), keep_bundle_fp);
+    assert_eq!(fingerprint_tree(&keep_idx), keep_idx_fp);
+}
+
+#[test]
+fn index_list_and_prune_reject_invalid_flag_combinations_and_internal_symlinks() {
+    let temp = TempDir::new("index-cli-list-prune-errors");
+    let cache = IsolatedCache::new(&temp);
+    let bundle_dir = temp.child("bundle");
+    populate_mixed_bundle(&bundle_dir);
+    let bundle_str = bundle_dir.display().to_string();
+
+    for (argv, needle) in [
+        (
+            vec!["index", "--list", "--bundle", &bundle_str],
+            "cannot combine --list and --bundle",
+        ),
+        (
+            vec!["index", "--list", &bundle_str],
+            "cannot combine --list and positional <bundle>",
+        ),
+        (
+            vec!["index", "--list", "--force"],
+            "cannot combine --list and --force",
+        ),
+        (
+            vec!["index", "--list", "--prune"],
+            "cannot combine --list and --prune",
+        ),
+        (
+            vec!["index", "--prune", "--bundle", &bundle_str],
+            "cannot combine --prune and --bundle",
+        ),
+        (
+            vec!["index", "--prune", &bundle_str],
+            "cannot combine --prune and positional <bundle>",
+        ),
+        (
+            vec!["index", "--prune", "--force"],
+            "cannot combine --prune and --force",
+        ),
+        (vec!["index", "--list", "--list"], "duplicate --list"),
+        (vec!["index", "--prune", "--prune"], "duplicate --prune"),
+        (vec!["index", "--list=true"], "--list=true"),
+        (vec!["index", "--prune=true"], "--prune=true"),
+    ] {
+        let out = run_okfq(argv, None, &cache);
+        assert_operational_error(
+            &out,
+            &[
+                needle,
+                "Run 'okfq help' for the full synopsis, or 'okfq help <subcommand>' for details.",
+            ],
+        );
+        assert_eq!(out.stderr.lines().count(), 2);
+    }
+
+    // Usage errors in JSON mode emit structured JSON error objects on stderr.
+    for argv in [
+        vec![
+            "index",
+            "--list",
+            "--bundle",
+            &bundle_str,
+            "--format",
+            "json",
+        ],
+        vec![
+            "index",
+            "--prune",
+            "--bundle",
+            &bundle_str,
+            "--format",
+            "json",
+        ],
+    ] {
+        let out = run_okfq(argv, None, &cache);
+        assert_eq!(out.code, Some(2));
+        assert!(out.stdout.is_empty());
+        let err_val: serde_json::Value =
+            serde_json::from_str(&out.stderr).expect("valid JSON usage error");
+        assert_eq!(err_val["schema"], 1);
+        assert_eq!(err_val["command"], "index");
+        assert_eq!(err_val["status"], "error");
+        assert_eq!(err_val["error"]["kind"], "usage");
+    }
+
+    // Internal symlink inside a cached index directory is rejected with exit 2 without touching
+    // the external target.
+    #[cfg(unix)]
+    {
+        let external = temp.child("external-protected");
+        write_file(&external.join("keep.txt"), "safe\n");
+        let external_fp = fingerprint_tree(&external);
+
+        let evil_entry = cache
+            .app_cache_dir()
+            .join(INDEX_CACHE_SUBDIR)
+            .join("evil000000000000");
+        create_dir(&evil_entry);
+        symlink(&external, &evil_entry.join("escape"));
+
+        assert_operational_error(&run_okfq(["index", "--list"], None, &cache), &["refused"]);
+        assert_operational_error(&run_okfq(["index", "--prune"], None, &cache), &["refused"]);
+        assert_eq!(fingerprint_tree(&external), external_fp);
+    }
+}
+
+#[test]
+fn older_schema_version_1_index_is_automatically_rebuilt_by_index_and_search() {
+    let temp = TempDir::new("index-cli-v1-upgrade");
+    let cache = IsolatedCache::new(&temp);
+    let bundle_dir = temp.child("bundle");
+    populate_mixed_bundle(&bundle_dir);
+    let idx_dir = cache.expected_index_dir(&bundle_dir);
+    let root = BundleRoot::new(&bundle_dir).expect("root");
+    let canon = root.canonical_path().to_string_lossy().into_owned();
+    let key = derive_bundle_key(&root);
+
+    // 1. Build current schema v2 index and verify `schema_version`, `bundle_path`, and `built_at`.
+    let build_out = run_okfq([OsStr::new("index"), bundle_dir.as_os_str()], None, &cache);
+    assert_index_built(&build_out, 3, &idx_dir);
+    let v2_raw = fs::read_to_string(idx_dir.join(INDEX_METADATA_FILENAME)).expect("read v2 meta");
+    let v2_val: serde_json::Value = serde_json::from_str(&v2_raw).expect("valid v2 JSON");
+    assert_eq!(v2_val["schema_version"], INDEX_SCHEMA_VERSION);
+    assert_eq!(v2_val["bundle_path"], canon);
+    assert!(
+        v2_val["built_at"]
+            .as_str()
+            .is_some_and(is_utc_rfc3339_seconds)
+    );
+
+    // Construct an authentic legacy v1 metadata document using the same `documents` array.
+    let v1_json = serde_json::json!({
+        "schema_version": 1,
+        "tokenizer_signature": CURRENT_TOKENIZER_SIGNATURE,
+        "documents": v2_val["documents"],
+    })
+    .to_string();
+
+    // 2. Downgrade to v1 -> `okfq index` automatically rebuilds (`rebuilt`) and upgrades to v2.
+    write_file(
+        &idx_dir.join(INDEX_METADATA_FILENAME),
+        format!("{v1_json}\n"),
+    );
+    let index_upgrade = run_okfq([OsStr::new("index"), bundle_dir.as_os_str()], None, &cache);
+    assert_index_rebuilt(&index_upgrade, 3, &idx_dir);
+
+    let list_after = run_okfq(["index", "--list"], None, &cache);
+    assert_eq!(list_after.code, Some(0));
+    assert!(list_after.stdout.starts_with(&format!("{canon}\t{key}\t")));
+    assert!(list_after.stdout.ends_with("\t3 concepts\n"));
+
+    // 3. Downgrade to v1 again -> `okfq search --no-index` rejects as incompatible, while default
+    //    `okfq search` automatically rebuilds (`index: rebuilt`) and restores v2 metadata.
+    write_file(
+        &idx_dir.join(INDEX_METADATA_FILENAME),
+        format!("{v1_json}\n"),
+    );
+    let no_index_v1 = run_okfq(
+        [
+            OsStr::new("search"),
+            OsStr::new("--no-index"),
+            bundle_dir.as_os_str(),
+            OsStr::new("全文検索"),
+        ],
+        None,
+        &cache,
+    );
+    assert_operational_error(&no_index_v1, &["incompatible"]);
+
+    let search_upgrade = run_okfq(
+        [
+            OsStr::new("search"),
+            bundle_dir.as_os_str(),
+            OsStr::new("全文検索"),
+        ],
+        None,
+        &cache,
+    );
+    assert_eq!(search_upgrade.code, Some(0));
+    assert!(search_upgrade.stdout.contains("ja/search.md:"));
+    assert!(search_upgrade.stderr.ends_with("(index: rebuilt)\n"));
+
+    let restored_raw =
+        fs::read_to_string(idx_dir.join(INDEX_METADATA_FILENAME)).expect("read restored meta");
+    let restored_val: serde_json::Value =
+        serde_json::from_str(&restored_raw).expect("valid restored JSON");
+    assert_eq!(restored_val["schema_version"], INDEX_SCHEMA_VERSION);
+    assert_eq!(restored_val["bundle_path"], canon);
+    assert!(
+        restored_val["built_at"]
+            .as_str()
+            .is_some_and(is_utc_rfc3339_seconds)
+    );
 }

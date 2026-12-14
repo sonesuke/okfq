@@ -11,19 +11,22 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tantivy::schema::{STORED, Schema, TEXT};
 use tantivy::{Index, IndexSettings, TantivyDocument};
 
+use crate::bundle::BundleRoot;
 use crate::core::{
     DEFAULT_SNIPPET_MAX_COLUMNS, ENGLISH_TOKENIZER_NAME, INDEXED_FIELD_SPECS,
-    JAPANESE_TOKENIZER_NAME, MatchedField, PassageKind, SearchDocument, SearchFieldKind,
-    SearchLanguage, SearchPassage, UtcTimestamp, display_width, extract_search_document,
-    sha256_hex,
+    JAPANESE_TOKENIZER_NAME, MatchedField, PassageKind, QueryExplanation, SearchDocument,
+    SearchFieldKind, SearchLanguage, SearchMatch, SearchPassage, TokenHitCount, UtcTimestamp,
+    display_width, extract_search_document, sha256_hex, strip_snippet_markers,
 };
 use crate::index::{
-    CURRENT_TOKENIZER_SIGNATURE, INDEX_METADATA_FILENAME, INDEX_SCHEMA_VERSION, IndexError,
-    IndexFreshness, IndexMetadata, IndexSchema, IndexedDocumentMeta, PATH_FIELD_NAME,
-    STORED_BODY_FIELD_NAME, STORED_DESCRIPTION_FIELD_NAME, STORED_HEADINGS_FIELD_NAME,
-    STORED_PASSAGES_FIELD_NAME, STORED_TITLE_FIELD_NAME, SearchTokenizers, StaleReason,
-    build_index, build_index_in_ram, build_index_with_tokenizers, compare_freshness, open_index,
-    open_index_with_tokenizers, read_index_metadata, search_index,
+    CURRENT_TOKENIZER_SIGNATURE, CachedIndexEntry, INDEX_METADATA_FILENAME, INDEX_SCHEMA_VERSION,
+    IndexCache, IndexDirectory, IndexError, IndexFreshness, IndexMetadata, IndexPathRejection,
+    IndexSchema, IndexState, IndexedDocumentMeta, PATH_FIELD_NAME, STORED_BODY_FIELD_NAME,
+    STORED_DESCRIPTION_FIELD_NAME, STORED_HEADINGS_FIELD_NAME, STORED_PASSAGES_FIELD_NAME,
+    STORED_TITLE_FIELD_NAME, SearchTokenizers, StaleReason, build_index, build_index_in_ram,
+    build_index_with_tokenizers, compare_freshness, format_utc_rfc3339_seconds,
+    is_utc_rfc3339_seconds, open_index, open_index_with_tokenizers, read_index_metadata,
+    search_index,
 };
 
 static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
@@ -678,7 +681,7 @@ fn freshness_comparison_and_metadata_json_detect_all_changes_and_corruption() {
     );
 
     // Malformed metadata JSON cases never panic and return CorruptMetadata.
-    let bad_payloads: [&[u8]; 7] = [
+    let bad_payloads: [&[u8]; 12] = [
         b"{not json",
         b"[]",
         b"{}",
@@ -686,6 +689,11 @@ fn freshness_comparison_and_metadata_json_detect_all_changes_and_corruption() {
         b"{\"schema_version\":1,\"tokenizer_signature\":\"x\",\"documents\":[{\"path\":\"a.md\",\"modified_time\":null,\"content_hash\":\"abc\"},{\"path\":\"a.md\",\"modified_time\":null,\"content_hash\":\"def\"}]}",
         b"{\"schema_version\":1,\"tokenizer_signature\":\"x\",\"documents\":[{\"path\":\"a.md\",\"modified_time\":{\"unix_seconds\":0,\"subsec_nanos\":1000000000},\"content_hash\":\"abc\"}]}",
         b"{\"schema_version\":1,\"tokenizer_signature\":\"x\",\"documents\":[{\"path\":\"a.md\",\"modified_time\":\"bad\",\"content_hash\":\"abc\"}]}",
+        b"{\"schema_version\":2,\"tokenizer_signature\":\"x\",\"documents\":[]}",
+        b"{\"schema_version\":2,\"tokenizer_signature\":\"x\",\"bundle_path\":\"\",\"built_at\":null,\"documents\":[]}",
+        b"{\"schema_version\":2,\"tokenizer_signature\":\"x\",\"bundle_path\":123,\"built_at\":null,\"documents\":[]}",
+        b"{\"schema_version\":2,\"tokenizer_signature\":\"x\",\"bundle_path\":\"/abs\",\"built_at\":\"2026-12-13\",\"documents\":[]}",
+        b"{\"schema_version\":2,\"tokenizer_signature\":\"x\",\"bundle_path\":\"/abs\",\"built_at\":\"2026-02-29T00:00:00Z\",\"documents\":[]}",
     ];
     for payload in bad_payloads {
         let err = IndexMetadata::from_json_bytes(payload, Path::new("/tmp/idx"))
@@ -693,6 +701,73 @@ fn freshness_comparison_and_metadata_json_detect_all_changes_and_corruption() {
         assert!(matches!(err, IndexError::CorruptMetadata { .. }));
         assert!(err.is_rebuildable());
     }
+
+    // Legacy v1 metadata without `bundle_path` / `built_at` parses cleanly and triggers
+    // `StaleReason::SchemaVersionMismatch` under `compare_freshness`.
+    let legacy_v1 = br#"{"schema_version":1,"tokenizer_signature":"vaporetto:bccwj-suw_c1.0+en_stem:v1","documents":[]}"#;
+    let parsed_v1 =
+        IndexMetadata::from_json_bytes(legacy_v1, Path::new("/tmp/idx")).expect("parse v1 meta");
+    assert_eq!(parsed_v1.schema_version, 1);
+    assert_eq!(parsed_v1.bundle_path, None);
+    assert_eq!(parsed_v1.built_at, None);
+    assert_eq!(
+        compare_freshness(&parsed_v1, &[]),
+        IndexFreshness::Stale(StaleReason::SchemaVersionMismatch {
+            expected: INDEX_SCHEMA_VERSION,
+            found: 1,
+        })
+    );
+
+    // Schema v2 context metadata round-trips `bundle_path` and `built_at`.
+    assert_eq!(INDEX_SCHEMA_VERSION, 2);
+    let built_ts =
+        UtcTimestamp::from_utc_ymd_hms(2026, 12, 13, 20, 57, 49).expect("valid UTC instant");
+    let ctx_meta = IndexMetadata::from_documents_with_context(
+        &[],
+        Some(Path::new("/abs/bundle")),
+        Some(built_ts),
+    );
+    assert_eq!(ctx_meta.schema_version, 2);
+    assert_eq!(ctx_meta.bundle_path.as_deref(), Some("/abs/bundle"));
+    assert_eq!(ctx_meta.built_at.as_deref(), Some("2026-12-13T20:57:49Z"));
+    let ctx_encoded = ctx_meta
+        .to_json_bytes(Path::new("/tmp/idx"))
+        .expect("encode ctx meta");
+    let ctx_decoded =
+        IndexMetadata::from_json_bytes(&ctx_encoded, Path::new("/tmp/idx")).expect("decode ctx");
+    assert_eq!(ctx_decoded, ctx_meta);
+
+    // Pure UTC RFC 3339 seconds formatting and validation edge cases.
+    for (ts_str, expected) in [
+        ("1970-01-01T00:00:00Z", "1970-01-01T00:00:00Z"),
+        ("1969-12-31T23:59:59Z", "1969-12-31T23:59:59Z"),
+        ("2000-02-29T12:34:56Z", "2000-02-29T12:34:56Z"),
+        ("2024-02-29T23:59:59.999Z", "2024-02-29T23:59:59Z"),
+        ("0000-01-01T00:00:00Z", "0000-01-01T00:00:00Z"),
+        ("9999-12-31T23:59:59Z", "9999-12-31T23:59:59Z"),
+        ("2026-12-13T09:00:00+09:00", "2026-12-13T00:00:00Z"),
+    ] {
+        let parsed = UtcTimestamp::parse(ts_str).expect("valid ts");
+        let formatted = format_utc_rfc3339_seconds(parsed).expect("formattable");
+        assert_eq!(formatted, expected);
+        assert!(is_utc_rfc3339_seconds(&formatted));
+    }
+    assert!(!is_utc_rfc3339_seconds("2026-12-13T20:57:49z"));
+    assert!(!is_utc_rfc3339_seconds("2026-12-13 20:57:49Z"));
+    assert!(!is_utc_rfc3339_seconds("2026-12-13T20:57:49+00:00"));
+    assert!(!is_utc_rfc3339_seconds("2026-12-13"));
+    assert_eq!(
+        format_utc_rfc3339_seconds(
+            UtcTimestamp::from_unix_secs_nanos(i64::MAX, 0).expect("max secs")
+        ),
+        None
+    );
+    assert_eq!(
+        format_utc_rfc3339_seconds(
+            UtcTimestamp::from_unix_secs_nanos(i64::MIN, 0).expect("min secs")
+        ),
+        None
+    );
 }
 
 #[test]
@@ -960,6 +1035,8 @@ fn typed_errors_cover_unwritable_corrupt_incompatible_and_invalid_targets_withou
     let future_meta = IndexMetadata {
         schema_version: INDEX_SCHEMA_VERSION + 99,
         tokenizer_signature: CURRENT_TOKENIZER_SIGNATURE.to_owned(),
+        bundle_path: None,
+        built_at: None,
         documents: Vec::new(),
     };
     fs::write(
@@ -994,6 +1071,8 @@ fn typed_errors_cover_unwritable_corrupt_incompatible_and_invalid_targets_withou
     let wrong_tok_meta = IndexMetadata {
         schema_version: INDEX_SCHEMA_VERSION,
         tokenizer_signature: "vaporetto:legacy".to_owned(),
+        bundle_path: None,
+        built_at: None,
         documents: Vec::new(),
     };
     fs::write(
@@ -1130,4 +1209,609 @@ fn typed_errors_cover_unwritable_corrupt_incompatible_and_invalid_targets_withou
         content_hash: "0".repeat(64),
     };
     assert_eq!(entry.path, "example.md");
+}
+
+fn snapshot_dir_files_and_mtimes(dir: &Path) -> BTreeMap<String, (Vec<u8>, SystemTime)> {
+    let mut out = BTreeMap::new();
+    for entry in fs::read_dir(dir).expect("read index dir") {
+        let entry = entry.expect("dir entry");
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let meta = entry.metadata().expect("entry metadata");
+        if meta.is_file() {
+            let bytes = fs::read(entry.path()).expect("read index file");
+            let mtime = meta.modified().expect("file mtime");
+            out.insert(name, (bytes, mtime));
+        }
+    }
+    out
+}
+
+#[test]
+fn index_state_labels_and_directory_sync_and_open_or_build_distinguish_built_rebuilt_up_to_date() {
+    assert_eq!(IndexState::Built.as_str(), "built");
+    assert_eq!(IndexState::Rebuilt.as_str(), "rebuilt");
+    assert_eq!(IndexState::UpToDate.as_str(), "up to date");
+    assert_eq!(IndexState::Built.to_string(), "built");
+    assert_eq!(IndexState::Rebuilt.to_string(), "rebuilt");
+    assert_eq!(IndexState::UpToDate.to_string(), "up to date");
+    assert!(IndexState::Built.was_written());
+    assert!(IndexState::Rebuilt.was_written());
+    assert!(!IndexState::UpToDate.was_written());
+
+    let temp = TestTempDir::new("sync-and-open-or-build");
+    let bundle_dir = temp.path().join("bundle");
+    let cache_dir = temp.path().join("cache");
+    fs::create_dir_all(&bundle_dir).expect("create bundle dir");
+    let root = BundleRoot::new(&bundle_dir).expect("bundle root validates");
+    let index_dir = IndexDirectory::new_in(&cache_dir, &root).expect("index dir resolves");
+    let tokenizers = SearchTokenizers::new().expect("tokenizers init");
+
+    let t1 = UtcTimestamp::parse("2026-06-01T00:00:00Z").expect("valid ts");
+    let t2 = UtcTimestamp::parse("2026-06-02T00:00:00Z").expect("valid ts");
+    let docs_v1 = vec![doc_from_markdown(
+        "guide.md",
+        "---\ntype: Concept\ntitle: Guide\n---\n\nInitial obsidian token.\n",
+        Some(t1),
+    )];
+    let docs_v1_new_mtime = vec![doc_from_markdown(
+        "guide.md",
+        "---\ntype: Concept\ntitle: Guide\n---\n\nInitial obsidian token.\n",
+        Some(t2),
+    )];
+    let docs_v2 = vec![doc_from_markdown(
+        "guide.md",
+        "---\ntype: Concept\ntitle: Guide\n---\n\nUpdated alabaster token.\n",
+        Some(t2),
+    )];
+
+    // 1. `open_or_build_with_tokenizers` on empty cache builds fresh -> `Built`.
+    let (idx1, state1) = index_dir
+        .open_or_build_with_tokenizers(&docs_v1, &tokenizers)
+        .expect("initial auto-build succeeds");
+    assert_eq!(state1, IndexState::Built);
+    let hits1 = idx1.search("obsidian", 5).expect("search v1");
+    assert_eq!(hits1.len(), 1);
+    assert_eq!(hits1[0].path, "guide.md");
+    let fp_after_build = snapshot_dir_files_and_mtimes(index_dir.path());
+
+    // 2. Repeat with identical docs -> `UpToDate`, zero writes (files & mtimes untouched).
+    let (idx2, state2) = index_dir
+        .open_or_build_with_tokenizers(&docs_v1, &tokenizers)
+        .expect("up-to-date open succeeds");
+    assert_eq!(state2, IndexState::UpToDate);
+    assert_eq!(
+        idx2.search("obsidian", 5).expect("search v1 again").len(),
+        1
+    );
+    assert_eq!(
+        snapshot_dir_files_and_mtimes(index_dir.path()),
+        fp_after_build
+    );
+
+    // 3. `sync` on unchanged docs without `--force` -> `UpToDate`, zero writes; with `--force` -> `Rebuilt`.
+    let (meta_noop, sync_noop) = index_dir.sync(&docs_v1, false).expect("sync noop");
+    assert_eq!(sync_noop, IndexState::UpToDate);
+    assert_eq!(meta_noop.documents.len(), 1);
+    assert_eq!(
+        snapshot_dir_files_and_mtimes(index_dir.path()),
+        fp_after_build
+    );
+
+    let (_meta_force, sync_force) = index_dir.sync(&docs_v1, true).expect("sync force");
+    assert_eq!(sync_force, IndexState::Rebuilt);
+
+    // 4. `open_or_build_with_tokenizers` detects mtime-only staleness -> `Rebuilt`.
+    let (_idx_mtime, state_mtime) = index_dir
+        .open_or_build_with_tokenizers(&docs_v1_new_mtime, &tokenizers)
+        .expect("mtime staleness rebuilds");
+    assert_eq!(state_mtime, IndexState::Rebuilt);
+
+    // 5. `open_or_build_with_tokenizers` detects content change -> `Rebuilt` and reflects new content.
+    let (idx_v2, state_v2) = index_dir
+        .open_or_build_with_tokenizers(&docs_v2, &tokenizers)
+        .expect("content change rebuilds");
+    assert_eq!(state_v2, IndexState::Rebuilt);
+    assert!(
+        idx_v2
+            .search("obsidian", 5)
+            .expect("old token gone")
+            .is_empty()
+    );
+    let hits_v2 = idx_v2.search("alabaster", 5).expect("new token found");
+    assert_eq!(hits_v2.len(), 1);
+    assert_eq!(hits_v2[0].path, "guide.md");
+
+    // 6. Corrupt `okfq-index-meta.json`, incompatible schema, and corrupt Tantivy `meta.json`
+    //    all auto-rebuild as `Rebuilt` via `open_or_build`.
+    fs::write(index_dir.path().join(INDEX_METADATA_FILENAME), b"{broken").expect("corrupt meta");
+    let (idx_repaired_meta, state_repaired_meta) = index_dir
+        .open_or_build_with_tokenizers(&docs_v2, &tokenizers)
+        .expect("corrupt metadata rebuilds");
+    assert_eq!(state_repaired_meta, IndexState::Rebuilt);
+    assert_eq!(
+        idx_repaired_meta
+            .search("alabaster", 5)
+            .expect("search")
+            .len(),
+        1
+    );
+
+    fs::write(
+        index_dir.path().join(INDEX_METADATA_FILENAME),
+        b"{\"schema_version\":999,\"tokenizer_signature\":\"other\",\"documents\":[]}\n",
+    )
+    .expect("incompatible meta");
+    let (_idx_incompat, state_incompat) = index_dir
+        .open_or_build_with_tokenizers(&docs_v2, &tokenizers)
+        .expect("incompatible schema rebuilds");
+    assert_eq!(state_incompat, IndexState::Rebuilt);
+
+    fs::write(index_dir.path().join("meta.json"), b"not tantivy json")
+        .expect("corrupt tantivy meta.json");
+    let (idx_repaired_tantivy, state_repaired_tantivy) = index_dir
+        .open_or_build(&docs_v2)
+        .expect("corrupt tantivy meta.json rebuilds");
+    assert_eq!(state_repaired_tantivy, IndexState::Rebuilt);
+    assert_eq!(
+        idx_repaired_tantivy
+            .search("alabaster", 5)
+            .expect("search")
+            .len(),
+        1
+    );
+
+    // 7. `sync` with `--force` on an empty cache reports `Built` (no prior index existed).
+    let fresh_cache = temp.path().join("fresh-cache");
+    let fresh_index_dir =
+        IndexDirectory::new_in(&fresh_cache, &root).expect("fresh index dir resolves");
+    let (meta_fresh_force, state_fresh_force) = fresh_index_dir
+        .sync(&docs_v2, true)
+        .expect("force on empty cache succeeds");
+    assert_eq!(state_fresh_force, IndexState::Built);
+    assert_eq!(meta_fresh_force.schema_version, INDEX_SCHEMA_VERSION);
+    assert_eq!(
+        meta_fresh_force.bundle_path.as_deref(),
+        Some(root.canonical_path().to_string_lossy().as_ref())
+    );
+    assert!(
+        meta_fresh_force
+            .built_at
+            .as_deref()
+            .is_some_and(is_utc_rfc3339_seconds)
+    );
+
+    // 8. Legacy v1 index on disk is rebuilt automatically by both `sync` and `open_or_build`.
+    let legacy_v1_payload = format!(
+        "{{\"schema_version\":1,\"tokenizer_signature\":\"{CURRENT_TOKENIZER_SIGNATURE}\",\"documents\":[{{\"path\":\"guide.md\",\"modified_time\":{{\"unix_seconds\":{},\"subsec_nanos\":0}},\"content_hash\":\"{}\"}}]}}\n",
+        t2.unix_seconds(),
+        docs_v2[0].content_hash
+    );
+    fs::write(
+        fresh_index_dir.path().join(INDEX_METADATA_FILENAME),
+        &legacy_v1_payload,
+    )
+    .expect("write legacy v1 metadata");
+    let (rebuilt_meta, rebuilt_state) = fresh_index_dir
+        .sync_at(&docs_v2, false, t2)
+        .expect("sync rebuilds v1");
+    assert_eq!(rebuilt_state, IndexState::Rebuilt);
+    assert_eq!(rebuilt_meta.schema_version, INDEX_SCHEMA_VERSION);
+    assert_eq!(
+        rebuilt_meta.built_at.as_deref(),
+        Some("2026-06-02T00:00:00Z")
+    );
+
+    fs::write(
+        fresh_index_dir.path().join(INDEX_METADATA_FILENAME),
+        &legacy_v1_payload,
+    )
+    .expect("rewrite legacy v1 metadata");
+    let (_idx_from_v1, search_v1_state) = fresh_index_dir
+        .open_or_build_with_tokenizers_at(&docs_v2, &tokenizers, t2)
+        .expect("open_or_build rebuilds v1");
+    assert_eq!(search_v1_state, IndexState::Rebuilt);
+}
+
+#[test]
+fn index_cache_lists_orders_and_prunes_missing_corrupt_and_legacy_entries_safely() {
+    let temp = TestTempDir::new("index-cache-unit");
+    let cache_root = temp.path().join("cache");
+    let bundle_z = temp.path().join("z-bundle");
+    let bundle_a = temp.path().join("a-bundle");
+    fs::create_dir_all(&bundle_a).expect("create bundle_a");
+    fs::create_dir_all(&bundle_z).expect("create bundle_z");
+
+    // Empty cache does not create directories on disk.
+    let cache = IndexCache::new_in(&cache_root).expect("cache resolves read-only");
+    assert_eq!(cache.cache_dir(), cache_root.as_path());
+    assert_eq!(cache.index_root(), cache_root.join("index").as_path());
+    assert!(cache.list_indexes().expect("list empty").is_empty());
+    let empty_prune = cache.prune_indexes().expect("prune empty");
+    assert!(empty_prune.pruned.is_empty());
+    assert!(empty_prune.kept.is_empty());
+    assert!(!cache_root.exists());
+
+    // Build indexes for both bundles with deterministic timestamps.
+    let root_a = BundleRoot::new(&bundle_a).expect("root_a");
+    let root_z = BundleRoot::new(&bundle_z).expect("root_z");
+    let dir_a = IndexDirectory::new_in(&cache_root, &root_a).expect("dir_a");
+    let dir_z = IndexDirectory::new_in(&cache_root, &root_z).expect("dir_z");
+    let tokenizers = SearchTokenizers::new().expect("tokenizers");
+    let ts_a = UtcTimestamp::from_utc_ymd_hms(2026, 12, 13, 1, 2, 3).expect("ts_a");
+    let ts_z = UtcTimestamp::from_utc_ymd_hms(2026, 12, 13, 4, 5, 6).expect("ts_z");
+    let docs_a = vec![
+        doc_from_markdown("a.md", "---\ntype: Concept\ntitle: A\n---\nAlpha\n", None),
+        doc_from_markdown("b.md", "---\ntype: Concept\ntitle: B\n---\nBeta\n", None),
+    ];
+    let docs_z = vec![doc_from_markdown(
+        "z.md",
+        "---\ntype: Concept\ntitle: Z\n---\nZeta\n",
+        None,
+    )];
+    dir_z
+        .build_with_tokenizers_at(&docs_z, &tokenizers, ts_z)
+        .expect("build z");
+    dir_a
+        .build_with_tokenizers_at(&docs_a, &tokenizers, ts_a)
+        .expect("build a");
+
+    // Add stray file (ignored), corrupt index dir, and legacy v1 index dir.
+    fs::write(cache.index_root().join(".DS_Store"), b"ignored").expect("write stray file");
+    let corrupt_dir = cache.index_root().join("0000corrupt00000");
+    fs::create_dir_all(&corrupt_dir).expect("create corrupt dir");
+    fs::write(corrupt_dir.join(INDEX_METADATA_FILENAME), b"not json").expect("write corrupt");
+
+    let legacy_dir = cache.index_root().join("1111legacy111111");
+    fs::create_dir_all(&legacy_dir).expect("create legacy dir");
+    build_index_with_tokenizers(&legacy_dir, &docs_z, &tokenizers).expect("build raw base");
+    let legacy_v1 = format!(
+        "{{\"schema_version\":1,\"tokenizer_signature\":\"{CURRENT_TOKENIZER_SIGNATURE}\",\"documents\":[{{\"path\":\"z.md\",\"modified_time\":null,\"content_hash\":\"{}\"}}]}}\n",
+        docs_z[0].content_hash
+    );
+    fs::write(legacy_dir.join(INDEX_METADATA_FILENAME), legacy_v1).expect("write v1");
+
+    let listed = cache.list_indexes().expect("list populated");
+    assert_eq!(
+        listed,
+        vec![
+            CachedIndexEntry {
+                bundle: Some(root_a.canonical_path().to_string_lossy().into_owned()),
+                bundle_key: dir_a.bundle_key().to_owned(),
+                built_at: Some("2026-12-13T01:02:03Z".to_owned()),
+                concepts: Some(2),
+            },
+            CachedIndexEntry {
+                bundle: Some(root_z.canonical_path().to_string_lossy().into_owned()),
+                bundle_key: dir_z.bundle_key().to_owned(),
+                built_at: Some("2026-12-13T04:05:06Z".to_owned()),
+                concepts: Some(1),
+            },
+            CachedIndexEntry {
+                bundle: None,
+                bundle_key: "0000corrupt00000".to_owned(),
+                built_at: None,
+                concepts: None,
+            },
+            CachedIndexEntry {
+                bundle: None,
+                bundle_key: "1111legacy111111".to_owned(),
+                built_at: None,
+                concepts: Some(1),
+            },
+        ]
+    );
+
+    // Remove `bundle_z`, snapshot kept `dir_a` files & mtimes, and prune.
+    let kept_before = snapshot_dir_files_and_mtimes(dir_a.path());
+    fs::remove_dir_all(&bundle_z).expect("remove bundle_z");
+    let report = cache.prune_indexes().expect("prune succeeds");
+    assert_eq!(report.kept.len(), 1);
+    assert_eq!(report.kept[0].bundle_key, dir_a.bundle_key());
+    assert_eq!(
+        report
+            .pruned
+            .iter()
+            .map(|e| e.bundle_key.as_str())
+            .collect::<Vec<_>>(),
+        vec![dir_z.bundle_key(), "0000corrupt00000", "1111legacy111111"]
+    );
+    assert!(!dir_z.path().exists());
+    assert!(!corrupt_dir.exists());
+    assert!(!legacy_dir.exists());
+    assert_eq!(snapshot_dir_files_and_mtimes(dir_a.path()), kept_before);
+
+    // Invalid cache root rejection matches IndexDirectory.
+    assert!(matches!(
+        IndexCache::new_in("relative/cache"),
+        Err(IndexError::BoundaryViolation {
+            reason: IndexPathRejection::InvalidCacheRoot,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn search_populates_marked_snippets_field_matches_and_explain_query() {
+    let tokenizers = SearchTokenizers::new().expect("init tokenizers");
+    let docs = vec![
+        doc_from_markdown(
+            "en/tables.md",
+            "---\ntype: Concept\ntitle: Table Layout [v1]\n---\n\n# Table Formatting\n\nEach table aligns [cells] consistently.\n",
+            None,
+        ),
+        doc_from_markdown(
+            "ja/search.md",
+            "---\ntype: Concept\ntitle: 全文検索\ndescription: 概要説明\n---\n\n# 検索エンジン\n\n日本語の全文検索で概念を検索する。\n",
+            None,
+        ),
+        doc_from_markdown(
+            "title-only-no-desc.md",
+            "---\ntype: Concept\ntitle: Quartz [Guide]\n---\n\nUnrelated prose.\n",
+            None,
+        ),
+        doc_from_markdown(
+            "title-only-with-desc.md",
+            "---\ntype: Concept\ntitle: Quartz Summary\ndescription: Description with [brackets].\n---\n\nUnrelated prose.\n",
+            None,
+        ),
+    ];
+    let doc_by_path: BTreeMap<&str, &SearchDocument> =
+        docs.iter().map(|doc| (doc.path.as_str(), doc)).collect();
+
+    let index = build_index_in_ram(&docs, &tokenizers).expect("build ram index");
+
+    // 1. Stemmed English match (`tables` -> `table`/`Table`) produces matches across title,
+    //    headings, and body with exact byte offsets into each stored field, unmarked `snippet`,
+    //    and marked `marked_snippet` with literal `[` / `]` escaped.
+    let en_hits = index.search("tables", 10).expect("search tables");
+    assert_eq!(en_hits.len(), 1);
+    let en_hit = &en_hits[0];
+    assert_eq!(en_hit.path, "en/tables.md");
+    assert_eq!(en_hit.snippet, "Table Formatting");
+    assert_eq!(en_hit.marked_snippet, "[[Table]] Formatting");
+    assert_eq!(
+        strip_snippet_markers(&en_hit.marked_snippet),
+        en_hit.snippet
+    );
+
+    let en_doc = doc_by_path["en/tables.md"];
+    assert_eq!(
+        en_hit.matches,
+        vec![
+            SearchMatch {
+                field: SearchFieldKind::Title,
+                start: 0,
+                end: "Table".len(),
+                term: "Table".to_owned(),
+            },
+            SearchMatch {
+                field: SearchFieldKind::Headings,
+                start: 0,
+                end: "Table".len(),
+                term: "Table".to_owned(),
+            },
+            SearchMatch {
+                field: SearchFieldKind::Body,
+                start: 0,
+                end: "Table".len(),
+                term: "Table".to_owned(),
+            },
+            SearchMatch {
+                field: SearchFieldKind::Body,
+                start: en_doc.body.find("table").expect("body table"),
+                end: en_doc.body.find("table").expect("body table") + "table".len(),
+                term: "table".to_owned(),
+            },
+        ]
+    );
+    for m in &en_hit.matches {
+        assert_eq!(
+            en_doc.field_text(m.field).get(m.start..m.end),
+            Some(m.term.as_str()),
+            "match offset must slice exact term bytes: {m:?}"
+        );
+    }
+
+    // Body passage containing literal `[cells]` escapes brackets and wraps `[[aligns]]`.
+    let align_hits = index.search("aligns", 10).expect("search aligns");
+    assert_eq!(align_hits.len(), 1);
+    assert_eq!(
+        align_hits[0].snippet,
+        "Each table aligns [cells] consistently."
+    );
+    assert_eq!(
+        align_hits[0].marked_snippet,
+        "Each table [[aligns]] [\\[cells[\\]] consistently."
+    );
+    assert_eq!(
+        strip_snippet_markers(&align_hits[0].marked_snippet),
+        align_hits[0].snippet
+    );
+
+    // 2. Japanese multi-term query (`全文 検索`) merges touching matched tokens (`全文` + `検索`)
+    //    into `[[全文検索]]` and reports exact UTF-8 byte offsets for every matched token across
+    //    title, headings, and body.
+    let ja_hits = index.search("全文 検索", 10).expect("search 全文 検索");
+    assert_eq!(ja_hits.len(), 1);
+    let ja_hit = &ja_hits[0];
+    assert_eq!(ja_hit.path, "ja/search.md");
+    assert_eq!(ja_hit.snippet, "日本語の全文検索で概念を検索する。");
+    assert_eq!(
+        ja_hit.marked_snippet,
+        "日本語の[[全文検索]]で概念を[[検索]]する。"
+    );
+    assert_eq!(
+        strip_snippet_markers(&ja_hit.marked_snippet),
+        ja_hit.snippet
+    );
+    let ja_doc = doc_by_path["ja/search.md"];
+    assert!(!ja_hit.matches.is_empty());
+    assert!(
+        ja_hit
+            .matches
+            .iter()
+            .any(|m| m.field == SearchFieldKind::Title && m.term == "全文")
+    );
+    assert!(
+        ja_hit
+            .matches
+            .iter()
+            .any(|m| m.field == SearchFieldKind::Headings && m.term == "検索")
+    );
+    assert!(
+        ja_hit
+            .matches
+            .iter()
+            .any(|m| m.field == SearchFieldKind::Body && m.term == "検索")
+    );
+    for m in &ja_hit.matches {
+        assert_eq!(
+            ja_doc.field_text(m.field).get(m.start..m.end),
+            Some(m.term.as_str()),
+            "Japanese match offset must slice exact UTF-8 bytes: {m:?}"
+        );
+    }
+
+    // 3. Title-only fallbacks: `title` fallback wraps matched title term and escapes `[` / `]`;
+    //    `description` fallback escapes `[` / `]` without wrapping match markers.
+    let quartz_hits = index.search("quartz", 10).expect("search quartz");
+    assert_eq!(quartz_hits.len(), 2);
+    let no_desc = quartz_hits
+        .iter()
+        .find(|h| h.path == "title-only-no-desc.md")
+        .expect("no-desc hit");
+    assert_eq!(no_desc.snippet, "Quartz [Guide]");
+    assert_eq!(no_desc.marked_snippet, "[[Quartz]] [\\[Guide[\\]]");
+    assert!(no_desc.matched_spans.is_empty());
+    assert_eq!(
+        no_desc.matches,
+        vec![SearchMatch {
+            field: SearchFieldKind::Title,
+            start: 0,
+            end: "Quartz".len(),
+            term: "Quartz".to_owned(),
+        }]
+    );
+
+    let with_desc = quartz_hits
+        .iter()
+        .find(|h| h.path == "title-only-with-desc.md")
+        .expect("with-desc hit");
+    assert_eq!(with_desc.snippet, "Description with [brackets].");
+    assert_eq!(
+        with_desc.marked_snippet,
+        "Description with [\\[brackets[\\]]."
+    );
+    assert!(with_desc.matched_spans.is_empty());
+    assert_eq!(with_desc.matches.len(), 1);
+    assert_eq!(with_desc.matches[0].field, SearchFieldKind::Title);
+
+    // 4. `explain_query` reports deduplicated Japanese & English tokens with distinct-concept
+    //    hit counts across all three indexed fields (a concept matching in title + heading + body
+    //    counts once, not three times), surfacing exact `vaporetto` compound segmentation.
+    assert_eq!(
+        index.explain_query("全文 検索").expect("explain ja spaced"),
+        QueryExplanation {
+            japanese: vec![
+                TokenHitCount {
+                    token: "全文".to_owned(),
+                    hits: 1,
+                },
+                TokenHitCount {
+                    token: "検索".to_owned(),
+                    hits: 1,
+                },
+            ],
+            english: vec![
+                TokenHitCount {
+                    token: "全文".to_owned(),
+                    hits: 0,
+                },
+                TokenHitCount {
+                    token: "検索".to_owned(),
+                    hits: 0,
+                },
+            ],
+        }
+    );
+    assert_eq!(
+        index
+            .explain_query("全文検索")
+            .expect("explain ja compound"),
+        QueryExplanation {
+            japanese: vec![
+                TokenHitCount {
+                    token: "全文".to_owned(),
+                    hits: 1,
+                },
+                TokenHitCount {
+                    token: "検".to_owned(),
+                    hits: 1,
+                },
+                TokenHitCount {
+                    token: "索".to_owned(),
+                    hits: 1,
+                },
+            ],
+            english: vec![TokenHitCount {
+                token: "全文検索".to_owned(),
+                hits: 1,
+            }],
+        }
+    );
+    assert_eq!(
+        index.explain_query("tables").expect("explain en"),
+        QueryExplanation {
+            japanese: vec![TokenHitCount {
+                token: "tables".to_owned(),
+                hits: 0,
+            }],
+            english: vec![TokenHitCount {
+                token: "tabl".to_owned(),
+                hits: 1,
+            }],
+        }
+    );
+    assert_eq!(
+        index.explain_query("quartz").expect("explain multi-doc"),
+        QueryExplanation {
+            japanese: vec![TokenHitCount {
+                token: "quartz".to_owned(),
+                hits: 2,
+            }],
+            english: vec![TokenHitCount {
+                token: "quartz".to_owned(),
+                hits: 2,
+            }],
+        }
+    );
+    assert_eq!(
+        index.explain_query("missingtoken").expect("explain zero"),
+        QueryExplanation {
+            japanese: vec![TokenHitCount {
+                token: "missingtoken".to_owned(),
+                hits: 0,
+            }],
+            english: vec![TokenHitCount {
+                token: "missingtoken".to_owned(),
+                hits: 0,
+            }],
+        }
+    );
+    assert_eq!(
+        index.explain_query("!!! --- ???").expect("explain punct"),
+        QueryExplanation {
+            japanese: Vec::new(),
+            english: Vec::new(),
+        }
+    );
+    assert_eq!(
+        index
+            .explain_query("the and of")
+            .expect("explain stopwords"),
+        QueryExplanation {
+            japanese: Vec::new(),
+            english: Vec::new(),
+        }
+    );
 }

@@ -73,9 +73,9 @@ fn assert_no_concept_paths(output: &CliOutput) {
         "expected empty stdout, got {:?}",
         output.stdout
     );
-    assert!(
-        output.stderr.is_empty(),
-        "expected empty stderr, got {:?}",
+    assert_eq!(
+        output.stderr, "okfq links: 0 results\n",
+        "expected exact zero-result stderr summary, got {:?}",
         output.stderr
     );
 }
@@ -88,9 +88,10 @@ fn assert_sorted_concept_paths(output: &CliOutput, expected_paths: &[&str]) {
         output.stdout,
         output.stderr
     );
-    assert!(
-        output.stderr.is_empty(),
-        "expected empty stderr on reached concepts, got {:?}",
+    assert_eq!(
+        output.stderr,
+        format!("okfq links: {} results\n", expected_paths.len()),
+        "expected exact stderr summary on reached concepts, got {:?}",
         output.stderr
     );
     let expected_stdout = if expected_paths.is_empty() {
@@ -402,15 +403,24 @@ fn invalid_traversal_options_and_usage_exit_2_for_explicit_and_omitted_bundle() 
             ],
             None,
         ),
-        &["<concept>", "usage: okfq"],
+        &[
+            "<concept>",
+            "Run 'okfq help' for the full synopsis, or 'okfq help <subcommand>' for details.",
+        ],
     );
     assert_operational_error(
         &run_okfq(["links"], Some(&bundle_dir)),
-        &["<concept>", "usage: okfq"],
+        &[
+            "<concept>",
+            "Run 'okfq help' for the full synopsis, or 'okfq help <subcommand>' for details.",
+        ],
     );
     assert_operational_error(
         &run_okfq(["links", "--depth", "2"], Some(&bundle_dir)),
-        &["<concept>", "usage: okfq"],
+        &[
+            "<concept>",
+            "Run 'okfq help' for the full synopsis, or 'okfq help <subcommand>' for details.",
+        ],
     );
 
     // Duplicate `--bundle`, missing `--bundle` value, and empty `--bundle ""`.
@@ -1533,16 +1543,17 @@ fn repository_docs_bundle_traverses_check_deadlinks_with_all_directions_and_dept
             output.stderr
         );
         assert!(
-            output.stderr.is_empty(),
-            "expected empty stderr, got {:?}",
-            output.stderr
-        );
-        assert!(
             output.stdout.ends_with('\n'),
             "expected LF-terminated stdout, got {:?}",
             output.stdout
         );
         let paths: Vec<String> = output.stdout.lines().map(str::to_owned).collect();
+        assert_eq!(
+            output.stderr,
+            format!("okfq links: {} results\n", paths.len()),
+            "expected exact stderr summary, got {:?}",
+            output.stderr
+        );
         let mut sorted_copy = paths.clone();
         sorted_copy.sort();
         assert_eq!(paths, sorted_copy, "paths must be sorted ascending");
@@ -1738,4 +1749,591 @@ fn repository_docs_bundle_traverses_check_deadlinks_with_all_directions_and_dept
 
     let after = fingerprint_tree(&docs_dir);
     assert_eq!(after, before, "querying docs/ must never mutate docs/");
+}
+
+#[test]
+fn host_path_resolution_inside_and_outside_bundle_and_concept_hint_text() {
+    const CONCEPT_HINT: &str =
+        "Run 'okfq toc' to list concepts, or 'okfq find' to search by type or field.";
+
+    let temp = TempDir::new("links-host-paths");
+    let bundle_dir = temp.child("docs");
+    let outside_dir = temp.child("outside");
+
+    write_file(
+        &bundle_dir.join("use-cases/validate-bundle.md"),
+        concept_doc("See [actor](../actors/developer.md)."),
+    );
+    write_file(
+        &bundle_dir.join("actors/developer.md"),
+        concept_doc("# Developer"),
+    );
+    write_file(&bundle_dir.join("index.md"), "# Root Index\n");
+    write_file(&bundle_dir.join("log.md"), "# Log\n");
+    write_file(&bundle_dir.join("README.md"), "# Plain Readme\n");
+    write_file(
+        &bundle_dir.join(".hidden/secret.md"),
+        concept_doc("# Hidden"),
+    );
+    write_file(&outside_dir.join("external.md"), concept_doc("# External"));
+    // Unreadable / non-UTF-8 file outside the bundle proves external files are never read.
+    write_file(&outside_dir.join("bad.md"), [0xff_u8, 0xfe]);
+
+    #[cfg(unix)]
+    {
+        symlink(
+            outside_dir.join("external.md"),
+            &bundle_dir.join("ext-file.md"),
+        );
+        symlink(&outside_dir, &bundle_dir.join("ext-dir"));
+        symlink(
+            bundle_dir.join("use-cases/validate-bundle.md"),
+            &bundle_dir.join("alias.md"),
+        );
+        symlink(
+            bundle_dir.join("use-cases"),
+            &bundle_dir.join("use-cases-link"),
+        );
+        symlink(
+            bundle_dir.join("use-cases/validate-bundle.md"),
+            &bundle_dir.join(".secret-alias.md"),
+        );
+        symlink(
+            bundle_dir.join("use-cases"),
+            &bundle_dir.join(".hidden-dir-link"),
+        );
+        symlink(".", &bundle_dir.join(".dot-root-loop"));
+    }
+
+    let canonical_bundle = std::fs::canonicalize(&bundle_dir)
+        .expect("bundle canonicalizes")
+        .display()
+        .to_string();
+    let before_bundle = fingerprint_tree(&bundle_dir);
+    let before_outside = fingerprint_tree(&outside_dir);
+
+    // 1. Host-relative path (`docs/use-cases/validate-bundle.md`), `./docs/...`, host-relative
+    //    without `.md`, and shell-completed absolute path all resolve identically to Concept ID.
+    let abs_concept = bundle_dir.join("use-cases/validate-bundle.md");
+    let canon_concept = std::fs::canonicalize(&abs_concept).expect("concept path canonicalizes");
+    for output in [
+        run_okfq(
+            [
+                "links",
+                "--bundle",
+                "docs",
+                "docs/use-cases/validate-bundle.md",
+            ],
+            Some(temp.path()),
+        ),
+        run_okfq(
+            [
+                "links",
+                "--bundle",
+                "docs",
+                "./docs/use-cases/validate-bundle.md",
+            ],
+            Some(temp.path()),
+        ),
+        run_okfq(
+            [
+                "links",
+                "--bundle",
+                "docs",
+                "docs/use-cases/validate-bundle",
+            ],
+            Some(temp.path()),
+        ),
+        run_okfq(
+            [
+                OsStr::new("links"),
+                OsStr::new("--bundle"),
+                bundle_dir.as_os_str(),
+                abs_concept.as_os_str(),
+            ],
+            None,
+        ),
+        run_okfq(
+            [
+                OsStr::new("links"),
+                OsStr::new("--bundle"),
+                bundle_dir.as_os_str(),
+                canon_concept.as_os_str(),
+            ],
+            None,
+        ),
+    ] {
+        assert_sorted_concept_paths(&output, &["actors/developer.md"]);
+    }
+
+    // 2. Host path inside bundle pointing to reserved (`index.md`, `log.md`), non-concept
+    //    (`README.md`), directory (`docs/use-cases`), or missing target emits the discovery hint.
+    for (operand, expected_reason) in [
+        ("docs/index.md", "reserved file"),
+        ("docs/log.md", "reserved file"),
+        ("docs/README.md", "not a concept"),
+        ("docs/use-cases", "directory"),
+        ("docs/use-cases/missing.md", "no in-bundle concept"),
+        ("docs/use-cases/Validate-Bundle.md", "no in-bundle concept"),
+    ] {
+        let out = run_okfq(["links", "--bundle", "docs", operand], Some(temp.path()));
+        assert_operational_error(&out, &[operand, expected_reason, CONCEPT_HINT]);
+    }
+
+    // 3. Bundle-relative reserved, non-concept, and missing targets also carry the discovery hint.
+    for operand in ["index.md", "log.md", "README.md", "no-such-concept"] {
+        let out = run_links_bundle(&bundle_dir, operand, &[]);
+        assert_operational_error(&out, &[operand, CONCEPT_HINT]);
+    }
+
+    // 4. Host path to dot-path inside bundle is rejected as dot-path.
+    let dot_out = run_okfq(
+        ["links", "--bundle", "docs", "docs/.hidden/secret.md"],
+        Some(temp.path()),
+    );
+    assert_operational_error(&dot_out, &["docs/.hidden/secret.md", "dot-path"]);
+
+    // 5. Host paths outside the canonical bundle root (relative, absolute, nonexistent under
+    //    existing outside dir) are rejected naming the canonical bundle root without reading them.
+    let abs_outside = outside_dir.join("external.md");
+    let abs_outside_bad = outside_dir.join("bad.md");
+    let abs_outside_missing = outside_dir.join("missing.md");
+    for (args, expected_operand) in [
+        (
+            vec![
+                OsString::from("links"),
+                OsString::from("--bundle"),
+                OsString::from("docs"),
+                OsString::from("outside/external.md"),
+            ],
+            "outside/external.md".to_owned(),
+        ),
+        (
+            vec![
+                OsString::from("links"),
+                OsString::from("--bundle"),
+                bundle_dir.as_os_str().to_os_string(),
+                abs_outside.as_os_str().to_os_string(),
+            ],
+            abs_outside.display().to_string(),
+        ),
+        (
+            vec![
+                OsString::from("links"),
+                OsString::from("--bundle"),
+                bundle_dir.as_os_str().to_os_string(),
+                abs_outside_bad.as_os_str().to_os_string(),
+            ],
+            abs_outside_bad.display().to_string(),
+        ),
+        (
+            vec![
+                OsString::from("links"),
+                OsString::from("--bundle"),
+                bundle_dir.as_os_str().to_os_string(),
+                abs_outside_missing.as_os_str().to_os_string(),
+            ],
+            abs_outside_missing.display().to_string(),
+        ),
+    ] {
+        let out = run_okfq(args, Some(temp.path()));
+        assert_operational_error(
+            &out,
+            &[
+                &expected_operand,
+                "outside the bundle root",
+                &canonical_bundle,
+            ],
+        );
+        assert!(
+            !out.stderr.contains(CONCEPT_HINT),
+            "outside-bundle diagnostic should not include concept hint: {:?}",
+            out.stderr
+        );
+    }
+
+    // 6. Symlink containment: in-bundle symlink resolves, external/dot/case-mismatched symlinks fail.
+    #[cfg(unix)]
+    {
+        let in_sym = run_okfq(
+            ["links", "--bundle", "docs", "docs/alias.md"],
+            Some(temp.path()),
+        );
+        assert_sorted_concept_paths(&in_sym, &["actors/developer.md"]);
+
+        // Concept accessed through an in-bundle directory symlink resolves; trailing `/` on the
+        // directory symlink itself is classified as a directory (not missing).
+        let via_dir_sym = run_okfq(
+            [
+                "links",
+                "--bundle",
+                "docs",
+                "docs/use-cases-link/validate-bundle.md",
+            ],
+            Some(temp.path()),
+        );
+        assert_sorted_concept_paths(&via_dir_sym, &["actors/developer.md"]);
+
+        let dir_sym_trailing = run_okfq(
+            ["links", "--bundle", "docs", "docs/use-cases-link/"],
+            Some(temp.path()),
+        );
+        assert_operational_error(
+            &dir_sym_trailing,
+            &["docs/use-cases-link/", "directory", CONCEPT_HINT],
+        );
+
+        // Single-component relative symlinks under explicit `--bundle .` preserve dot-path
+        // exclusion, case-sensitivity, and external symlink containment.
+        for dot_operand in [
+            ".secret-alias.md",
+            ".hidden-dir-link/validate-bundle.md",
+            ".dot-root-loop/use-cases/validate-bundle.md",
+        ] {
+            let out = run_okfq(["links", "--bundle", ".", dot_operand], Some(&bundle_dir));
+            assert_operational_error(&out, &[dot_operand, "dot-path"]);
+        }
+
+        // In-bundle dot-prefixed symlink targeting `.` is also rejected under `--bundle docs`.
+        let root_loop_out = run_okfq(
+            [
+                "links",
+                "--bundle",
+                "docs",
+                "docs/.dot-root-loop/use-cases/validate-bundle.md",
+            ],
+            Some(temp.path()),
+        );
+        assert_operational_error(
+            &root_loop_out,
+            &[
+                "docs/.dot-root-loop/use-cases/validate-bundle.md",
+                "dot-path",
+            ],
+        );
+
+        // Case-mismatched single-component symlink under `--bundle .` fails case-sensitively on
+        // both case-sensitive (Linux) and case-insensitive (macOS) filesystems.
+        let case_mismatch_dot = run_okfq(["links", "--bundle", ".", "ALIAS.MD"], Some(&bundle_dir));
+        assert_operational_error(
+            &case_mismatch_dot,
+            &["ALIAS.MD", "no in-bundle concept", CONCEPT_HINT],
+        );
+
+        // Single-component external symlink Concept ID under `--bundle .` is rejected naming root.
+        let ext_dot = run_okfq(["links", "--bundle", ".", "ext-file"], Some(&bundle_dir));
+        assert_operational_error(
+            &ext_dot,
+            &["ext-file", "outside the bundle root", &canonical_bundle],
+        );
+
+        for ext_host in [
+            "docs/ext-file.md",
+            "docs/ext-file",
+            "docs/ext-dir/external.md",
+            "docs/ext-dir/bad.md",
+            "docs/ext-dir/missing.md",
+        ] {
+            let ext_out = run_okfq(["links", "--bundle", "docs", ext_host], Some(temp.path()));
+            assert_operational_error(
+                &ext_out,
+                &[ext_host, "outside the bundle root", &canonical_bundle],
+            );
+        }
+    }
+
+    // 7. Bundle located beneath a dot-prefixed parent directory resolves host paths cleanly.
+    let dot_parent_bundle = temp.child(".dot-parent/docs");
+    write_file(
+        &dot_parent_bundle.join("use-cases/validate-bundle.md"),
+        concept_doc("See [actor](../actors/developer.md)."),
+    );
+    write_file(
+        &dot_parent_bundle.join("actors/developer.md"),
+        concept_doc("# Developer"),
+    );
+    let dot_parent_abs = dot_parent_bundle.join("use-cases/validate-bundle.md");
+    assert_sorted_concept_paths(
+        &run_okfq(
+            [
+                OsStr::new("links"),
+                OsStr::new("--bundle"),
+                dot_parent_bundle.as_os_str(),
+                dot_parent_abs.as_os_str(),
+            ],
+            None,
+        ),
+        &["actors/developer.md"],
+    );
+    assert_sorted_concept_paths(
+        &run_okfq(
+            [
+                "links",
+                "--bundle",
+                ".dot-parent/docs",
+                ".dot-parent/docs/use-cases/validate-bundle.md",
+            ],
+            Some(temp.path()),
+        ),
+        &["actors/developer.md"],
+    );
+
+    // 8. Dogfood host-relative and absolute paths against repository `docs/`.
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let dogfood = run_okfq(
+        [
+            "links",
+            "--bundle",
+            "docs",
+            "docs/use-cases/validate-bundle.md",
+        ],
+        Some(&repo_root),
+    );
+    assert_eq!(dogfood.code, Some(0));
+    assert!(dogfood.stdout.contains("behaviors/validate.md\n"));
+    assert_eq!(
+        dogfood.stderr,
+        format!("okfq links: {} results\n", dogfood.stdout.lines().count())
+    );
+
+    let dogfood_abs = run_okfq(
+        [
+            OsStr::new("links"),
+            OsStr::new("--bundle"),
+            OsStr::new("docs"),
+            repo_root
+                .join("docs/use-cases/validate-bundle.md")
+                .as_os_str(),
+        ],
+        Some(&repo_root),
+    );
+    assert_eq!(dogfood_abs.code, Some(0));
+    assert_eq!(dogfood_abs.stdout, dogfood.stdout);
+    assert_eq!(dogfood_abs.stderr, dogfood.stderr);
+
+    let dogfood_index = run_okfq(
+        ["links", "--bundle", "docs", "docs/index.md"],
+        Some(&repo_root),
+    );
+    assert_operational_error(
+        &dogfood_index,
+        &["docs/index.md", "reserved file", CONCEPT_HINT],
+    );
+
+    assert_eq!(fingerprint_tree(&bundle_dir), before_bundle);
+    assert_eq!(fingerprint_tree(&outside_dir), before_outside);
+}
+
+#[test]
+fn quiet_suppresses_stderr_summary_while_preserving_results_and_errors() {
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+
+    let normal = run_okfq(
+        ["links", "--bundle", "docs", "use-cases/validate-bundle"],
+        Some(&repo_root),
+    );
+    let quiet = run_okfq(
+        [
+            "links",
+            "--quiet",
+            "--bundle",
+            "docs",
+            "use-cases/validate-bundle",
+        ],
+        Some(&repo_root),
+    );
+    assert_eq!(normal.code, Some(0));
+    assert_eq!(quiet.code, Some(0));
+    assert_eq!(quiet.stdout, normal.stdout);
+    assert_eq!(normal.stderr, "okfq links: 3 results\n");
+    assert!(quiet.stderr.is_empty());
+
+    // Zero results with `--quiet` also leaves stderr empty.
+    let zero_quiet = run_okfq(
+        [
+            "links",
+            "--bundle",
+            "docs",
+            "actors/developer",
+            "--direction",
+            "out",
+            "--quiet",
+        ],
+        Some(&repo_root),
+    );
+    assert_eq!(zero_quiet.code, Some(0));
+    assert!(zero_quiet.stdout.is_empty());
+    assert!(zero_quiet.stderr.is_empty());
+
+    // Operational and usage errors are never suppressed by `--quiet`.
+    let missing_quiet = run_okfq(
+        ["links", "--quiet", "--bundle", "docs", "no-such-concept"],
+        Some(&repo_root),
+    );
+    assert_operational_error(
+        &missing_quiet,
+        &[
+            "error:",
+            "no-such-concept",
+            "Run 'okfq toc' to list concepts, or 'okfq find' to search by type or field.",
+        ],
+    );
+    assert!(!missing_quiet.stderr.contains("okfq links:"));
+
+    for (args, needle) in [
+        (
+            vec!["links", "--quiet", "actors/developer", "--quiet"],
+            "duplicate --quiet",
+        ),
+        (
+            vec!["links", "--quiet=true", "actors/developer"],
+            "--quiet=true",
+        ),
+        (vec!["links", "-q", "actors/developer"], "-q"),
+        (vec!["links", "--strict", "actors/developer"], "--strict"),
+    ] {
+        let out = run_okfq(args, Some(&repo_root));
+        assert_operational_error(
+            &out,
+            &[
+                needle,
+                "Run 'okfq help' for the full synopsis, or 'okfq help <subcommand>' for details.",
+            ],
+        );
+        assert_eq!(out.stderr.lines().count(), 2);
+    }
+}
+
+#[test]
+fn format_json_fixture_round_trips_counts_and_emits_structured_errors() {
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let docs_canonical = std::fs::canonicalize(repo_root.join("docs")).expect("docs canonicalizes");
+
+    // 1. Populated traversal: text↔json count round-trip + exact keys.
+    let text_out = run_okfq(
+        ["links", "--bundle", "docs", "use-cases/validate-bundle"],
+        Some(&repo_root),
+    );
+    let json_out = run_okfq(
+        [
+            "links",
+            "--bundle",
+            "docs",
+            "use-cases/validate-bundle",
+            "--format",
+            "json",
+        ],
+        Some(&repo_root),
+    );
+    assert_eq!(text_out.code, Some(0));
+    assert_eq!(json_out.code, Some(0));
+    assert_eq!(json_out.stderr, text_out.stderr);
+    assert!(json_out.stdout.ends_with('\n') && !json_out.stdout.contains('\r'));
+    assert_eq!(json_out.stdout.lines().count(), 1);
+    let val: serde_json::Value = serde_json::from_str(&json_out.stdout).expect("valid links JSON");
+    assert_eq!(val.as_object().expect("object").len(), 5);
+    assert_eq!(val["schema"], 1);
+    assert_eq!(val["command"], "links");
+    assert_eq!(val["bundle"], docs_canonical.to_string_lossy().as_ref());
+    assert_eq!(val["status"], "ok");
+    let results = val["results"].as_array().expect("results array");
+    let text_lines: Vec<&str> = text_out.stdout.lines().collect();
+    assert_eq!(results.len(), text_lines.len());
+    assert!(!results.is_empty());
+    for (item, expected_path) in results.iter().zip(text_lines.iter()) {
+        let obj = item.as_object().expect("result object");
+        assert_eq!(obj.len(), 1);
+        assert_eq!(obj["path"], *expected_path);
+    }
+
+    // 2. Zero results + `--quiet`: empty results array, empty stderr.
+    let zero_json = run_okfq(
+        [
+            "links",
+            "--bundle",
+            "docs",
+            "--direction",
+            "out",
+            "--edge",
+            "path-field",
+            "actors/developer",
+            "--format=json",
+            "--quiet",
+        ],
+        Some(&repo_root),
+    );
+    assert_eq!(zero_json.code, Some(0));
+    assert!(zero_json.stderr.is_empty());
+    let zero_val: serde_json::Value =
+        serde_json::from_str(&zero_json.stdout).expect("valid zero links JSON");
+    assert_eq!(zero_val["results"], serde_json::json!([]));
+
+    // 3. Structured JSON errors for unknown concept, usage error, and missing bundle path.
+    let unknown_concept = run_okfq(
+        [
+            "links",
+            "--bundle",
+            "docs",
+            "no-such-concept",
+            "--format",
+            "json",
+        ],
+        Some(&repo_root),
+    );
+    assert_eq!(unknown_concept.code, Some(2));
+    assert!(unknown_concept.stdout.is_empty());
+    let err_val: serde_json::Value =
+        serde_json::from_str(&unknown_concept.stderr).expect("valid links JSON error");
+    assert_eq!(err_val["schema"], 1);
+    assert_eq!(err_val["command"], "links");
+    assert_eq!(err_val["status"], "error");
+    assert_eq!(err_val["error"]["kind"], "unknown_concept");
+    assert_eq!(err_val["error"]["path"], "no-such-concept");
+
+    let missing_concept = run_okfq(
+        ["links", "--bundle", "docs", "--format", "json"],
+        Some(&repo_root),
+    );
+    assert_eq!(missing_concept.code, Some(2));
+    assert!(missing_concept.stdout.is_empty());
+    let usage_val: serde_json::Value =
+        serde_json::from_str(&missing_concept.stderr).expect("valid links usage JSON error");
+    assert_eq!(usage_val["error"]["kind"], "usage");
+
+    let temp = TempDir::new("links-json-missing");
+    let missing = temp.child("missing");
+    let missing_bundle = run_okfq(
+        [
+            OsStr::new("links"),
+            OsStr::new("--bundle"),
+            missing.as_os_str(),
+            OsStr::new("a"),
+            OsStr::new("--format"),
+            OsStr::new("json"),
+        ],
+        None,
+    );
+    assert_eq!(missing_bundle.code, Some(2));
+    assert!(missing_bundle.stdout.is_empty());
+    let bundle_val: serde_json::Value =
+        serde_json::from_str(&missing_bundle.stderr).expect("valid missing bundle JSON error");
+    assert_eq!(bundle_val["error"]["kind"], "bundle_not_found");
+    assert_eq!(
+        bundle_val["error"]["path"],
+        missing.to_string_lossy().as_ref()
+    );
+
+    let bad_fmt = run_okfq(
+        [
+            "links",
+            "--bundle",
+            "docs",
+            "actors/developer",
+            "--format",
+            "yaml",
+        ],
+        Some(&repo_root),
+    );
+    assert_operational_error(&bad_fmt, &["invalid --format value 'yaml'", "okfq help"]);
+    assert_eq!(bad_fmt.stderr.lines().count(), 2);
 }

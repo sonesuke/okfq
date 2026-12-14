@@ -8,7 +8,7 @@ use saphyr::Scalar;
 
 use crate::core::frontmatter::{
     FrontmatterError, FrontmatterSplit, YamlMapping, YamlValue, parse_frontmatter_yaml,
-    split_frontmatter,
+    parse_frontmatter_yaml_with_line_offset, split_frontmatter,
 };
 use crate::core::timestamp::is_okf_timestamp;
 
@@ -60,8 +60,8 @@ impl From<FrontmatterError> for FormatErrorCause {
     fn from(error: FrontmatterError) -> Self {
         match error {
             FrontmatterError::UnclosedDelimiter => Self::UnclosedDelimiter,
-            FrontmatterError::DuplicateKey { message } => Self::DuplicateKey { message },
-            FrontmatterError::InvalidYaml { message } => Self::InvalidYaml { message },
+            FrontmatterError::DuplicateKey { message, .. } => Self::DuplicateKey { message },
+            FrontmatterError::InvalidYaml { message, .. } => Self::InvalidYaml { message },
             FrontmatterError::NotAMapping => Self::NotAMapping,
         }
     }
@@ -101,21 +101,39 @@ impl fmt::Display for FormatErrorCause {
 impl Error for FormatErrorCause {}
 
 /// Typed formatting error for an in-bundle Markdown document, retaining the bundle-relative file
-/// path and specific cause (`REQ-FMT-02`, `REQ-FMT-06`).
+/// path, 1-based source position, and specific cause (`REQ-FMT-02`, `REQ-FMT-06`, `REQ-FMT-08`).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FormatError {
     /// Bundle-relative path of the Markdown file that failed formatting.
     pub path: String,
+    /// 1-based line number from the beginning of the file.
+    pub line: usize,
+    /// 1-based column counting Unicode scalar values from the start of the line.
+    pub column: usize,
     /// Specific frontmatter or reserved-file formatting error cause.
     pub cause: FormatErrorCause,
 }
 
 impl FormatError {
-    /// Creates a new [`FormatError`] retaining `path` and `cause`.
+    /// Creates a new [`FormatError`] at line `1`, column `1`, retaining `path` and `cause`.
     #[must_use]
     pub fn new(path: impl Into<String>, cause: FormatErrorCause) -> Self {
+        Self::with_position(path, 1, 1, cause)
+    }
+
+    /// Creates a new [`FormatError`] at the given 1-based `(line, column)`, retaining `path` and
+    /// `cause`.
+    #[must_use]
+    pub fn with_position(
+        path: impl Into<String>,
+        line: usize,
+        column: usize,
+        cause: FormatErrorCause,
+    ) -> Self {
         Self {
             path: path.into(),
+            line: line.max(1),
+            column: column.max(1),
             cause,
         }
     }
@@ -123,7 +141,7 @@ impl FormatError {
 
 impl fmt::Display for FormatError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}: {}", self.path, self.cause)
+        write!(f, "{}:{}: {}", self.path, self.line, self.cause)
     }
 }
 
@@ -236,8 +254,15 @@ pub fn extract_and_format_frontmatter<'a>(
                 FormatErrorCause::IllegalLogFrontmatter,
             )),
             ReservedFrontmatterPolicy::Allowed => {
-                let mapping = parse_frontmatter_yaml(raw_yaml)
-                    .map_err(|error| FormatError::new(path, FormatErrorCause::from(error)))?;
+                let mapping =
+                    parse_frontmatter_yaml_with_line_offset(raw_yaml, 1).map_err(|error| {
+                        FormatError::with_position(
+                            path,
+                            error.line(),
+                            error.column(),
+                            FormatErrorCause::from(error),
+                        )
+                    })?;
                 Ok(FormattedFrontmatter {
                     frontmatter: Some(format_frontmatter_block(&mapping)),
                     body,
@@ -1761,7 +1786,7 @@ x-custom-ext: \"0.3\"
         );
         assert_eq!(
             err.to_string(),
-            "docs/bad.md: unclosed frontmatter block: missing closing `---` line"
+            "docs/bad.md:1: unclosed frontmatter block: missing closing `---` line"
         );
     }
 }

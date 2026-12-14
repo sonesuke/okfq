@@ -111,6 +111,38 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`help`](../beha
   - `standard output` = `subcommand help`
   - `standard error` = `empty`
 
+### Display subcommand help for `toc` with `okfq help <subcommand>`
+
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `omitted`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`help`](../behaviors/help.md) with `invocation form` = `okfq help <subcommand>`, `topic` = `toc`.
+- **Expected ending state:**
+  - `--bundle path` = `omitted`
+  - `exit status` = `0`
+  - `standard output` = `subcommand help`
+  - `standard error` = `empty`
+
+### Display subcommand help for `links` with `--help`
+
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `omitted`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`help`](../behaviors/help.md) with `invocation form` = `okfq <subcommand> --help`, `topic` = `links`.
+- **Expected ending state:**
+  - `--bundle path` = `omitted`
+  - `exit status` = `0`
+  - `standard output` = `subcommand help`
+  - `standard error` = `empty`
+
 ### Display subcommand help for `find` with `-h` from an unresolvable current working directory
 
 - **Subject:** `alice` ([`Developer`](../actors/developer.md))
@@ -169,6 +201,22 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`help`](../beha
   - `standard error` = `not run`
 - **Steps:**
   1. `alice` runs [`help`](../behaviors/help.md) with `invocation form` = `invalid arguments`, `topic` = `not applicable`.
+- **Expected ending state:**
+  - `--bundle path` = `omitted`
+  - `exit status` = `2`
+  - `standard output` = `empty`
+  - `standard error` = `invalid invocation diagnostic`
+
+### Report a two-line usage diagnostic on a subcommand usage error
+
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `omitted`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`help`](../behaviors/help.md) with `invocation form` = `subcommand usage error`, `topic` = `not applicable`.
 - **Expected ending state:**
   - `--bundle path` = `omitted`
   - `exit status` = `2`

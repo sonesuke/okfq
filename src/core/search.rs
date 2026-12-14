@@ -47,6 +47,22 @@ pub const DEFAULT_SNIPPET_MAX_COLUMNS: usize = 120;
 const ELLIPSIS: &str = "...";
 const ELLIPSIS_WIDTH: usize = 3;
 
+/// Opening plain-text marker wrapping each matched query term in a marked text snippet
+/// (`docs/behaviors/search.md`, `REQ-SRCH-10`).
+pub const SNIPPET_MATCH_START: &str = "[[";
+
+/// Closing plain-text marker wrapping each matched query term in a marked text snippet
+/// (`docs/behaviors/search.md`, `REQ-SRCH-10`).
+pub const SNIPPET_MATCH_END: &str = "]]";
+
+/// Escape sequence replacing a literal `[` in source text inside a marked snippet
+/// (`docs/behaviors/search.md`, `REQ-SRCH-10`).
+pub const SNIPPET_MARKER_ESCAPE_OPEN: &str = "[\\[";
+
+/// Escape sequence replacing a literal `]` in source text inside a marked snippet
+/// (`docs/behaviors/search.md`, `REQ-SRCH-10`).
+pub const SNIPPET_MARKER_ESCAPE_CLOSE: &str = "[\\]]";
+
 /// Indexing and query tokenization language supported by `okfq index` and `okfq search`
 /// (`docs/behaviors/build-index.md`, `docs/behaviors/search.md`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -336,6 +352,94 @@ impl MatchedTermSpan {
     }
 }
 
+/// A single matched query term occurrence within an indexed concept field (`title`, `headings`,
+/// or `body`), carrying exact UTF-8 byte offsets into that stored field text
+/// (`docs/behaviors/search.md`, `REQ-SRCH-09`).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SearchMatch {
+    /// Logical indexed field containing the match (`Title`, `Headings`, or `Body`).
+    pub field: SearchFieldKind,
+    /// Inclusive start UTF-8 byte offset within the stored field text.
+    pub start: usize,
+    /// Exclusive end UTF-8 byte offset within the stored field text.
+    pub end: usize,
+    /// Exact matched substring sliced from the stored field text at `start..end`.
+    pub term: String,
+}
+
+/// Pair of unmarked plain-text and plain-text-marked single-line snippets produced from the same
+/// 120-column UAX #11 truncation window (`docs/behaviors/search.md`, `REQ-SRCH-10`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SelectedSnippet {
+    /// Unmarked, unescaped plain-text snippet bounded to at most `max_columns` UAX #11 display
+    /// columns including any `...` elisions (used for `--format json`).
+    pub plain: String,
+    /// Marked text-mode snippet derived from the same truncation window with matched terms wrapped
+    /// in `[[` / `]]` (counted as zero width) and literal `[` / `]` in source text escaped as
+    /// `[\[` / `[\]]` (before `\:` colon escaping for `<path>: <snippet>` lines).
+    pub marked: String,
+}
+
+/// Per-token hit count across all indexed fields of one search language for `okfq search --explain`
+/// (`docs/behaviors/search.md`, `REQ-SRCH-11`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TokenHitCount {
+    /// Normalized query token produced by the language analyzer.
+    pub token: String,
+    /// Number of distinct indexed concepts matching [`Self::token`] in at least one indexed field
+    /// of that language (independent of `--limit`).
+    pub hits: usize,
+}
+
+/// Query tokenization and per-token distinct-concept hit counts for `okfq search --explain`
+/// (`docs/behaviors/search.md`, `REQ-SRCH-11`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct QueryExplanation {
+    /// Deduplicated Japanese (`vaporetto`) query tokens and hit counts in order of first
+    /// appearance.
+    pub japanese: Vec<TokenHitCount>,
+    /// Deduplicated English (`en_stem`) query tokens and hit counts in order of first appearance.
+    pub english: Vec<TokenHitCount>,
+}
+
+impl QueryExplanation {
+    /// Renders the four LF-terminated stderr lines (`tokens(ja)`, `tokens(en)`, `hits(ja)`,
+    /// `hits(en)`) emitted before the summary by `okfq search --explain`
+    /// (`docs/behaviors/search.md`, `REQ-SRCH-11`).
+    #[must_use]
+    pub fn render_lines(&self) -> String {
+        format!(
+            "tokens(ja): {}\ntokens(en): {}\nhits(ja): {}\nhits(en): {}\n",
+            format_explain_tokens(&self.japanese),
+            format_explain_tokens(&self.english),
+            format_explain_hits(&self.japanese),
+            format_explain_hits(&self.english),
+        )
+    }
+}
+
+fn format_explain_tokens(entries: &[TokenHitCount]) -> String {
+    if entries.is_empty() {
+        return "(none)".to_owned();
+    }
+    entries
+        .iter()
+        .map(|entry| entry.token.as_str())
+        .collect::<Vec<_>>()
+        .join("|")
+}
+
+fn format_explain_hits(entries: &[TokenHitCount]) -> String {
+    if entries.is_empty() {
+        return "(none)".to_owned();
+    }
+    entries
+        .iter()
+        .map(|entry| format!("{}={}", entry.token, entry.hits))
+        .collect::<Vec<_>>()
+        .join("|")
+}
+
 /// Extracts a [`SearchDocument`] from a single candidate bundle-relative `path` and UTF-8
 /// `content`, recording optional caller-supplied `modified_time` (`docs/behaviors/build-index.md`,
 /// `SPEC.md` Sections 2, 3.1, 3.2, 4, 4.1, 11.1, 11.2).
@@ -446,6 +550,22 @@ pub fn select_snippet(
     matched_spans: &[MatchedTermSpan],
     max_columns: usize,
 ) -> Option<String> {
+    select_snippet_pair(passages, matched_spans, max_columns).map(|pair| pair.plain)
+}
+
+/// Selects the best-matching passage from `passages` given `matched_spans` and returns both the
+/// unmarked plain-text snippet and the marked text-mode snippet (`[[ ]]` around matched terms,
+/// literal `[` / `]` escaped as `[\[` / `[\]]`, markers counted as zero display width) computed
+/// from the same `max_columns` UAX #11 display-column window (`docs/behaviors/search.md`,
+/// `REQ-SRCH-10`).
+///
+/// Returns `None` when no passage matches any valid non-empty span in `matched_spans`.
+#[must_use]
+pub fn select_snippet_pair(
+    passages: &[SearchPassage],
+    matched_spans: &[MatchedTermSpan],
+    max_columns: usize,
+) -> Option<SelectedSnippet> {
     let mut best: Option<(usize, usize, usize, Vec<Range<usize>>)> = None;
 
     for (index, passage) in passages.iter().enumerate() {
@@ -475,7 +595,7 @@ pub fn select_snippet(
 
     let (_, _, best_idx, local_spans) = best?;
     let passage = passages.get(best_idx)?;
-    Some(format_passage_snippet(
+    Some(format_passage_snippet_pair(
         &passage.text,
         &local_spans,
         max_columns,
@@ -497,19 +617,58 @@ pub fn select_snippet_with_fallback(
     title: Option<&str>,
     max_columns: usize,
 ) -> String {
-    if let Some(snippet) = select_snippet(passages, matched_spans, max_columns) {
-        return snippet;
+    select_snippet_pair_with_fallback(
+        passages,
+        matched_spans,
+        &[],
+        description,
+        title,
+        max_columns,
+    )
+    .plain
+}
+
+/// Selects both unmarked plain-text and marked text-mode single-line snippets for a matched
+/// concept, falling back to frontmatter `description` and then frontmatter `title` (marking any
+/// matched terms in `title_spans` when falling back to `title`, and escaping literal `[` / `]` in
+/// every marked fallback) when no body or ATX heading passage matched (`docs/behaviors/search.md`,
+/// `REQ-SRCH-10`).
+#[must_use]
+pub fn select_snippet_pair_with_fallback(
+    passages: &[SearchPassage],
+    matched_spans: &[MatchedTermSpan],
+    title_spans: &[Range<usize>],
+    description: Option<&str>,
+    title: Option<&str>,
+    max_columns: usize,
+) -> SelectedSnippet {
+    if let Some(pair) = select_snippet_pair(passages, matched_spans, max_columns) {
+        return pair;
     }
 
     if let Some(desc) = description.and_then(normalize_single_line) {
-        return truncate_collapsed_from_start(&desc, max_columns);
+        let window = truncate_collapsed_from_start_window(&desc, max_columns);
+        return SelectedSnippet {
+            plain: render_plain_window(&desc, window),
+            marked: render_marked_window(&desc, window, &[]),
+        };
     }
 
-    if let Some(title_text) = title.and_then(normalize_single_line) {
-        return truncate_collapsed_from_start(&title_text, max_columns);
+    if let Some(raw_title) = title {
+        let (collapsed, mapped_spans) = collapse_with_mapped_spans(raw_title, title_spans);
+        if !collapsed.is_empty() {
+            let window = truncate_collapsed_from_start_window(&collapsed, max_columns);
+            return SelectedSnippet {
+                plain: render_plain_window(&collapsed, window),
+                marked: render_marked_window(&collapsed, window, &mapped_spans),
+            };
+        }
     }
 
-    String::new()
+    SelectedSnippet {
+        plain: String::new(),
+        marked: String::new(),
+    }
 }
 
 /// Selects a formatted single-line snippet for `document` given `matched_spans`, applying the
@@ -530,6 +689,79 @@ pub fn select_document_snippet(
     )
 }
 
+/// Selects both unmarked and marked single-line snippets for `document` given full field-level
+/// `matches` (`title`, `headings`, and `body`), applying the `description` then `title` fallback
+/// when no body or ATX heading passage matched (`docs/behaviors/search.md`, `REQ-SRCH-10`).
+#[must_use]
+pub fn select_document_snippet_pair(
+    document: &SearchDocument,
+    matches: &[SearchMatch],
+    max_columns: usize,
+) -> SelectedSnippet {
+    let mut matched_spans = Vec::new();
+    let mut title_spans = Vec::new();
+    for entry in matches {
+        match entry.field {
+            SearchFieldKind::Title => title_spans.push(entry.start..entry.end),
+            SearchFieldKind::Headings => {
+                matched_spans.push(MatchedTermSpan::headings(entry.start..entry.end));
+            }
+            SearchFieldKind::Body => {
+                matched_spans.push(MatchedTermSpan::body(entry.start..entry.end));
+            }
+        }
+    }
+    select_snippet_pair_with_fallback(
+        &document.passages,
+        &matched_spans,
+        &title_spans,
+        document.description.as_deref(),
+        (!document.title.is_empty()).then_some(document.title.as_str()),
+        max_columns,
+    )
+}
+
+/// Escapes literal `[` and `]` marker characters in `text` as `[\[` and `[\]]`
+/// (`docs/behaviors/search.md`, `REQ-SRCH-10`).
+#[must_use]
+pub fn escape_snippet_marker_chars(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    push_escaped_marker_chars(&mut out, text);
+    out
+}
+
+/// Decodes a marked text-mode snippet (before `\:` escaping) back to unmarked plain text by
+/// decoding `[\[` → `[` and `[\]]` → `]` and removing `[[` / `]]` match markers
+/// (`docs/behaviors/search.md`, `REQ-SRCH-10`).
+#[must_use]
+pub fn strip_snippet_markers(marked: &str) -> String {
+    let mut out = String::with_capacity(marked.len());
+    let mut rest = marked;
+    while let Some(idx) = rest.find(['[', ']']) {
+        out.push_str(rest.get(..idx).unwrap_or(""));
+        let tail = rest.get(idx..).unwrap_or("");
+        if let Some(after) = tail.strip_prefix(SNIPPET_MARKER_ESCAPE_OPEN) {
+            out.push('[');
+            rest = after;
+        } else if let Some(after) = tail.strip_prefix(SNIPPET_MARKER_ESCAPE_CLOSE) {
+            out.push(']');
+            rest = after;
+        } else if let Some(after) = tail.strip_prefix(SNIPPET_MATCH_START) {
+            rest = after;
+        } else if let Some(after) = tail.strip_prefix(SNIPPET_MATCH_END) {
+            rest = after;
+        } else {
+            let mut chars = tail.chars();
+            if let Some(ch) = chars.next() {
+                out.push(ch);
+            }
+            rest = chars.as_str();
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Collapses `text` onto a single line and truncates it from the start to at most `max_columns`
 /// Unicode UAX #11 display columns, appending `...` when trailing text is omitted.
 #[must_use]
@@ -537,7 +769,8 @@ pub fn truncate_to_display_width(text: &str, max_columns: usize) -> String {
     let Some(collapsed) = normalize_single_line(text) else {
         return String::new();
     };
-    truncate_collapsed_from_start(&collapsed, max_columns)
+    let window = truncate_collapsed_from_start_window(&collapsed, max_columns);
+    render_plain_window(&collapsed, window)
 }
 
 fn is_valid_concept_candidate_path(path: &str) -> bool {
@@ -995,7 +1228,7 @@ fn collapse_with_mapped_spans(
         let new_end = collapsed.len();
 
         for (span, slot) in local_spans.iter().zip(mapped.iter_mut()) {
-            if span.start < orig_end && span.end > orig_start {
+            if span.start < span.end && span.start < orig_end && span.end > orig_start {
                 match slot {
                     Some(existing) => {
                         existing.start = existing.start.min(new_start);
@@ -1069,63 +1302,236 @@ fn atoms_display_width(text: &str, atoms: &[TextAtom], lo: usize, hi: usize) -> 
     display_width(slice_atoms(text, atoms, lo, hi))
 }
 
-fn format_passage_snippet(
+/// Byte range and elision flags of a chosen snippet window inside a single-line collapsed string.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SnippetWindow {
+    byte_start: usize,
+    byte_end: usize,
+    leading_ellipsis: bool,
+    trailing_ellipsis: bool,
+}
+
+impl SnippetWindow {
+    const EMPTY: Self = Self {
+        byte_start: 0,
+        byte_end: 0,
+        leading_ellipsis: false,
+        trailing_ellipsis: false,
+    };
+
+    fn from_atoms(
+        atoms: &[TextAtom],
+        lo: usize,
+        hi: usize,
+        leading_ellipsis: bool,
+        trailing_ellipsis: bool,
+    ) -> Self {
+        if lo >= hi {
+            return Self::EMPTY;
+        }
+        let Some(first) = atoms.get(lo) else {
+            return Self::EMPTY;
+        };
+        let Some(last) = atoms.get(hi.saturating_sub(1)) else {
+            return Self::EMPTY;
+        };
+        Self {
+            byte_start: first.byte_start,
+            byte_end: last.byte_end,
+            leading_ellipsis,
+            trailing_ellipsis,
+        }
+    }
+}
+
+fn push_escaped_marker_chars(out: &mut String, text: &str) {
+    for ch in text.chars() {
+        match ch {
+            '[' => out.push_str(SNIPPET_MARKER_ESCAPE_OPEN),
+            ']' => out.push_str(SNIPPET_MARKER_ESCAPE_CLOSE),
+            _ => out.push(ch),
+        }
+    }
+}
+
+fn render_plain_window(collapsed: &str, window: SnippetWindow) -> String {
+    let slice = collapsed
+        .get(window.byte_start..window.byte_end)
+        .unwrap_or("");
+    if slice.is_empty() {
+        return String::new();
+    }
+    let mut out = String::with_capacity(
+        slice
+            .len()
+            .saturating_add(if window.leading_ellipsis {
+                ELLIPSIS.len()
+            } else {
+                0
+            })
+            .saturating_add(if window.trailing_ellipsis {
+                ELLIPSIS.len()
+            } else {
+                0
+            }),
+    );
+    if window.leading_ellipsis {
+        out.push_str(ELLIPSIS);
+    }
+    out.push_str(slice);
+    if window.trailing_ellipsis {
+        out.push_str(ELLIPSIS);
+    }
+    out
+}
+
+fn render_marked_window(
+    collapsed: &str,
+    window: SnippetWindow,
+    mapped_spans: &[Range<usize>],
+) -> String {
+    let slice = collapsed
+        .get(window.byte_start..window.byte_end)
+        .unwrap_or("");
+    if slice.is_empty() {
+        return String::new();
+    }
+
+    let mut out = String::with_capacity(slice.len().saturating_add(16));
+    if window.leading_ellipsis {
+        out.push_str(ELLIPSIS);
+    }
+
+    // `mapped_spans` is already sorted, non-overlapping, non-empty, and aligned to UTF-8 char
+    // boundaries in `collapsed` (from `collapse_with_mapped_spans`).
+    let mut cursor = window.byte_start;
+    for span in mapped_spans {
+        if span.end <= window.byte_start {
+            continue;
+        }
+        if span.start >= window.byte_end {
+            break;
+        }
+        let clipped_start = span.start.max(cursor).max(window.byte_start);
+        let clipped_end = span.end.min(window.byte_end);
+        if clipped_start >= clipped_end {
+            continue;
+        }
+        let Some(before) = collapsed.get(cursor..clipped_start) else {
+            continue;
+        };
+        let Some(matched) = collapsed.get(clipped_start..clipped_end) else {
+            continue;
+        };
+        push_escaped_marker_chars(&mut out, before);
+        out.push_str(SNIPPET_MATCH_START);
+        push_escaped_marker_chars(&mut out, matched);
+        out.push_str(SNIPPET_MATCH_END);
+        cursor = clipped_end;
+    }
+
+    if let Some(tail) = collapsed.get(cursor..window.byte_end) {
+        push_escaped_marker_chars(&mut out, tail);
+    }
+
+    if window.trailing_ellipsis {
+        out.push_str(ELLIPSIS);
+    }
+    out
+}
+
+fn format_passage_snippet_pair(
     raw_passage: &str,
     local_spans: &[Range<usize>],
     max_columns: usize,
-) -> String {
+) -> SelectedSnippet {
     if max_columns == 0 {
-        return String::new();
+        return SelectedSnippet {
+            plain: String::new(),
+            marked: String::new(),
+        };
     }
 
     let (collapsed, mapped_spans) = collapse_with_mapped_spans(raw_passage, local_spans);
     if collapsed.is_empty() {
-        return String::new();
+        return SelectedSnippet {
+            plain: String::new(),
+            marked: String::new(),
+        };
     }
 
-    if display_width(&collapsed) <= max_columns {
-        return collapsed;
+    let window = select_passage_window(&collapsed, &mapped_spans, max_columns);
+    SelectedSnippet {
+        plain: render_plain_window(&collapsed, window),
+        marked: render_marked_window(&collapsed, window, &mapped_spans),
+    }
+}
+
+fn select_passage_window(
+    collapsed: &str,
+    mapped_spans: &[Range<usize>],
+    max_columns: usize,
+) -> SnippetWindow {
+    if display_width(collapsed) <= max_columns {
+        return SnippetWindow {
+            byte_start: 0,
+            byte_end: collapsed.len(),
+            leading_ellipsis: false,
+            trailing_ellipsis: false,
+        };
     }
 
     if max_columns <= ELLIPSIS_WIDTH {
-        return take_prefix_within_columns(&collapsed, max_columns);
+        return take_prefix_window_within_columns(collapsed, max_columns);
     }
 
-    let atoms = split_text_atoms(&collapsed);
+    let atoms = split_text_atoms(collapsed);
     if atoms.is_empty() {
-        return String::new();
+        return SnippetWindow::EMPTY;
     }
 
     let Some((anchor_lo, anchor_hi)) =
-        select_anchor_atoms(&collapsed, &atoms, &mapped_spans, max_columns)
+        select_anchor_atoms(collapsed, &atoms, mapped_spans, max_columns)
     else {
-        return truncate_collapsed_from_start(&collapsed, max_columns);
+        return truncate_collapsed_from_start_window(collapsed, max_columns);
     };
 
     let one_side_budget = max_columns.saturating_sub(ELLIPSIS_WIDTH);
 
     // Case 1: Start-aligned (no leading `...`, trailing `...` only) when the anchor starts at the
     // beginning or ends within the start-aligned window.
-    if anchor_lo == 0 || atoms_display_width(&collapsed, &atoms, 0, anchor_hi) <= one_side_budget {
-        return format_start_aligned(&collapsed, &atoms, anchor_hi, one_side_budget, max_columns);
+    if anchor_lo == 0 || atoms_display_width(collapsed, &atoms, 0, anchor_hi) <= one_side_budget {
+        return select_start_aligned_window(
+            collapsed,
+            &atoms,
+            anchor_hi,
+            one_side_budget,
+            max_columns,
+        );
     }
 
     // Case 2: End-aligned (leading `...` only, no trailing `...`) when the entire suffix from the
     // start of the anchor fits within `one_side_budget`.
-    if atoms_display_width(&collapsed, &atoms, anchor_lo, atoms.len()) <= one_side_budget {
-        return format_end_aligned(&collapsed, &atoms, anchor_lo, one_side_budget, max_columns);
+    if atoms_display_width(collapsed, &atoms, anchor_lo, atoms.len()) <= one_side_budget {
+        return select_end_aligned_window(
+            collapsed,
+            &atoms,
+            anchor_lo,
+            one_side_budget,
+            max_columns,
+        );
     }
 
     // Case 3: Middle window with both leading and trailing `...` elisions (requires room for at
     // least one display column of content alongside both `...` markers).
     let two_side_elision = ELLIPSIS_WIDTH.saturating_mul(2);
     if max_columns <= two_side_elision {
-        return format_start_aligned(&collapsed, &atoms, 0, one_side_budget, max_columns);
+        return select_start_aligned_window(collapsed, &atoms, 0, one_side_budget, max_columns);
     }
 
     let middle_budget = max_columns.saturating_sub(two_side_elision);
-    format_middle_window(
-        &collapsed,
+    select_middle_window(
+        collapsed,
         &atoms,
         anchor_lo,
         anchor_hi,
@@ -1168,13 +1574,13 @@ fn span_to_atom_range(atoms: &[TextAtom], span: &Range<usize>) -> Option<(usize,
     Some((lo, hi))
 }
 
-fn format_start_aligned(
+fn select_start_aligned_window(
     collapsed: &str,
     atoms: &[TextAtom],
     min_keep_hi: usize,
     budget: usize,
     max_columns: usize,
-) -> String {
+) -> SnippetWindow {
     let mut hi = expand_right(collapsed, atoms, 0, budget);
     let protected_hi = min_keep_hi.min(hi);
     hi = snap_right_to_word_boundary(collapsed, atoms, 0, hi, protected_hi, budget);
@@ -1182,18 +1588,18 @@ fn format_start_aligned(
 
     let slice = slice_atoms(collapsed, atoms, 0, hi);
     if slice.is_empty() {
-        return take_prefix_within_columns(collapsed, max_columns);
+        return take_prefix_window_within_columns(collapsed, max_columns);
     }
-    format!("{slice}{ELLIPSIS}")
+    SnippetWindow::from_atoms(atoms, 0, hi, false, true)
 }
 
-fn format_end_aligned(
+fn select_end_aligned_window(
     collapsed: &str,
     atoms: &[TextAtom],
     max_keep_lo: usize,
     budget: usize,
     max_columns: usize,
-) -> String {
+) -> SnippetWindow {
     let total = atoms.len();
     let mut lo = expand_left(collapsed, atoms, total, budget);
     let protected_lo = max_keep_lo.max(lo);
@@ -1202,12 +1608,12 @@ fn format_end_aligned(
 
     let slice = slice_atoms(collapsed, atoms, lo, total);
     if slice.is_empty() {
-        return take_suffix_within_columns(collapsed, atoms, max_columns);
+        return take_suffix_window_within_columns(collapsed, atoms, max_columns);
     }
-    format!("{ELLIPSIS}{slice}")
+    SnippetWindow::from_atoms(atoms, lo, total, true, false)
 }
 
-fn format_middle_window(
+fn select_middle_window(
     collapsed: &str,
     atoms: &[TextAtom],
     anchor_lo: usize,
@@ -1215,7 +1621,7 @@ fn format_middle_window(
     middle_budget: usize,
     one_side_budget: usize,
     max_columns: usize,
-) -> String {
+) -> SnippetWindow {
     let anchor_width = atoms_display_width(collapsed, atoms, anchor_lo, anchor_hi);
 
     let mut lo = if anchor_width >= middle_budget {
@@ -1236,10 +1642,22 @@ fn format_middle_window(
     // If the computed window actually reaches either boundary of the passage, promote to single-
     // sided elision so we do not emit a redundant `...` and can show 3 extra columns of context.
     if lo == 0 {
-        return format_start_aligned(collapsed, atoms, anchor_hi, one_side_budget, max_columns);
+        return select_start_aligned_window(
+            collapsed,
+            atoms,
+            anchor_hi,
+            one_side_budget,
+            max_columns,
+        );
     }
     if hi >= atoms.len() {
-        return format_end_aligned(collapsed, atoms, anchor_lo, one_side_budget, max_columns);
+        return select_end_aligned_window(
+            collapsed,
+            atoms,
+            anchor_lo,
+            one_side_budget,
+            max_columns,
+        );
     }
 
     let protected_hi = anchor_hi.min(hi);
@@ -1249,51 +1667,60 @@ fn format_middle_window(
 
     let slice = slice_atoms(collapsed, atoms, lo, hi);
     if slice.is_empty() {
-        return take_slice_from_within_columns(collapsed, atoms, anchor_lo, max_columns);
+        return take_slice_window_from_within_columns(collapsed, atoms, anchor_lo, max_columns);
     }
-    format!("{ELLIPSIS}{slice}{ELLIPSIS}")
+    SnippetWindow::from_atoms(atoms, lo, hi, true, true)
 }
 
-fn truncate_collapsed_from_start(collapsed: &str, max_columns: usize) -> String {
+fn truncate_collapsed_from_start_window(collapsed: &str, max_columns: usize) -> SnippetWindow {
     if max_columns == 0 || collapsed.is_empty() {
-        return String::new();
+        return SnippetWindow::EMPTY;
     }
     if display_width(collapsed) <= max_columns {
-        return collapsed.to_owned();
+        return SnippetWindow {
+            byte_start: 0,
+            byte_end: collapsed.len(),
+            leading_ellipsis: false,
+            trailing_ellipsis: false,
+        };
     }
     if max_columns <= ELLIPSIS_WIDTH {
-        return take_prefix_within_columns(collapsed, max_columns);
+        return take_prefix_window_within_columns(collapsed, max_columns);
     }
 
     let atoms = split_text_atoms(collapsed);
     let budget = max_columns.saturating_sub(ELLIPSIS_WIDTH);
-    format_start_aligned(collapsed, &atoms, 0, budget, max_columns)
+    select_start_aligned_window(collapsed, &atoms, 0, budget, max_columns)
 }
 
-fn take_prefix_within_columns(collapsed: &str, max_columns: usize) -> String {
+fn take_prefix_window_within_columns(collapsed: &str, max_columns: usize) -> SnippetWindow {
     let atoms = split_text_atoms(collapsed);
     let hi = expand_right(collapsed, &atoms, 0, max_columns);
     let hi = trim_trailing_spaces(&atoms, 0, hi);
-    slice_atoms(collapsed, &atoms, 0, hi).to_owned()
+    SnippetWindow::from_atoms(&atoms, 0, hi, false, false)
 }
 
-fn take_suffix_within_columns(collapsed: &str, atoms: &[TextAtom], max_columns: usize) -> String {
+fn take_suffix_window_within_columns(
+    collapsed: &str,
+    atoms: &[TextAtom],
+    max_columns: usize,
+) -> SnippetWindow {
     let total = atoms.len();
     let lo = expand_left(collapsed, atoms, total, max_columns);
     let lo = trim_leading_spaces(atoms, lo, total);
-    slice_atoms(collapsed, atoms, lo, total).to_owned()
+    SnippetWindow::from_atoms(atoms, lo, total, false, false)
 }
 
-fn take_slice_from_within_columns(
+fn take_slice_window_from_within_columns(
     collapsed: &str,
     atoms: &[TextAtom],
     start: usize,
     max_columns: usize,
-) -> String {
+) -> SnippetWindow {
     let lo = trim_leading_spaces(atoms, start.min(atoms.len()), atoms.len());
     let hi = expand_right(collapsed, atoms, lo, max_columns);
     let hi = trim_trailing_spaces(atoms, lo, hi);
-    slice_atoms(collapsed, atoms, lo, hi).to_owned()
+    SnippetWindow::from_atoms(atoms, lo, hi, false, false)
 }
 
 /// Returns the largest `hi` (`lo..=atoms.len()`) such that `display_width(slice(lo..hi)) <= budget`.
@@ -1449,11 +1876,15 @@ mod tests {
     use super::{
         BODY_BM25_WEIGHT, DEFAULT_SNIPPET_MAX_COLUMNS, ENGLISH_TOKENIZER_NAME,
         HEADINGS_BM25_WEIGHT, INDEXED_FIELD_SPECS, IndexedFieldSpec, JAPANESE_TOKENIZER_NAME,
-        MatchedField, MatchedTermSpan, PassageKind, SearchDocument, SearchFieldKind,
-        SearchLanguage, SearchPassage, TITLE_BM25_WEIGHT, extract_search_document,
+        MatchedField, MatchedTermSpan, PassageKind, QueryExplanation, SNIPPET_MARKER_ESCAPE_CLOSE,
+        SNIPPET_MARKER_ESCAPE_OPEN, SNIPPET_MATCH_END, SNIPPET_MATCH_START, SearchDocument,
+        SearchFieldKind, SearchLanguage, SearchMatch, SearchPassage, SelectedSnippet,
+        TITLE_BM25_WEIGHT, TokenHitCount, escape_snippet_marker_chars, extract_search_document,
         extract_search_documents, extract_search_documents_with_mtimes, field_bm25_weight,
-        indexed_field_spec, indexed_field_specs, select_document_snippet, select_snippet,
-        select_snippet_with_fallback, tokenizer_name, truncate_to_display_width,
+        indexed_field_spec, indexed_field_specs, select_document_snippet,
+        select_document_snippet_pair, select_snippet, select_snippet_pair,
+        select_snippet_pair_with_fallback, select_snippet_with_fallback, strip_snippet_markers,
+        tokenizer_name, truncate_to_display_width,
     };
     use crate::core::bundle::BundleSnapshot;
     use crate::core::hash::sha256_hex;
@@ -2603,6 +3034,263 @@ Line two<br>Line three<br/><span>Visible</span><!-- hidden -->
         assert!(
             !doc.headings.contains("python comment"),
             "fenced code block inside list item must not contribute to headings"
+        );
+    }
+
+    #[test]
+    fn marked_snippets_wrap_terms_escape_brackets_and_count_markers_as_zero_width() {
+        assert_eq!(SNIPPET_MATCH_START, "[[");
+        assert_eq!(SNIPPET_MATCH_END, "]]");
+        assert_eq!(SNIPPET_MARKER_ESCAPE_OPEN, "[\\[");
+        assert_eq!(SNIPPET_MARKER_ESCAPE_CLOSE, "[\\]]");
+
+        // 1. English multi-term marking + literal `[` / `]` escaping outside, adjacent to, and
+        //    nested inside source brackets (`[[literal]]`, `[search]`, `[\[` / `[\]]`).
+        let en_text = "Array [search] and [[raw]] plus [\\[] match engine here.";
+        let search_pos = en_text.find("search").expect("search");
+        let engine_pos = en_text.find("engine").expect("engine");
+        let en_passage = SearchPassage {
+            kind: PassageKind::Paragraph,
+            text: en_text.to_owned(),
+            body_byte_range: 0..en_text.len(),
+            headings_byte_range: None,
+        };
+        let en_pair = select_snippet_pair(
+            &[en_passage],
+            &[
+                MatchedTermSpan::body(search_pos..search_pos + "search".len()),
+                MatchedTermSpan::body(engine_pos..engine_pos + "engine".len()),
+            ],
+            DEFAULT_SNIPPET_MAX_COLUMNS,
+        )
+        .expect("en marked pair");
+        assert_eq!(en_pair.plain, en_text);
+        assert_eq!(
+            en_pair.marked,
+            "Array [\\[[[search]][\\]] and [\\[[\\[raw[\\]][\\]] plus [\\[\\[\\[[\\]] match [[engine]] here."
+        );
+        assert_eq!(strip_snippet_markers(&en_pair.marked), en_pair.plain);
+
+        // Literal bracket inside a matched span itself also round-trips cleanly.
+        let bracketed_match = SearchPassage {
+            kind: PassageKind::Paragraph,
+            text: "Call foo[0] now.".to_owned(),
+            body_byte_range: 0.."Call foo[0] now.".len(),
+            headings_byte_range: None,
+        };
+        let inside_pair = select_snippet_pair(
+            &[bracketed_match],
+            &[MatchedTermSpan::body(5..11)],
+            DEFAULT_SNIPPET_MAX_COLUMNS,
+        )
+        .expect("inside bracket match");
+        assert_eq!(inside_pair.marked, "Call [[foo[\\[0[\\]]]] now.");
+        assert_eq!(
+            strip_snippet_markers(&inside_pair.marked),
+            inside_pair.plain
+        );
+        assert_eq!(escape_snippet_marker_chars("a[b]c"), "a[\\[b[\\]]c");
+
+        // 2. Japanese passage: touching token spans (`全文` + `検索`) merge cleanly into one
+        //    `[[全文検索]]` without adjacent `]][[`.
+        let ja_text = "日本語の全文検索エンジンで概念を検索する。";
+        let zen_start = ja_text.find("全文").expect("全文");
+        let ken1_start = ja_text.find("検索").expect("検索1");
+        let ken2_start = ja_text.rfind("検索").expect("検索2");
+        let ja_passage = SearchPassage {
+            kind: PassageKind::Paragraph,
+            text: ja_text.to_owned(),
+            body_byte_range: 0..ja_text.len(),
+            headings_byte_range: None,
+        };
+        let ja_pair = select_snippet_pair(
+            &[ja_passage],
+            &[
+                MatchedTermSpan::body(zen_start..zen_start + "全文".len()),
+                MatchedTermSpan::body(ken1_start..ken1_start + "検索".len()),
+                MatchedTermSpan::body(ken2_start..ken2_start + "検索".len()),
+            ],
+            DEFAULT_SNIPPET_MAX_COLUMNS,
+        )
+        .expect("ja marked pair");
+        assert_eq!(ja_pair.plain, ja_text);
+        assert_eq!(
+            ja_pair.marked,
+            "日本語の[[全文検索]]エンジンで概念を[[検索]]する。"
+        );
+        assert_eq!(strip_snippet_markers(&ja_pair.marked), ja_pair.plain);
+
+        // 3. Zero-width marker counting at exact 120 columns (ASCII): 20 occurrences of `alpha`
+        //    sum to 120 plain columns (200 chars with `[[` / `]]`) and must NOT truncate.
+        let exact_120 = format!("{}alpha!", "alpha ".repeat(19));
+        assert_eq!(display_width(&exact_120), DEFAULT_SNIPPET_MAX_COLUMNS);
+        let mut exact_spans = Vec::new();
+        let mut pos = 0usize;
+        while let Some(found) = exact_120[pos..].find("alpha") {
+            let start = pos + found;
+            exact_spans.push(MatchedTermSpan::body(start..start + "alpha".len()));
+            pos = start + "alpha".len();
+        }
+        assert_eq!(exact_spans.len(), 20);
+        let exact_passage = SearchPassage {
+            kind: PassageKind::Paragraph,
+            text: exact_120.clone(),
+            body_byte_range: 0..exact_120.len(),
+            headings_byte_range: None,
+        };
+        let exact_pair =
+            select_snippet_pair(&[exact_passage], &exact_spans, DEFAULT_SNIPPET_MAX_COLUMNS)
+                .expect("exact 120 cols");
+        assert_eq!(exact_pair.plain, exact_120);
+        assert!(!exact_pair.marked.contains("..."));
+        assert_eq!(exact_pair.marked.matches("[[alpha]]").count(), 20);
+        assert_eq!(display_width(&exact_pair.marked), 120 + 20 * 4);
+        assert_eq!(strip_snippet_markers(&exact_pair.marked), exact_pair.plain);
+
+        // 4. Zero-width marker counting on over-120-column Japanese passage: middle window still
+        //    keeps all 57 full-width chars (114 cols) + `...` (3) + `...` (3) = 120 plain cols.
+        let ja_kw = "検索";
+        let ja_long = format!("{}{ja_kw}{}", "あ".repeat(75), "い".repeat(75));
+        let ja_kw_start = ja_long.find(ja_kw).expect("ja_kw");
+        let ja_long_passage = SearchPassage {
+            kind: PassageKind::Paragraph,
+            text: ja_long.clone(),
+            body_byte_range: 0..ja_long.len(),
+            headings_byte_range: None,
+        };
+        let ja_long_pair = select_snippet_pair(
+            &[ja_long_passage],
+            &[MatchedTermSpan::body(
+                ja_kw_start..ja_kw_start + ja_kw.len(),
+            )],
+            DEFAULT_SNIPPET_MAX_COLUMNS,
+        )
+        .expect("ja long pair");
+        assert_eq!(
+            display_width(&ja_long_pair.plain),
+            DEFAULT_SNIPPET_MAX_COLUMNS
+        );
+        assert!(ja_long_pair.marked.starts_with("..."));
+        assert!(ja_long_pair.marked.ends_with("..."));
+        assert!(ja_long_pair.marked.contains("[[検索]]"));
+        assert_eq!(
+            display_width(&ja_long_pair.marked),
+            DEFAULT_SNIPPET_MAX_COLUMNS + 4
+        );
+        assert_eq!(
+            strip_snippet_markers(&ja_long_pair.marked),
+            ja_long_pair.plain
+        );
+
+        // 5. Giant matched token clipped by truncation window still produces balanced `[[...]]`.
+        let giant = "Q".repeat(150);
+        let giant_passage = SearchPassage {
+            kind: PassageKind::Paragraph,
+            text: giant.clone(),
+            body_byte_range: 0..giant.len(),
+            headings_byte_range: None,
+        };
+        let giant_pair = select_snippet_pair(
+            &[giant_passage],
+            &[MatchedTermSpan::body(0..giant.len())],
+            DEFAULT_SNIPPET_MAX_COLUMNS,
+        )
+        .expect("giant clipped match");
+        assert_eq!(giant_pair.plain, format!("{}...", "Q".repeat(117)));
+        assert_eq!(giant_pair.marked, format!("[[{}]]...", "Q".repeat(117)));
+        assert_eq!(strip_snippet_markers(&giant_pair.marked), giant_pair.plain);
+
+        // 6. Fallback behavior: `description` escapes `[` / `]` with no match markers; `title`
+        //    marks matched title spans and escapes `[` / `]`.
+        let desc_doc = extract_search_document(
+            "desc.md",
+            "---\ntype: Concept\ntitle: Solstice\ndescription: Uses [bracket] fallback.\n---\nBody.\n",
+            None,
+        )
+        .expect("desc doc");
+        let desc_pair = select_document_snippet_pair(
+            &desc_doc,
+            &[SearchMatch {
+                field: SearchFieldKind::Title,
+                start: 0,
+                end: "Solstice".len(),
+                term: "Solstice".to_owned(),
+            }],
+            DEFAULT_SNIPPET_MAX_COLUMNS,
+        );
+        assert_eq!(
+            desc_pair,
+            SelectedSnippet {
+                plain: "Uses [bracket] fallback.".to_owned(),
+                marked: "Uses [\\[bracket[\\]] fallback.".to_owned(),
+            }
+        );
+
+        let title_doc = extract_search_document(
+            "title.md",
+            "---\ntype: Concept\ntitle: Equinox [v2] Guide\n---\nUnrelated body.\n",
+            None,
+        )
+        .expect("title doc");
+        let title_pair = select_document_snippet_pair(
+            &title_doc,
+            &[SearchMatch {
+                field: SearchFieldKind::Title,
+                start: 0,
+                end: "Equinox".len(),
+                term: "Equinox".to_owned(),
+            }],
+            DEFAULT_SNIPPET_MAX_COLUMNS,
+        );
+        assert_eq!(
+            title_pair,
+            SelectedSnippet {
+                plain: "Equinox [v2] Guide".to_owned(),
+                marked: "[[Equinox]] [\\[v2[\\]] Guide".to_owned(),
+            }
+        );
+        assert_eq!(strip_snippet_markers(&title_pair.marked), title_pair.plain);
+
+        // Empty fallback yields empty pair.
+        assert_eq!(
+            select_snippet_pair_with_fallback(&[], &[], &[], None, None, 120),
+            SelectedSnippet {
+                plain: String::new(),
+                marked: String::new(),
+            }
+        );
+    }
+
+    #[test]
+    fn query_explanation_renders_tokens_hits_and_none_for_empty_languages() {
+        let both = QueryExplanation {
+            japanese: vec![
+                TokenHitCount {
+                    token: "全文".to_owned(),
+                    hits: 2,
+                },
+                TokenHitCount {
+                    token: "検索".to_owned(),
+                    hits: 5,
+                },
+            ],
+            english: vec![TokenHitCount {
+                token: "全文検索".to_owned(),
+                hits: 0,
+            }],
+        };
+        assert_eq!(
+            both.render_lines(),
+            "tokens(ja): 全文|検索\ntokens(en): 全文検索\nhits(ja): 全文=2|検索=5\nhits(en): 全文検索=0\n"
+        );
+
+        let empty = QueryExplanation {
+            japanese: Vec::new(),
+            english: Vec::new(),
+        };
+        assert_eq!(
+            empty.render_lines(),
+            "tokens(ja): (none)\ntokens(en): (none)\nhits(ja): (none)\nhits(en): (none)\n"
         );
     }
 }

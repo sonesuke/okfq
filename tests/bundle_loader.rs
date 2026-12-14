@@ -249,16 +249,22 @@ and [wrong-dir](../actors/Developer.md).
         vec![
             DeadLinkFinding {
                 source_path: "UseCases/Check.md".into(),
+                line: 3,
+                column: 1,
                 kind: ReferenceKind::Resource,
                 target: "/assets/diagram.png".into(),
             },
             DeadLinkFinding {
                 source_path: "UseCases/Check.md".into(),
+                line: 8,
+                column: 38,
                 kind: ReferenceKind::MarkdownLink,
                 target: "../Actors/developer.md".into(),
             },
             DeadLinkFinding {
                 source_path: "UseCases/Check.md".into(),
+                line: 9,
+                column: 5,
                 kind: ReferenceKind::MarkdownLink,
                 target: "../actors/Developer.md".into(),
             },
@@ -510,21 +516,29 @@ sources:
         vec![
             DeadLinkFinding {
                 source_path: "index.md".into(),
+                line: 2,
+                column: 1,
                 kind: ReferenceKind::MarkdownLink,
                 target: "extfile.md".into(),
             },
             DeadLinkFinding {
                 source_path: "index.md".into(),
+                line: 2,
+                column: 35,
                 kind: ReferenceKind::MarkdownLink,
                 target: "Sub/extdir/nested/doc.md".into(),
             },
             DeadLinkFinding {
                 source_path: "index.md".into(),
+                line: 3,
+                column: 1,
                 kind: ReferenceKind::MarkdownLink,
                 target: "dangling.md".into(),
             },
             DeadLinkFinding {
                 source_path: "index.md".into(),
+                line: 3,
+                column: 30,
                 kind: ReferenceKind::MarkdownLink,
                 target: "dot-link.md".into(),
             },
@@ -1279,11 +1293,15 @@ fn presence_of_schema_directory_leaves_existing_traversal_and_command_outputs_by
         vec![
             DeadLinkFinding {
                 source_path: "concepts/alpha.md".into(),
+                line: 11,
+                column: 45,
                 kind: ReferenceKind::MarkdownLink,
                 target: "../.schema/a.json".into(),
             },
             DeadLinkFinding {
                 source_path: "concepts/alpha.md".into(),
+                line: 11,
+                column: 82,
                 kind: ReferenceKind::MarkdownLink,
                 target: "../.schema/".into(),
             },

@@ -1,5 +1,6 @@
 //! Filesystem-boundary integration tests for `okfq::bundle` writer APIs (`BundleMarkdownPath`,
-//! `WriteOutcome`, `WritePathRejection`, `write_markdown_file`, and `write_formatted_bundle`).
+//! `BundleWriteError`, `WriteOutcome`, `WritePathRejection`, `write_markdown_file`, and
+//! `write_formatted_bundle`).
 
 mod common;
 
@@ -9,7 +10,7 @@ use std::io;
 use std::path::PathBuf;
 
 use okfq::bundle::{
-    BundleMarkdownPath, WriteOutcome, WritePathRejection, write_formatted_bundle,
+    BundleMarkdownPath, BundleWriteError, WriteOutcome, WritePathRejection, write_formatted_bundle,
     write_markdown_file,
 };
 use okfq::{
@@ -223,8 +224,7 @@ fn refuses_missing_file_and_non_regular_entries_without_creating_files() {
 }
 
 #[test]
-fn write_formatted_bundle_writes_only_valid_changed_files_and_rejects_crafted_out_of_boundary_paths()
- {
+fn write_formatted_bundle_is_all_or_nothing_and_prevalidates_out_of_boundary_paths() {
     let temp = TempDir::new("writer-formatted-bundle");
     let bundle_dir = temp.child("bundle");
     let outside_file = temp.child("outside.md");
@@ -243,29 +243,46 @@ fn write_formatted_bundle_writes_only_valid_changed_files_and_rejects_crafted_ou
     let before = fingerprint_tree(&bundle_dir);
     let outside_before = fingerprint_tree(temp.path());
 
+    // 1. All-or-nothing: when any file has a FormatError, write_formatted_bundle writes zero files
+    //    and leaves the entire bundle untouched byte-for-byte (including mtimes).
     let snapshot = load_bundle(&root).expect("bundle must load");
     let formatted = format_bundle(&snapshot);
     assert!(formatted.has_changes());
     assert!(formatted.has_errors());
 
-    let written = write_formatted_bundle(&root, &formatted)
+    let written_with_errors = write_formatted_bundle(&root, &formatted)
+        .expect("write_formatted_bundle must short-circuit without failing on format errors");
+    assert!(written_with_errors.is_empty());
+    assert_eq!(
+        fingerprint_tree(&bundle_dir),
+        before,
+        "all-or-nothing writer must leave every file untouched when any format error exists"
+    );
+    assert_eq!(
+        fs::read_to_string(bundle_dir.join("dirty.md")).expect("dirty readable"),
+        "#   Dirty  \r\n"
+    );
+
+    // 2. Once all files are valid, write_formatted_bundle writes only changed valid files.
+    fs::remove_file(bundle_dir.join("invalid.md")).expect("invalid file removable");
+    let before_valid = fingerprint_tree(&bundle_dir);
+    let valid_snapshot = load_bundle(&root).expect("valid bundle must load");
+    let valid_formatted = format_bundle(&valid_snapshot);
+    assert!(valid_formatted.has_changes());
+    assert!(!valid_formatted.has_errors());
+
+    let written = write_formatted_bundle(&root, &valid_formatted)
         .expect("write_formatted_bundle must write valid changed files");
     assert_eq!(written, vec!["dirty.md".to_owned()]);
-
     assert_eq!(
         fs::read_to_string(bundle_dir.join("dirty.md")).expect("dirty readable"),
         "# Dirty\n"
     );
     let after = fingerprint_tree(&bundle_dir);
-    for unchanged_rel in [
-        "clean.md",
-        "invalid.md",
-        "assets/schema.json",
-        ".hidden/secret.md",
-    ] {
+    for unchanged_rel in ["clean.md", "assets/schema.json", ".hidden/secret.md"] {
         assert_eq!(
             after.get(&PathBuf::from(unchanged_rel)),
-            before.get(&PathBuf::from(unchanged_rel)),
+            before_valid.get(&PathBuf::from(unchanged_rel)),
             "{unchanged_rel} must not be modified"
         );
     }
@@ -274,31 +291,54 @@ fn write_formatted_bundle_writes_only_valid_changed_files_and_rejects_crafted_ou
         outside_before.get(&PathBuf::from("outside.md"))
     );
 
-    // Crafted FormattedBundle containing disallowed paths is rejected without writing anything.
+    // 3. Pre-write validation phase: a crafted FormattedBundle containing a valid changed file
+    //    followed by a disallowed path rejects BEFORE writing the first file, with empty
+    //    `already_written`.
+    write_file(&bundle_dir.join("dirty.md"), "#   Dirty Again\n");
+    let before_crafted = fingerprint_tree(&bundle_dir);
     for (bad_path, expected_reason) in [
         ("../outside.md", WritePathRejection::InvalidRelativePath),
         ("/etc/passwd.md", WritePathRejection::InvalidRelativePath),
         (".hidden/secret.md", WritePathRejection::DotPath),
         ("assets/schema.json", WritePathRejection::NotMarkdown),
+        ("missing.md", WritePathRejection::TargetNotFound),
     ] {
         let crafted = FormattedBundle {
-            files: vec![FormattedFile {
-                path: bad_path.to_owned(),
-                content: "# Overwritten\n".to_owned(),
-                changed: true,
-            }],
+            files: vec![
+                FormattedFile {
+                    path: "dirty.md".to_owned(),
+                    content: "# Dirty Again\n".to_owned(),
+                    changed: true,
+                    first_difference: None,
+                },
+                FormattedFile {
+                    path: bad_path.to_owned(),
+                    content: "# Overwritten\n".to_owned(),
+                    changed: true,
+                    first_difference: None,
+                },
+            ],
             errors: Vec::new(),
         };
-        let err = write_formatted_bundle(&root, &crafted)
+        let err: BundleWriteError = write_formatted_bundle(&root, &crafted)
             .expect_err("disallowed path in FormattedBundle must be rejected");
         assert!(
+            err.already_written().is_empty(),
+            "pre-write rejection must not have written any earlier file for {bad_path:?}"
+        );
+        assert!(
             matches!(
-                err,
-                OperationalError::WriteTargetRejected { reason, .. } if reason == expected_reason
+                err.error(),
+                OperationalError::WriteTargetRejected { reason, .. } if *reason == expected_reason
             ),
             "expected {expected_reason:?} for {bad_path:?}, got {err:?}"
         );
     }
+    assert_eq!(
+        fingerprint_tree(&bundle_dir),
+        before_crafted,
+        "pre-write validation failure must leave dirty.md untouched"
+    );
     assert_eq!(
         fs::read_to_string(&outside_file).expect("outside readable"),
         "#   Outside\n"
@@ -516,4 +556,66 @@ fn reports_typed_operational_errors_on_unreadable_and_unwritable_files_while_all
             .expect("already-formatted read-only file must return Unchanged");
         assert_eq!(outcome, WriteOutcome::Unchanged);
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn write_formatted_bundle_reports_already_written_files_on_write_failure_after_first_file() {
+    if !permission_bits_are_enforced() {
+        return;
+    }
+
+    let temp = TempDir::new("writer-partial-write-failure");
+    let bundle_dir = temp.child("bundle");
+    let first_md = bundle_dir.join("a_first.md");
+    let second_md = bundle_dir.join("b_readonly.md");
+    let third_md = bundle_dir.join("c_later.md");
+
+    write_file(&first_md, "#   First\n");
+    write_file(&second_md, "#   Second\n");
+    write_file(&third_md, "#   Third\n");
+    let _guard = ReadOnlyGuard::new(second_md.clone(), 0o600);
+
+    let root = BundleRoot::new(&bundle_dir).expect("bundle root must validate");
+    let before = fingerprint_tree(&bundle_dir);
+    let snapshot = load_bundle(&root).expect("bundle must load");
+    let formatted = format_bundle(&snapshot);
+    assert!(!formatted.has_errors());
+    assert_eq!(formatted.changed_files().count(), 3);
+
+    let err = write_formatted_bundle(&root, &formatted)
+        .expect_err("write failure on second file must return BundleWriteError");
+    assert_eq!(err.path(), second_md.as_path());
+    assert_eq!(err.already_written(), &["a_first.md".to_owned()]);
+    assert!(matches!(
+        err.error(),
+        OperationalError::FileUnwritable { .. }
+    ));
+    assert!(err.source().is_some());
+    let rendered = err.to_string();
+    assert!(rendered.contains(&second_md.display().to_string()));
+    assert!(rendered.contains("(already written: a_first.md)"));
+
+    // First file was overwritten; second and third files remain unmodified.
+    assert_eq!(
+        fs::read_to_string(&first_md).expect("first readable"),
+        "# First\n"
+    );
+    assert_eq!(
+        fs::read_to_string(&second_md).expect("second readable"),
+        "#   Second\n"
+    );
+    assert_eq!(
+        fs::read_to_string(&third_md).expect("third readable"),
+        "#   Third\n"
+    );
+    let after = fingerprint_tree(&bundle_dir);
+    assert_eq!(
+        after.get(&PathBuf::from("b_readonly.md")),
+        before.get(&PathBuf::from("b_readonly.md"))
+    );
+    assert_eq!(
+        after.get(&PathBuf::from("c_later.md")),
+        before.get(&PathBuf::from("c_later.md"))
+    );
 }

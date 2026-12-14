@@ -7,6 +7,7 @@
 use core::error::Error;
 use core::fmt;
 use core::str::FromStr;
+use std::collections::{BTreeMap, BTreeSet};
 
 use regex::Regex;
 
@@ -556,6 +557,145 @@ pub fn is_concept_stale(frontmatter: &YamlMapping, now: UtcTimestamp) -> bool {
     }
 }
 
+/// Distinct concept `type` value and its matching concept count produced for `--list-types`
+/// (`docs/behaviors/find.md`, `REQ-FIND-08`).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TypeCount {
+    /// Exact concept `type` string as written in concept frontmatter.
+    pub concept_type: String,
+    /// Number of matching concepts having `concept_type`.
+    pub count: usize,
+}
+
+/// Filter value passed to `okfq find` (`--type`, `--status`, or `--trust`) that occurs on zero
+/// concepts in the bundle (`docs/behaviors/find.md`, `REQ-FIND-09`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum AbsentFilterValue {
+    /// A `--type <value>` that occurs on zero concepts in the bundle.
+    Type(String),
+    /// A `--status <value>` matching no concept's effective status in the bundle.
+    Status(String),
+    /// A valid `--trust <tier>` matching no concept's computed trust tier in the bundle.
+    Trust(TrustTier),
+}
+
+/// Complete pure-core result of evaluating a [`FindQuery`] against a [`BundleSnapshot`]
+/// (`docs/behaviors/find.md`).
+///
+/// Captures matching bundle-relative concept paths (sorted lexicographically ascending by Unicode
+/// code point), distinct concept `type` counts among the matching concepts (sorted
+/// lexicographically ascending by Unicode code point), and any `--type`, `--status`, or `--trust`
+/// filter values that occur on zero concepts anywhere in the bundle (independent of other filters).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FindReport {
+    /// Matching bundle-relative concept paths, sorted ascending by Unicode code point.
+    pub paths: Vec<String>,
+    /// Distinct concept `type` values and counts among matching concepts, sorted ascending by
+    /// Unicode code point.
+    pub type_counts: Vec<TypeCount>,
+    /// Requested `--type` (deduplicated, in argument order), `--status`, and `--trust` filter
+    /// values that occur on zero concepts in the bundle.
+    pub absent_filter_values: Vec<AbsentFilterValue>,
+}
+
+/// Evaluates `query` against all concepts in `snapshot` at the explicit UTC instant `now`,
+/// returning matching bundle-relative paths, matching distinct concept `type` counts, and any
+/// `--type`, `--status`, or `--trust` filter values that occur on zero concepts in the bundle
+/// (`docs/behaviors/find.md`, `SPEC.md` Sections 3.1, 3.2, 4, 5, 7, 11.2).
+///
+/// Reserved filenames (`index.md`, `log.md`), dot-paths, non-`.md` assets, external-target
+/// symbolic links, non-concept `.md` files (no frontmatter or missing/empty `type`), and `.md`
+/// files with malformed frontmatter (unclosed `---`, invalid YAML 1.2, duplicate keys, or
+/// non-mapping root) are skipped cleanly without panicking and never contribute to counts or
+/// filter-value presence.
+#[must_use]
+pub fn evaluate_find(
+    snapshot: &BundleSnapshot,
+    query: &FindQuery,
+    now: UtcTimestamp,
+) -> FindReport {
+    let prepared_match = query.match_pattern.as_ref().map(PreparedMatch::new);
+    let mut paths = Vec::new();
+    let mut matched_type_counts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut seen_requested_types: BTreeSet<String> = BTreeSet::new();
+    let mut saw_requested_status = false;
+    let mut saw_requested_trust = false;
+
+    visit_concepts(snapshot, |path, frontmatter, body, concept_type| {
+        if !query.types.is_empty()
+            && !seen_requested_types.contains(concept_type)
+            && query.types.iter().any(|wanted| wanted == concept_type)
+        {
+            seen_requested_types.insert(concept_type.to_owned());
+        }
+        if let Some(wanted_status) = query.status.as_deref()
+            && !saw_requested_status
+            && effective_status(frontmatter) == Some(wanted_status)
+        {
+            saw_requested_status = true;
+        }
+        if let Some(wanted_trust) = query.trust
+            && !saw_requested_trust
+            && compute_trust_tier(frontmatter) == wanted_trust
+        {
+            saw_requested_trust = true;
+        }
+
+        if concept_matches(frontmatter, body, query, prepared_match.as_ref(), now) {
+            paths.push(path.to_owned());
+            *matched_type_counts
+                .entry(concept_type.to_owned())
+                .or_insert(0) += 1;
+        }
+    });
+
+    let type_counts = matched_type_counts
+        .into_iter()
+        .map(|(concept_type, count)| TypeCount {
+            concept_type,
+            count,
+        })
+        .collect();
+
+    let mut absent_filter_values = Vec::new();
+    let mut emitted_absent_types: BTreeSet<&str> = BTreeSet::new();
+    for wanted_type in &query.types {
+        if !seen_requested_types.contains(wanted_type.as_str())
+            && emitted_absent_types.insert(wanted_type.as_str())
+        {
+            absent_filter_values.push(AbsentFilterValue::Type(wanted_type.clone()));
+        }
+    }
+    if let Some(wanted_status) = query.status.as_deref()
+        && !saw_requested_status
+    {
+        absent_filter_values.push(AbsentFilterValue::Status(wanted_status.to_owned()));
+    }
+    if let Some(wanted_trust) = query.trust
+        && !saw_requested_trust
+    {
+        absent_filter_values.push(AbsentFilterValue::Trust(wanted_trust));
+    }
+
+    FindReport {
+        paths,
+        type_counts,
+        absent_filter_values,
+    }
+}
+
+/// Evaluates `query` against all concepts in `snapshot` at the explicit UTC instant `now` and
+/// returns the distinct concept `type` values and counts among the matched concepts, sorted
+/// lexicographically ascending by Unicode code point (`docs/behaviors/find.md`, `REQ-FIND-08`).
+#[must_use]
+pub fn list_concept_types(
+    snapshot: &BundleSnapshot,
+    query: &FindQuery,
+    now: UtcTimestamp,
+) -> Vec<TypeCount> {
+    evaluate_find(snapshot, query, now).type_counts
+}
+
 /// Evaluates `query` against all concepts in `snapshot` at the explicit UTC instant `now` and
 /// returns matching bundle-relative file paths sorted lexicographically ascending by Unicode code
 /// point (`docs/behaviors/find.md`, `SPEC.md` Sections 3.1, 3.2, 4, 5, 7, 11.2).
@@ -573,6 +713,19 @@ pub fn find_concepts(
     let prepared_match = query.match_pattern.as_ref().map(PreparedMatch::new);
     let mut matches = Vec::new();
 
+    visit_concepts(snapshot, |path, frontmatter, body, _concept_type| {
+        if concept_matches(frontmatter, body, query, prepared_match.as_ref(), now) {
+            matches.push(path.to_owned());
+        }
+    });
+
+    matches
+}
+
+fn visit_concepts<F>(snapshot: &BundleSnapshot, mut visitor: F)
+where
+    F: FnMut(&str, &YamlMapping, &str, &str),
+{
     // `BundleSnapshot::markdown_files()` is a `BTreeMap<String, String>`, so iteration order is
     // deterministic and strictly ascending lexicographically by UTF-8 / Unicode scalar value.
     for (path, content) in snapshot.markdown_files() {
@@ -603,12 +756,12 @@ pub fn find_concepts(
             continue;
         }
 
-        if concept_matches(&frontmatter, body, query, prepared_match.as_ref(), now) {
-            matches.push(path.clone());
-        }
-    }
+        let Some(concept_type) = frontmatter.get_str("type") else {
+            continue;
+        };
 
-    matches
+        visitor(path, &frontmatter, body, concept_type);
+    }
 }
 
 enum PreparedMatch<'a> {
@@ -857,8 +1010,9 @@ fn extract_yaml_timestamp(value: &YamlValue) -> Option<UtcTimestamp> {
 #[cfg(test)]
 mod tests {
     use super::{
-        FindQuery, FindQueryError, MatchPattern, RawFindQuery, TrustTier, WhereErrorKind,
-        WherePredicate, compute_trust_tier, effective_status, find_concepts, is_concept_stale,
+        AbsentFilterValue, FindQuery, FindQueryError, FindReport, MatchPattern, RawFindQuery,
+        TrustTier, TypeCount, WhereErrorKind, WherePredicate, compute_trust_tier, effective_status,
+        evaluate_find, find_concepts, is_concept_stale, list_concept_types,
     };
     use crate::core::bundle::BundleSnapshot;
     use crate::core::frontmatter::parse_frontmatter_yaml;
@@ -2009,5 +2163,228 @@ stale_after: 2026-12-31
         );
         assert!(bad_trust.to_string().contains("--trust"));
         assert!(bad_trust.to_string().contains("verified"));
+    }
+
+    #[test]
+    fn list_concept_types_sorts_by_code_point_counts_filtered_sets_and_skips_excluded_files() {
+        let empty = BundleSnapshot::new();
+        assert_eq!(
+            evaluate_find(&empty, &FindQuery::new(), default_now()),
+            FindReport::default()
+        );
+        assert!(list_concept_types(&empty, &FindQuery::new(), default_now()).is_empty());
+
+        let mut bundle = BundleSnapshot::new();
+        // Valid concepts covering ASCII case, spaces, and Unicode code points.
+        bundle.insert_markdown(
+            "z.md",
+            "---\ntype: Use Case\ntags: [okfq]\nstatus: draft\n---\n",
+        );
+        bundle.insert_markdown("a.md", "---\ntype: Behavior\ntags: [okfq]\n---\n");
+        bundle.insert_markdown("b.md", "---\ntype: Behavior\ntags: [other]\n---\n");
+        bundle.insert_markdown("c.md", "---\ntype: behavior\ntags: [okfq]\n---\n");
+        bundle.insert_markdown("d.md", "---\ntype: Actor\ntags: [okfq]\n---\n");
+        bundle.insert_markdown("e.md", "---\ntype: \u{65e5}\u{672c}\u{8a9e}\n---\n");
+        bundle.insert_markdown("f.md", "---\ntype: \u{03b1}\n---\n");
+
+        // Excluded files must never be counted.
+        bundle.insert_markdown("index.md", "---\ntype: Secret\ntags: [okfq]\n---\n");
+        bundle.insert_markdown("log.md", "---\ntype: Secret\ntags: [okfq]\n---\n");
+        bundle.insert_markdown("README.md", "# Plain\n");
+        bundle.insert_markdown(".hidden/x.md", "---\ntype: Secret\n---\n");
+        bundle.insert_markdown("broken.md", "---\ntype: Secret\ntype: Dup\n---\n");
+        bundle.insert_external_symlink("ext.md");
+
+        assert_eq!(
+            list_concept_types(&bundle, &FindQuery::new(), default_now()),
+            vec![
+                TypeCount {
+                    concept_type: String::from("Actor"),
+                    count: 1,
+                },
+                TypeCount {
+                    concept_type: String::from("Behavior"),
+                    count: 2,
+                },
+                TypeCount {
+                    concept_type: String::from("Use Case"),
+                    count: 1,
+                },
+                TypeCount {
+                    concept_type: String::from("behavior"),
+                    count: 1,
+                },
+                TypeCount {
+                    concept_type: String::from("\u{03b1}"),
+                    count: 1,
+                },
+                TypeCount {
+                    concept_type: String::from("\u{65e5}\u{672c}\u{8a9e}"),
+                    count: 1,
+                },
+            ]
+        );
+
+        // Combined with filters: counts reflect only the filtered set.
+        assert_eq!(
+            list_concept_types(&bundle, &FindQuery::new().with_tag("okfq"), default_now()),
+            vec![
+                TypeCount {
+                    concept_type: String::from("Actor"),
+                    count: 1,
+                },
+                TypeCount {
+                    concept_type: String::from("Behavior"),
+                    count: 1,
+                },
+                TypeCount {
+                    concept_type: String::from("Use Case"),
+                    count: 1,
+                },
+                TypeCount {
+                    concept_type: String::from("behavior"),
+                    count: 1,
+                },
+            ]
+        );
+
+        // Filtered set with zero matches yields empty type counts.
+        assert!(
+            list_concept_types(
+                &bundle,
+                &FindQuery::new().with_tag("missing"),
+                default_now()
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn evaluate_find_reports_absent_filter_values_only_when_value_occurs_nowhere_in_bundle() {
+        let mut bundle = BundleSnapshot::new();
+        bundle.insert_markdown(
+            "behavior.md",
+            "---\ntype: Behavior\ntags: [okfq]\nstatus: draft\n---\n",
+        );
+        bundle.insert_markdown(
+            "rule.md",
+            "---\ntype: Rule\ntags: [other]\nverified:\n  by: team:ci\n  at: 2026-06-30\n---\n",
+        );
+        // Excluded files with matching raw values must NOT suppress absent-value detection.
+        bundle.insert_markdown(
+            "index.md",
+            "---\ntype: Use_Case\nstatus: archived\nverified:\n  by: human:alice\n  at: 2026-06-30\n---\n",
+        );
+        bundle.insert_markdown("broken.md", "---\ntype: Use_Case\ntype: Dup\n---\n");
+
+        // 1. Exact matches yield no absent filter values.
+        let exact = evaluate_find(
+            &bundle,
+            &FindQuery::new()
+                .with_type("Behavior")
+                .with_status("draft")
+                .with_trust(TrustTier::Unverified),
+            default_now(),
+        );
+        assert_eq!(exact.paths, vec!["behavior.md"]);
+        assert_eq!(
+            exact.type_counts,
+            vec![TypeCount {
+                concept_type: String::from("Behavior"),
+                count: 1,
+            }]
+        );
+        assert!(exact.absent_filter_values.is_empty());
+
+        // 2. Correctly spelled values excluded by other filters yield zero matches AND zero absent
+        //    filter values (including default-stable status on `rule.md`).
+        let excluded = evaluate_find(
+            &bundle,
+            &FindQuery::new()
+                .with_type("Behavior")
+                .with_status("stable")
+                .with_trust(TrustTier::MachineConfirmed)
+                .with_tag("nonexistent"),
+            default_now(),
+        );
+        assert!(excluded.paths.is_empty());
+        assert!(excluded.type_counts.is_empty());
+        assert!(excluded.absent_filter_values.is_empty());
+
+        // 3. Absent --type, --status, and --trust values are reported in deterministic order:
+        //    distinct absent --type values in argument order, then --status, then --trust.
+        let all_absent = evaluate_find(
+            &bundle,
+            &FindQuery::new()
+                .with_type("Use_Case")
+                .with_type("behavior")
+                .with_type("Use_Case")
+                .with_status("archived")
+                .with_trust(TrustTier::HumanReviewed),
+            default_now(),
+        );
+        assert!(all_absent.paths.is_empty());
+        assert!(all_absent.type_counts.is_empty());
+        assert_eq!(
+            all_absent.absent_filter_values,
+            vec![
+                AbsentFilterValue::Type(String::from("Use_Case")),
+                AbsentFilterValue::Type(String::from("behavior")),
+                AbsentFilterValue::Status(String::from("archived")),
+                AbsentFilterValue::Trust(TrustTier::HumanReviewed),
+            ]
+        );
+
+        // 4. Repeated --type (OR) with one present and one absent matches the present type and
+        //    reports only the absent value.
+        let mixed_types = evaluate_find(
+            &bundle,
+            &FindQuery::new().with_type("Behavior").with_type("Use_Case"),
+            default_now(),
+        );
+        assert_eq!(mixed_types.paths, vec!["behavior.md"]);
+        assert_eq!(
+            mixed_types.type_counts,
+            vec![TypeCount {
+                concept_type: String::from("Behavior"),
+                count: 1,
+            }]
+        );
+        assert_eq!(
+            mixed_types.absent_filter_values,
+            vec![AbsentFilterValue::Type(String::from("Use_Case"))]
+        );
+
+        // 5. Standard-but-absent status (e.g. `deprecated`) and empty bundle also report absent
+        //    values cleanly.
+        let absent_std_status = evaluate_find(
+            &bundle,
+            &FindQuery::new().with_status("deprecated"),
+            default_now(),
+        );
+        assert!(absent_std_status.paths.is_empty());
+        assert_eq!(
+            absent_std_status.absent_filter_values,
+            vec![AbsentFilterValue::Status(String::from("deprecated"))]
+        );
+
+        let empty_bundle = BundleSnapshot::new();
+        let on_empty = evaluate_find(
+            &empty_bundle,
+            &FindQuery::new()
+                .with_type("Behavior")
+                .with_status("stable")
+                .with_trust(TrustTier::Unverified),
+            default_now(),
+        );
+        assert!(on_empty.paths.is_empty());
+        assert_eq!(
+            on_empty.absent_filter_values,
+            vec![
+                AbsentFilterValue::Type(String::from("Behavior")),
+                AbsentFilterValue::Status(String::from("stable")),
+                AbsentFilterValue::Trust(TrustTier::Unverified),
+            ]
+        );
     }
 }
