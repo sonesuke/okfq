@@ -5,21 +5,24 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-use tantivy::collector::{Collector, SegmentCollector};
+use tantivy::collector::{Collector, Count, SegmentCollector};
 use tantivy::directory::error::OpenReadError;
 use tantivy::directory::{Directory, RamDirectory};
 use tantivy::query::{BooleanQuery, BoostQuery, Query, TermQuery};
 use tantivy::schema::IndexRecordOption;
+use tantivy::tokenizer::TokenStream;
 use tantivy::{
     DocAddress, DocId, Index, IndexReader, IndexSettings, IndexWriter, ReloadPolicy, Score,
-    SegmentOrdinal, SegmentReader, TantivyDocument, TantivyError, Term,
+    Searcher, SegmentOrdinal, SegmentReader, TantivyDocument, TantivyError, Term,
 };
 
 use crate::core::{
     DEFAULT_SNIPPET_MAX_COLUMNS, INDEXED_FIELD_SPECS, MatchedField, MatchedTermSpan,
-    SearchDocument, SearchLanguage, UtcTimestamp, select_snippet_with_fallback,
+    QueryExplanation, SearchDocument, SearchFieldKind, SearchLanguage, SearchMatch, TokenHitCount,
+    UtcTimestamp, select_snippet_pair_with_fallback,
 };
 use crate::index::directory::{ReadOnlyDirectory, clone_io_error, open_writable_directory};
 use crate::index::error::IndexError;
@@ -44,11 +47,20 @@ pub struct SearchHit {
     /// Bundle-relative concept file path (`.md` suffix, `/` separator, no leading `./` or `/`).
     pub path: String,
     /// Single-line plain-text snippet bounded to at most 120 Unicode UAX #11 display columns with
-    /// `...` elisions (or frontmatter `description` / `title` fallback on title-only matches).
+    /// `...` elisions (or frontmatter `description` / `title` fallback on title-only matches),
+    /// without highlight markers or escaping (used in `--format json`).
     pub snippet: String,
+    /// Single-line text-mode snippet derived from the same 120-column window as [`Self::snippet`],
+    /// with matched query terms wrapped in `[[` / `]]` (counted as zero display width) and literal
+    /// `[` / `]` in source text escaped as `[\[` / `[\]]` (before `\:` line escaping).
+    pub marked_snippet: String,
     /// Matched query term UTF-8 byte spans in the concept's `headings` and `body` text, sorted
     /// deterministically. Empty when the query matched solely in frontmatter `title`.
     pub matched_spans: Vec<MatchedTermSpan>,
+    /// Deduplicated matched query term occurrences across `title`, `headings`, and `body` with
+    /// exact UTF-8 byte offsets into each stored field text, ordered by field (`title`,
+    /// `headings`, `body`) then ascending `(start, end)`.
+    pub matches: Vec<SearchMatch>,
     /// Summed weighted BM25 relevance score across matching fields and languages.
     pub score: f32,
 }
@@ -225,10 +237,26 @@ impl SearchIndex {
             });
             matched_spans.dedup();
 
+            let title_spans = collect_text_matched_ranges(
+                &self.tokenizers,
+                &stored.title,
+                &ja_term_set,
+                &en_term_set,
+            );
+
+            let matches = build_field_matches(
+                &stored.title,
+                &stored.headings,
+                &stored.body,
+                &title_spans,
+                &matched_spans,
+            );
+
             let title_fallback = (!stored.title.is_empty()).then_some(stored.title.as_str());
-            let snippet = select_snippet_with_fallback(
+            let selected = select_snippet_pair_with_fallback(
                 &stored.passages,
                 &matched_spans,
+                &title_spans,
                 stored.description.as_deref(),
                 title_fallback,
                 max_snippet_columns,
@@ -236,13 +264,50 @@ impl SearchIndex {
 
             hits.push(SearchHit {
                 path: stored.path,
-                snippet,
+                snippet: selected.plain,
+                marked_snippet: selected.marked,
                 matched_spans,
+                matches,
                 score,
             });
         }
 
         Ok(hits)
+    }
+
+    /// Tokenizes `query` for both Japanese (`vaporetto`) and English (`en_stem`) and counts the
+    /// number of distinct indexed concepts matching each token across that language's indexed
+    /// fields (`title`, `headings`, `body`), independent of `--limit`
+    /// (`docs/behaviors/search.md`, `REQ-SRCH-11`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IndexError`] if Tantivy count execution fails.
+    pub fn explain_query(&self, query: &str) -> Result<QueryExplanation, IndexError> {
+        let ja_terms = self
+            .tokenizers
+            .tokenize_terms(SearchLanguage::Japanese, query);
+        let en_terms = self
+            .tokenizers
+            .tokenize_terms(SearchLanguage::English, query);
+
+        let searcher = self.reader.searcher();
+        let japanese = count_language_token_hits(
+            &searcher,
+            &self.schema,
+            &self.path,
+            SearchLanguage::Japanese,
+            &ja_terms,
+        )?;
+        let english = count_language_token_hits(
+            &searcher,
+            &self.schema,
+            &self.path,
+            SearchLanguage::English,
+            &en_terms,
+        )?;
+
+        Ok(QueryExplanation { japanese, english })
     }
 }
 
@@ -572,6 +637,117 @@ fn open_from_directory_and_metadata(
         reader,
         tokenizers: tokenizers.clone(),
     })
+}
+
+fn collect_text_matched_ranges(
+    tokenizers: &SearchTokenizers,
+    text: &str,
+    ja_terms: &BTreeSet<String>,
+    en_terms: &BTreeSet<String>,
+) -> Vec<Range<usize>> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let mut ranges = Vec::new();
+    for (language, terms) in [
+        (SearchLanguage::Japanese, ja_terms),
+        (SearchLanguage::English, en_terms),
+    ] {
+        if terms.is_empty() {
+            continue;
+        }
+        let mut analyzer = tokenizers.analyzer(language);
+        let mut stream = analyzer.token_stream(text);
+        while stream.advance() {
+            let token = stream.token();
+            if terms.contains(token.text.as_str())
+                && token.offset_from < token.offset_to
+                && text.get(token.offset_from..token.offset_to).is_some()
+            {
+                ranges.push(token.offset_from..token.offset_to);
+            }
+        }
+    }
+    ranges.sort_by(|left, right| {
+        left.start
+            .cmp(&right.start)
+            .then_with(|| left.end.cmp(&right.end))
+    });
+    ranges.dedup();
+    ranges
+}
+
+fn build_field_matches(
+    title: &str,
+    headings: &str,
+    body: &str,
+    title_spans: &[Range<usize>],
+    matched_spans: &[MatchedTermSpan],
+) -> Vec<SearchMatch> {
+    let mut matches = Vec::with_capacity(title_spans.len().saturating_add(matched_spans.len()));
+
+    for range in title_spans {
+        if let Some(slice) = title.get(range.start..range.end) {
+            matches.push(SearchMatch {
+                field: SearchFieldKind::Title,
+                start: range.start,
+                end: range.end,
+                term: slice.to_owned(),
+            });
+        }
+    }
+
+    for span in matched_spans {
+        let (field, source) = match span.field {
+            MatchedField::Headings => (SearchFieldKind::Headings, headings),
+            MatchedField::Body => (SearchFieldKind::Body, body),
+        };
+        if let Some(slice) = source.get(span.byte_range.start..span.byte_range.end) {
+            matches.push(SearchMatch {
+                field,
+                start: span.byte_range.start,
+                end: span.byte_range.end,
+                term: slice.to_owned(),
+            });
+        }
+    }
+
+    matches.sort();
+    matches.dedup();
+    matches
+}
+
+fn count_language_token_hits(
+    searcher: &Searcher,
+    schema: &IndexSchema,
+    index_path: &Path,
+    language: SearchLanguage,
+    terms: &[String],
+) -> Result<Vec<TokenHitCount>, IndexError> {
+    let mut counts = Vec::with_capacity(terms.len());
+    for token in terms {
+        let field_queries: Vec<Box<dyn Query>> = SearchFieldKind::ALL
+            .iter()
+            .map(|&kind| {
+                let field = schema.indexed_field(kind, language);
+                let term = Term::from_field_text(field, token);
+                Box::new(TermQuery::new(term, IndexRecordOption::Basic)) as Box<dyn Query>
+            })
+            .collect();
+        let union = BooleanQuery::union(field_queries);
+        let hits = searcher
+            .search(&union, &Count)
+            .map_err(|source| IndexError::Tantivy {
+                path: index_path.to_path_buf(),
+                operation: "count query token hits",
+                source,
+            })?;
+        counts.push(TokenHitCount {
+            token: token.clone(),
+            hits,
+        });
+    }
+    Ok(counts)
 }
 
 fn build_weighted_bm25_query(

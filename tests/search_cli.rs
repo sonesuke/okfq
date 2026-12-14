@@ -24,7 +24,8 @@ use std::time::SystemTime;
 
 use okfq::{
     BundleRoot, DEFAULT_SNIPPET_MAX_COLUMNS, INDEX_CACHE_SUBDIR, INDEX_METADATA_FILENAME,
-    derive_bundle_key, display_width,
+    SearchDocument, SearchFieldKind, derive_bundle_key, display_width, extract_search_document,
+    strip_snippet_markers,
 };
 
 use crate::common::{TempDir, create_dir, fingerprint_tree, write_file};
@@ -219,6 +220,33 @@ fn assert_missing_or_stale_no_index_error(output: &CliOutput) {
     assert_eq!(output.stderr, format!("error: {MISSING_OR_STALE_MSG}\n"));
 }
 
+/// Asserts that every `[[` in `marked` is balanced by exactly one `]]` (never nested or unclosed)
+/// while decoding `[\[` (3 bytes) and `[\]]` (4 bytes) escapes without slicing mid-UTF-8 char.
+fn assert_markers_balanced(marked: &str) {
+    let mut in_match = false;
+    let mut rest = marked;
+    while !rest.is_empty() {
+        if let Some(after) = rest.strip_prefix("[\\[") {
+            rest = after;
+        } else if let Some(after) = rest.strip_prefix("[\\]]") {
+            rest = after;
+        } else if let Some(after) = rest.strip_prefix("[[") {
+            assert!(!in_match, "nested `[[` marker in {marked:?}");
+            in_match = true;
+            rest = after;
+        } else if let Some(after) = rest.strip_prefix("]]") {
+            assert!(in_match, "unmatched `]]` marker in {marked:?}");
+            in_match = false;
+            rest = after;
+        } else {
+            let mut chars = rest.chars();
+            let _ = chars.next();
+            rest = chars.as_str();
+        }
+    }
+    assert!(!in_match, "unclosed `[[` marker in {marked:?}");
+}
+
 fn parse_result_lines(stdout: &str) -> Vec<(&str, &str)> {
     assert!(
         stdout.ends_with('\n'),
@@ -249,7 +277,8 @@ fn parse_result_lines(stdout: &str) -> Vec<(&str, &str)> {
                 !snippet.is_empty() && !snippet.contains('\t'),
                 "snippet must be normalized non-empty single line: {snippet:?}"
             );
-            // Verify every `:` in the text-mode snippet is escaped as `\:`.
+            // Verify every `:` in the text-mode snippet is escaped as `\:`, markers are balanced,
+            // and the unmarked, unescaped snippet stays within 120 UAX #11 display columns.
             let bytes = snippet.as_bytes();
             for (idx, &b) in bytes.iter().enumerate() {
                 if b == b':' {
@@ -259,11 +288,13 @@ fn parse_result_lines(stdout: &str) -> Vec<(&str, &str)> {
                     );
                 }
             }
+            assert_markers_balanced(snippet);
             let unescaped_snippet = snippet.replace("\\:", ":");
+            let plain_snippet = strip_snippet_markers(&unescaped_snippet);
             assert!(
-                display_width(&unescaped_snippet) <= DEFAULT_SNIPPET_MAX_COLUMNS,
-                "snippet exceeded 120 UAX #11 columns (got {}): {snippet:?}",
-                display_width(&unescaped_snippet)
+                display_width(&plain_snippet) <= DEFAULT_SNIPPET_MAX_COLUMNS,
+                "unmarked snippet exceeded 120 UAX #11 columns (got {}): {snippet:?} -> {plain_snippet:?}",
+                display_width(&plain_snippet)
             );
             (path, snippet)
         })
@@ -1570,9 +1601,9 @@ fn snippets_enforce_120_uax11_columns_elisions_and_title_only_description_title_
     let en_hits = parse_result_lines(&en_out.stdout);
     assert_eq!(en_hits.len(), 1);
     assert_eq!(en_hits[0].0, "long-en.md");
-    assert!(en_hits[0].1.contains("sapphire"));
+    assert!(en_hits[0].1.contains("[[sapphire]]"));
     assert!(en_hits[0].1.contains("..."));
-    assert!(display_width(en_hits[0].1) <= DEFAULT_SNIPPET_MAX_COLUMNS);
+    assert!(display_width(&strip_snippet_markers(en_hits[0].1)) <= DEFAULT_SNIPPET_MAX_COLUMNS);
 
     // Long Japanese passage (UAX #11 Wide characters = 2 columns each).
     let ja_out = run_okfq(
@@ -1589,9 +1620,9 @@ fn snippets_enforce_120_uax11_columns_elisions_and_title_only_description_title_
     let ja_hits = parse_result_lines(&ja_out.stdout);
     assert_eq!(ja_hits.len(), 1);
     assert_eq!(ja_hits[0].0, "long-ja.md");
-    assert!(ja_hits[0].1.contains("瑠璃色"));
+    assert!(ja_hits[0].1.contains("[[瑠璃色]]"));
     assert!(ja_hits[0].1.contains("..."));
-    assert!(display_width(ja_hits[0].1) <= DEFAULT_SNIPPET_MAX_COLUMNS);
+    assert!(display_width(&strip_snippet_markers(ja_hits[0].1)) <= DEFAULT_SNIPPET_MAX_COLUMNS);
 
     // Title-only with concise description.
     let desc_out = run_okfq(
@@ -1632,12 +1663,12 @@ fn snippets_enforce_120_uax11_columns_elisions_and_title_only_description_title_
     assert!(long_desc_hits[0].1.ends_with("..."));
     assert!(display_width(long_desc_hits[0].1) <= DEFAULT_SNIPPET_MAX_COLUMNS);
 
-    // Title-only without usable description falls back to frontmatter `title`.
+    // Title-only without usable description falls back to frontmatter `title` (marked).
     for (query, expected_path, expected_title) in [
-        ("Opaltitle", "title-no-desc.md", "Opaltitle"),
-        ("Topaztitle", "title-null-desc.md", "Topaztitle"),
-        ("Garnettitle", "title-empty-desc.md", "Garnettitle"),
-        ("Beryltitle", "title-list-desc.md", "Beryltitle"),
+        ("Opaltitle", "title-no-desc.md", "[[Opaltitle]]"),
+        ("Topaztitle", "title-null-desc.md", "[[Topaztitle]]"),
+        ("Garnettitle", "title-empty-desc.md", "[[Garnettitle]]"),
+        ("Beryltitle", "title-list-desc.md", "[[Beryltitle]]"),
     ] {
         let out = run_okfq(
             [
@@ -2354,8 +2385,8 @@ fn format_json_fixture_colon_escaping_auto_index_states_no_index_and_structured_
     assert_eq!(text_hits.len(), 1);
     assert_eq!(text_hits[0].0, "colon.md");
     assert!(
-        text_hits[0].1.contains("x\\:y") && text_hits[0].1.contains("label\\: detail"),
-        "text snippet must escape ':' as '\\:': {:?}",
+        text_hits[0].1.contains("x\\:y") && text_hits[0].1.contains("label\\: [[detail]]"),
+        "text snippet must mark matched term and escape ':' as '\\:': {:?}",
         text_hits[0].1
     );
 
@@ -2365,17 +2396,30 @@ fn format_json_fixture_colon_escaping_auto_index_states_no_index_and_structured_
     let results = val["results"].as_array().expect("results array");
     assert_eq!(results.len(), text_hits.len());
     let first = results[0].as_object().expect("result object");
-    assert_eq!(first.len(), 3);
+    assert_eq!(first.len(), 4);
     assert_eq!(first["path"], "colon.md");
     assert!(first["score"].as_f64().expect("numeric score") > 0.0);
     let json_snippet = first["snippet"].as_str().expect("snippet string");
     assert!(
         json_snippet.contains("x:y")
             && json_snippet.contains("label: detail")
-            && !json_snippet.contains("\\:"),
-        "JSON snippet must stay raw unescaped: {json_snippet:?}"
+            && !json_snippet.contains("\\:")
+            && !json_snippet.contains("[[")
+            && !json_snippet.contains("]]"),
+        "JSON snippet must stay raw unmarked and unescaped: {json_snippet:?}"
     );
-    assert_eq!(text_hits[0].1.replace("\\:", ":"), json_snippet);
+    assert_eq!(
+        strip_snippet_markers(&text_hits[0].1.replace("\\:", ":")),
+        json_snippet
+    );
+    let matches = first["matches"].as_array().expect("matches array");
+    assert_eq!(matches.len(), 1);
+    assert_eq!(matches[0]["field"], "body");
+    assert_eq!(matches[0]["term"], "detail");
+    let start = usize::try_from(matches[0]["start"].as_u64().expect("start")).expect("usize");
+    let end = usize::try_from(matches[0]["end"].as_u64().expect("end")).expect("usize");
+    let body = "Verify pair x:y and label: detail in text vs json.";
+    assert_eq!(body.get(start..end), Some("detail"));
 
     // 4. Modify bundle -> `--no-index --format json` returns structured `index_missing_or_stale`
     //    error; default `--format=json` auto-rebuilds with `"state": "rebuilt"` and finds new doc.
@@ -2486,4 +2530,581 @@ fn format_json_fixture_colon_escaping_auto_index_states_no_index_and_structured_
     );
     assert_operational_error(&bad_fmt, &["invalid --format value 'yaml'", "okfq help"]);
     assert_eq!(bad_fmt.stderr.lines().count(), 2);
+}
+
+// -----------------------------------------------------------------------------
+// Plain-text `[[ ]]` match markers, bracket escaping, zero-width 120-col truncation,
+// and JSON `matches` byte offsets (`REQ-SRCH-09`, `REQ-SRCH-10`)
+// -----------------------------------------------------------------------------
+
+#[test]
+fn text_markers_bracket_escaping_zero_width_120_col_truncation_and_json_matches_offsets() {
+    let temp = TempDir::new("search-cli-markers");
+    let cache = IsolatedCache::new(&temp);
+    let bundle_dir = temp.child("bundle");
+
+    let en_md = "---\ntype: Concept\ntitle: Table Layout [v1]\n---\n\n# Table Formatting\n\nEach table aligns [cells] and [[raw]] syntax: key:value.\n";
+    let ja_md = "---\ntype: Concept\ntitle: 全文検索ガイド\ndescription: 概要説明\n---\n\n# 検索エンジン\n\n日本語の全文検索エンジンで概念を検索する。\n";
+    let exact_120 = format!("{}alpha!", "alpha ".repeat(19));
+    assert_eq!(display_width(&exact_120), DEFAULT_SNIPPET_MAX_COLUMNS);
+    let exact_md = format!("---\ntype: Concept\ntitle: Exact Width\n---\n\n{exact_120}\n");
+    let exact_ja_120 = format!("{}検索{}", "あ".repeat(29), "い".repeat(29));
+    assert_eq!(display_width(&exact_ja_120), DEFAULT_SNIPPET_MAX_COLUMNS);
+    let exact_ja_md = format!("---\ntype: Concept\ntitle: 全角幅\n---\n\n{exact_ja_120}\n");
+    let title_only_md = "---\ntype: Concept\ntitle: Onyx [Guide]\n---\n\nUnrelated body text.\n";
+    let title_desc_md = "---\ntype: Concept\ntitle: Amethyst\ndescription: Fallback [note] for title-only match.\n---\n\nUnrelated body text.\n";
+
+    write_file(&bundle_dir.join("en.md"), en_md);
+    write_file(&bundle_dir.join("ja.md"), ja_md);
+    write_file(&bundle_dir.join("exact.md"), &exact_md);
+    write_file(&bundle_dir.join("exact-ja.md"), &exact_ja_md);
+    write_file(&bundle_dir.join("title-only.md"), title_only_md);
+    write_file(&bundle_dir.join("title-desc.md"), title_desc_md);
+    build_bundle_index(&bundle_dir, &cache);
+
+    let docs: BTreeMap<&str, SearchDocument> = [
+        ("en.md", en_md),
+        ("ja.md", ja_md),
+        ("exact.md", exact_md.as_str()),
+        ("exact-ja.md", exact_ja_md.as_str()),
+        ("title-only.md", title_only_md),
+        ("title-desc.md", title_desc_md),
+    ]
+    .into_iter()
+    .map(|(path, content)| {
+        (
+            path,
+            extract_search_document(path, content, None).expect("valid doc"),
+        )
+    })
+    .collect();
+
+    let bundle_str = bundle_dir.display().to_string();
+
+    // 1. English passage with literal `[cells]` and `[[raw]]` + colon escaping + `[[ ]]` markers.
+    let en = run_okfq(
+        ["search", "--bundle", &bundle_str, "aligns tables"],
+        None,
+        &cache,
+    );
+    assert_eq!(en.code, Some(0));
+    assert_eq!(en.stderr, "okfq search: 1 results (index: up to date)\n");
+    let en_hits = parse_result_lines(&en.stdout);
+    assert_eq!(
+        en_hits,
+        vec![(
+            "en.md",
+            "Each [[table]] [[aligns]] [\\[cells[\\]] and [\\[[\\[raw[\\]][\\]] syntax\\: key\\:value."
+        )]
+    );
+
+    // 2. Japanese snippet wraps matched terms cleanly (`[[全文検索]]` and `[[検索]]`) with no ANSI.
+    let ja = run_okfq(
+        ["search", "--bundle", &bundle_str, "全文 検索"],
+        None,
+        &cache,
+    );
+    assert_eq!(ja.code, Some(0));
+    let ja_hits = parse_result_lines(&ja.stdout);
+    assert_eq!(ja_hits[0].0, "ja.md");
+    assert_eq!(
+        ja_hits[0].1,
+        "日本語の[[全文検索]]エンジンで概念を[[検索]]する。"
+    );
+
+    // 3. Zero-width marker counting at exact 120 ASCII columns (20 matches = +80 marker chars,
+    //    zero `...` truncation) and exact 120 Japanese UAX #11 columns (zero `...` truncation).
+    let exact = run_okfq(["search", "--bundle", &bundle_str, "alpha"], None, &cache);
+    assert_eq!(exact.code, Some(0));
+    let exact_hits = parse_result_lines(&exact.stdout);
+    assert_eq!(exact_hits.len(), 1);
+    assert_eq!(exact_hits[0].0, "exact.md");
+    assert!(!exact_hits[0].1.contains("..."));
+    assert_eq!(exact_hits[0].1.matches("[[alpha]]").count(), 20);
+    assert_eq!(
+        display_width(exact_hits[0].1),
+        DEFAULT_SNIPPET_MAX_COLUMNS + 20 * 4
+    );
+    assert_eq!(strip_snippet_markers(exact_hits[0].1), exact_120);
+
+    let exact_ja = run_okfq(["search", "--bundle", &bundle_str, "検索"], None, &cache);
+    assert_eq!(exact_ja.code, Some(0));
+    let exact_ja_hits = parse_result_lines(&exact_ja.stdout);
+    let exact_ja_hit = exact_ja_hits
+        .iter()
+        .find(|(path, _)| *path == "exact-ja.md")
+        .expect("exact-ja.md hit");
+    assert!(!exact_ja_hit.1.contains("..."));
+    assert!(exact_ja_hit.1.contains("[[検索]]"));
+    assert_eq!(
+        display_width(exact_ja_hit.1),
+        DEFAULT_SNIPPET_MAX_COLUMNS + 4
+    );
+    assert_eq!(strip_snippet_markers(exact_ja_hit.1), exact_ja_120);
+
+    // 4. Title-only fallbacks: `title` marks match & escapes brackets; `description` escapes
+    //    brackets with no match markers.
+    let title_only = run_okfq(["search", "--bundle", &bundle_str, "Onyx"], None, &cache);
+    assert_eq!(
+        parse_result_lines(&title_only.stdout),
+        vec![("title-only.md", "[[Onyx]] [\\[Guide[\\]]")]
+    );
+    let title_desc = run_okfq(
+        ["search", "--bundle", &bundle_str, "Amethyst"],
+        None,
+        &cache,
+    );
+    assert_eq!(
+        parse_result_lines(&title_desc.stdout),
+        vec![(
+            "title-desc.md",
+            "Fallback [\\[note[\\]] for title-only match."
+        )]
+    );
+
+    // 5. JSON mode: `snippet` stays unmarked & unescaped while `matches` offsets point at exact
+    //    UTF-8 byte slices of stored `title`, `headings`, and `body` fields across English
+    //    (stemmed), Japanese, and title-only hits.
+    for query in ["aligns tables", "全文検索", "Onyx"] {
+        let json_out = run_okfq(
+            ["search", "--bundle", &bundle_str, query, "--format", "json"],
+            None,
+            &cache,
+        );
+        assert_eq!(json_out.code, Some(0));
+        let val: serde_json::Value =
+            serde_json::from_str(&json_out.stdout).expect("valid search JSON");
+        let results = val["results"].as_array().expect("results");
+        assert!(!results.is_empty(), "expected hits for {query:?}");
+
+        for item in results {
+            let obj = item.as_object().expect("result object");
+            assert_eq!(obj.len(), 4);
+            let path = obj["path"].as_str().expect("path");
+            let snippet = obj["snippet"].as_str().expect("snippet");
+            assert!(
+                !snippet.contains("[[") || path == "en.md",
+                "JSON snippet must not gain match markers for {path}: {snippet:?}"
+            );
+            assert!(
+                !snippet.contains("[\\[") && !snippet.contains("[\\]]") && !snippet.contains("\\:"),
+                "JSON snippet must stay unescaped for {path}: {snippet:?}"
+            );
+
+            let doc = &docs[path];
+            let matches = obj["matches"].as_array().expect("matches array");
+            assert!(
+                !matches.is_empty(),
+                "matched result {path} must report at least one match for {query:?}"
+            );
+            for m in matches {
+                let m_obj = m.as_object().expect("match object");
+                assert_eq!(m_obj.len(), 4);
+                let field = match m_obj["field"].as_str().expect("field") {
+                    "title" => SearchFieldKind::Title,
+                    "headings" => SearchFieldKind::Headings,
+                    "body" => SearchFieldKind::Body,
+                    other => panic!("unexpected match field {other:?}"),
+                };
+                let start =
+                    usize::try_from(m_obj["start"].as_u64().expect("start")).expect("usize");
+                let end = usize::try_from(m_obj["end"].as_u64().expect("end")).expect("usize");
+                let term = m_obj["term"].as_str().expect("term");
+                assert_eq!(end.saturating_sub(start), term.len());
+                assert_eq!(
+                    doc.field_text(field).get(start..end),
+                    Some(term),
+                    "match offset must point at exact term bytes in {path} ({field:?})"
+                );
+            }
+        }
+    }
+
+    // Verify exact `en.md` JSON snippet keeps literal `[[raw]]` and `:` unescaped while covering
+    // title, headings, and body in `matches`.
+    let en_json = run_okfq(
+        [
+            "search",
+            "--bundle",
+            &bundle_str,
+            "aligns tables",
+            "--format",
+            "json",
+        ],
+        None,
+        &cache,
+    );
+    let en_val: serde_json::Value = serde_json::from_str(&en_json.stdout).expect("valid en JSON");
+    assert_eq!(
+        en_val["results"][0]["snippet"],
+        "Each table aligns [cells] and [[raw]] syntax: key:value."
+    );
+    let en_fields: Vec<&str> = en_val["results"][0]["matches"]
+        .as_array()
+        .expect("matches")
+        .iter()
+        .map(|m| m["field"].as_str().expect("field"))
+        .collect();
+    assert!(en_fields.contains(&"title"));
+    assert!(en_fields.contains(&"headings"));
+    assert!(en_fields.contains(&"body"));
+}
+
+// -----------------------------------------------------------------------------
+// `search --explain`: tokenization, per-token hit counts, `--quiet`, and rejection elsewhere
+// (`REQ-SRCH-11`)
+// -----------------------------------------------------------------------------
+
+#[test]
+fn search_explain_outputs_tokenization_and_hit_counts_respects_quiet_and_rejected_elsewhere() {
+    let temp = TempDir::new("search-cli-explain");
+    let cache = IsolatedCache::new(&temp);
+    let bundle_dir = temp.child("bundle");
+
+    write_file(
+        &bundle_dir.join("ja-1.md"),
+        "---\ntype: Concept\ntitle: 全文検索\n---\n\n# 検索エンジン\n\n日本語の全文検索エンジンで概念を検索する。\n",
+    );
+    write_file(
+        &bundle_dir.join("ja-2.md"),
+        "---\ntype: Concept\ntitle: 検索ガイド\n---\n\n検索の使い方。\n",
+    );
+    write_file(
+        &bundle_dir.join("en-1.md"),
+        "---\ntype: Concept\ntitle: Table Guide\n---\n\nEach table aligns columns.\n",
+    );
+    write_file(
+        &bundle_dir.join("en-2.md"),
+        "---\ntype: Concept\ntitle: Another Table\n---\n\nA second table example.\n",
+    );
+    let bundle_str = bundle_dir.display().to_string();
+
+    // 1. First search with `--explain` auto-builds and writes explanation BEFORE `index: built`.
+    let first_ja = run_okfq(
+        ["search", "--explain", "--bundle", &bundle_str, "全文 検索"],
+        None,
+        &cache,
+    );
+    assert_eq!(first_ja.code, Some(0));
+    assert_eq!(
+        first_ja.stderr,
+        "tokens(ja): 全文|検索\ntokens(en): 全文|検索\nhits(ja): 全文=1|検索=2\nhits(en): 全文=0|検索=0\nokfq search: 2 results (index: built)\n"
+    );
+
+    // Compound Japanese query exposes exact `vaporetto` segmentation (`全文|検|索`) vs `en_stem`.
+    let compound_ja = run_okfq(
+        ["search", "--explain", "--bundle", &bundle_str, "全文検索"],
+        None,
+        &cache,
+    );
+    assert_eq!(compound_ja.code, Some(0));
+    assert_eq!(
+        compound_ja.stderr,
+        "tokens(ja): 全文|検|索\ntokens(en): 全文検索\nhits(ja): 全文=1|検=1|索=1\nhits(en): 全文検索=1\nokfq search: 1 results (index: up to date)\n"
+    );
+
+    // Stdout and ranking without `--explain` are byte-for-byte identical.
+    let plain_ja = run_okfq(
+        ["search", "--bundle", &bundle_str, "全文 検索"],
+        None,
+        &cache,
+    );
+    assert_eq!(plain_ja.code, Some(0));
+    assert_eq!(plain_ja.stdout, first_ja.stdout);
+    assert_eq!(
+        plain_ja.stderr,
+        "okfq search: 2 results (index: up to date)\n"
+    );
+
+    // 2. English query with `--limit 1` and `--explain`: `hits(en)` reports total distinct
+    //    matching concepts (2) independent of `--limit 1`, while stdout has 1 result.
+    let en_explain = run_okfq(
+        [
+            "search",
+            "--bundle",
+            &bundle_str,
+            "tables",
+            "--limit",
+            "1",
+            "--explain",
+        ],
+        None,
+        &cache,
+    );
+    assert_eq!(en_explain.code, Some(0));
+    assert_eq!(parse_result_lines(&en_explain.stdout).len(), 1);
+    assert_eq!(
+        en_explain.stderr,
+        "tokens(ja): tables\ntokens(en): tabl\nhits(ja): tables=0\nhits(en): tabl=2\nokfq search: 1 results (index: up to date)\n"
+    );
+
+    // 3. `--format json` with `--explain`: JSON stdout is unchanged vs without `--explain`, and
+    //    stderr emits the 4 explanation lines before the summary.
+    let json_plain = run_okfq(
+        [
+            "search",
+            "--bundle",
+            &bundle_str,
+            "tables",
+            "--format",
+            "json",
+        ],
+        None,
+        &cache,
+    );
+    let json_explain = run_okfq(
+        [
+            "search",
+            "--bundle",
+            &bundle_str,
+            "tables",
+            "--format",
+            "json",
+            "--explain",
+        ],
+        None,
+        &cache,
+    );
+    assert_eq!(json_explain.code, Some(0));
+    assert_eq!(json_explain.stdout, json_plain.stdout);
+    assert_eq!(
+        json_explain.stderr,
+        "tokens(ja): tables\ntokens(en): tabl\nhits(ja): tables=0\nhits(en): tabl=2\nokfq search: 2 results (index: up to date)\n"
+    );
+
+    // 4. Zero-hit query, punctuation-only query, and stop-word-only query with `--explain`.
+    let zero_hit = run_okfq(
+        [
+            "search",
+            "--explain",
+            "--bundle",
+            &bundle_str,
+            "nomatchterm",
+        ],
+        None,
+        &cache,
+    );
+    assert_eq!(zero_hit.code, Some(0));
+    assert!(zero_hit.stdout.is_empty());
+    assert_eq!(
+        zero_hit.stderr,
+        "tokens(ja): nomatchterm\ntokens(en): nomatchterm\nhits(ja): nomatchterm=0\nhits(en): nomatchterm=0\nokfq search: 0 results (index: up to date)\n"
+    );
+
+    for empty_tok_query in ["!!!", "... --- ???", "the and of"] {
+        let out = run_okfq(
+            [
+                "search",
+                "--explain",
+                "--bundle",
+                &bundle_str,
+                empty_tok_query,
+            ],
+            None,
+            &cache,
+        );
+        assert_eq!(out.code, Some(0), "query {empty_tok_query:?}");
+        assert!(out.stdout.is_empty());
+        assert_eq!(
+            out.stderr,
+            "tokens(ja): (none)\ntokens(en): (none)\nhits(ja): (none)\nhits(en): (none)\nokfq search: 0 results (index: up to date)\n",
+            "query {empty_tok_query:?}"
+        );
+    }
+
+    // 5. `--quiet` suppresses BOTH `--explain` output AND the summary while keeping stdout.
+    let quiet_explain = run_okfq(
+        [
+            "search",
+            "--explain",
+            "--quiet",
+            "--bundle",
+            &bundle_str,
+            "全文 検索",
+        ],
+        None,
+        &cache,
+    );
+    assert_eq!(quiet_explain.code, Some(0));
+    assert_eq!(quiet_explain.stdout, plain_ja.stdout);
+    assert!(quiet_explain.stderr.is_empty());
+
+    // 6. Auto-rebuild with `--explain` emits explanation before `index: rebuilt`.
+    write_file(
+        &bundle_dir.join("en-3.md"),
+        "---\ntype: Concept\ntitle: Third Table\n---\n\nThird table body.\n",
+    );
+    let rebuilt_explain = run_okfq(
+        ["search", "--explain", "--bundle", &bundle_str, "tables"],
+        None,
+        &cache,
+    );
+    assert_eq!(rebuilt_explain.code, Some(0));
+    assert_eq!(
+        rebuilt_explain.stderr,
+        "tokens(ja): tables\ntokens(en): tabl\nhits(ja): tables=0\nhits(en): tabl=3\nokfq search: 3 results (index: rebuilt)\n"
+    );
+
+    // 7. `--explain` with `--no-index` against a missing index exits 2 with no explanation lines.
+    let absent_dir = temp.child("absent-bundle");
+    write_file(
+        &absent_dir.join("a.md"),
+        "---\ntype: Concept\n---\nHello.\n",
+    );
+    let no_idx = run_okfq(
+        [
+            OsStr::new("search"),
+            OsStr::new("--explain"),
+            OsStr::new("--no-index"),
+            absent_dir.as_os_str(),
+            OsStr::new("Hello"),
+        ],
+        None,
+        &cache,
+    );
+    assert_missing_or_stale_no_index_error(&no_idx);
+
+    // 8. Invalid `--explain` usage and `--explain` rejected on all other subcommands (two-line
+    //    diagnostic in text mode, structured JSON error object in `--format json` mode).
+    for (args, needle) in [
+        (
+            vec!["search", "--explain", "tables", "--explain"],
+            "duplicate --explain",
+        ),
+        (vec!["search", "--explain=true", "tables"], "--explain=true"),
+        (vec!["search", "--explain=", "tables"], "--explain="),
+        (vec!["deadlinks", "--explain"], "--explain"),
+        (vec!["validate", "--explain"], "--explain"),
+        (vec!["format", "--explain"], "--explain"),
+        (vec!["find", "--explain"], "--explain"),
+        (vec!["links", "--explain", "en-1"], "--explain"),
+        (vec!["toc", "--explain"], "--explain"),
+        (vec!["index", "--explain"], "--explain"),
+        (vec!["help", "--explain"], "--explain"),
+        (vec!["version", "--explain"], "--explain"),
+    ] {
+        let out = run_okfq(&args, Some(&bundle_dir), &cache);
+        assert_operational_error(
+            &out,
+            &[
+                needle,
+                "Run 'okfq help' for the full synopsis, or 'okfq help <subcommand>' for details.",
+            ],
+        );
+        assert_eq!(out.stderr.lines().count(), 2, "args={args:?}");
+    }
+
+    for subcommand in [
+        "deadlinks",
+        "validate",
+        "format",
+        "find",
+        "links",
+        "toc",
+        "index",
+    ] {
+        let mut args = vec![subcommand, "--format", "json", "--explain"];
+        if subcommand == "links" {
+            args.push("en-1");
+        }
+        let out = run_okfq(&args, Some(&bundle_dir), &cache);
+        assert_eq!(out.code, Some(2), "{subcommand} --format json --explain");
+        assert!(out.stdout.is_empty());
+        let err_val: serde_json::Value =
+            serde_json::from_str(&out.stderr).expect("valid JSON usage error");
+        assert_eq!(err_val["schema"], 1);
+        assert_eq!(err_val["command"], subcommand);
+        assert_eq!(err_val["status"], "error");
+        assert_eq!(err_val["error"]["kind"], "usage");
+        assert!(
+            err_val["error"]["message"]
+                .as_str()
+                .expect("message")
+                .contains("--explain")
+        );
+    }
+
+    // 9. After `--`, `--explain` is searched as plain query text rather than treated as a flag.
+    let dd_explain = run_okfq(
+        ["search", "--bundle", &bundle_str, "--", "--explain"],
+        None,
+        &cache,
+    );
+    assert_eq!(dd_explain.code, Some(0));
+    assert!(dd_explain.stdout.is_empty());
+    assert_eq!(
+        dd_explain.stderr,
+        "okfq search: 0 results (index: up to date)\n"
+    );
+}
+
+#[test]
+fn bm25_scores_remain_unchanged_against_base_for_fixed_multilingual_bundle() {
+    let temp = TempDir::new("search-cli-score-invariance");
+    let cache = IsolatedCache::new(&temp);
+    let bundle_dir = temp.child("bundle");
+
+    write_file(
+        &bundle_dir.join("a_body.md"),
+        "---\ntype: Concept\ntitle: General Notes\ndescription: Body match\n---\n\n# Overview\n\nDetailed quartz and 検索 engine notes.\n",
+    );
+    write_file(
+        &bundle_dir.join("m_heading.md"),
+        "---\ntype: Concept\ntitle: General Notes\ndescription: Heading match\n---\n\n## quartz 検索\n\nUnrelated paragraph words.\n",
+    );
+    write_file(
+        &bundle_dir.join("z_title.md"),
+        "---\ntype: Concept\ntitle: quartz 検索\ndescription: Title match summary\n---\n\n# Overview\n\nUnrelated paragraph words.\n",
+    );
+    let bundle_str = bundle_dir.display().to_string();
+
+    // Exact BM25 scores verified against base commit `32a8bbd` (pre-#151) for this fixed bundle.
+    let expected_by_query: [(&str, [(&str, f64); 3]); 3] = [
+        (
+            "quartz",
+            [
+                ("z_title.md", 5.884_975),
+                ("m_heading.md", 4.197_1),
+                ("a_body.md", 0.868_914_25),
+            ],
+        ),
+        (
+            "検索",
+            [
+                ("z_title.md", 5.884_975),
+                ("m_heading.md", 4.197_1),
+                ("a_body.md", 0.868_914_25),
+            ],
+        ),
+        (
+            "quartz 検索",
+            [
+                ("z_title.md", 11.769_95),
+                ("m_heading.md", 8.394_2),
+                ("a_body.md", 1.737_828_5),
+            ],
+        ),
+    ];
+
+    for (query, expected) in expected_by_query {
+        for explain in [false, true] {
+            let mut args = vec!["search", "--bundle", &bundle_str, query, "--format", "json"];
+            if explain {
+                args.push("--explain");
+            }
+            let out = run_okfq(&args, None, &cache);
+            assert_eq!(out.code, Some(0));
+            let val: serde_json::Value = serde_json::from_str(&out.stdout).expect("valid JSON");
+            let results = val["results"].as_array().expect("results array");
+            assert_eq!(results.len(), expected.len());
+            for (result, (exp_path, exp_score)) in results.iter().zip(expected.iter()) {
+                assert_eq!(result["path"], *exp_path);
+                let got_score = result["score"].as_f64().expect("numeric score");
+                assert!(
+                    (got_score - exp_score).abs() < 1e-5,
+                    "score drift for query {query:?} ({exp_path}): got {got_score}, expected {exp_score}"
+                );
+            }
+        }
+    }
 }

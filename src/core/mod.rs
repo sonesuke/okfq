@@ -63,10 +63,14 @@ pub use crate::core::schema::{
 pub use crate::core::search::{
     BODY_BM25_WEIGHT, DEFAULT_SNIPPET_MAX_COLUMNS, ENGLISH_TOKENIZER_NAME, HEADINGS_BM25_WEIGHT,
     INDEXED_FIELD_SPECS, IndexedFieldSpec, JAPANESE_TOKENIZER_NAME, MatchedField, MatchedTermSpan,
-    PassageKind, SearchDocument, SearchFieldKind, SearchLanguage, SearchPassage, TITLE_BM25_WEIGHT,
-    extract_search_document, extract_search_documents, extract_search_documents_with_mtimes,
-    field_bm25_weight, indexed_field_spec, indexed_field_specs, select_document_snippet,
-    select_snippet, select_snippet_with_fallback, tokenizer_name, truncate_to_display_width,
+    PassageKind, QueryExplanation, SNIPPET_MARKER_ESCAPE_CLOSE, SNIPPET_MARKER_ESCAPE_OPEN,
+    SNIPPET_MATCH_END, SNIPPET_MATCH_START, SearchDocument, SearchFieldKind, SearchLanguage,
+    SearchMatch, SearchPassage, SelectedSnippet, TITLE_BM25_WEIGHT, TokenHitCount,
+    escape_snippet_marker_chars, extract_search_document, extract_search_documents,
+    extract_search_documents_with_mtimes, field_bm25_weight, indexed_field_spec,
+    indexed_field_specs, select_document_snippet, select_document_snippet_pair, select_snippet,
+    select_snippet_pair, select_snippet_pair_with_fallback, select_snippet_with_fallback,
+    strip_snippet_markers, tokenizer_name, truncate_to_display_width,
 };
 pub use crate::core::timestamp::{
     UtcTimestamp, is_iso_full_date, is_okf_timestamp, is_rfc3339_date_time, parse_okf_timestamp,
