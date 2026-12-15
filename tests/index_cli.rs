@@ -14,7 +14,8 @@ use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
+use std::sync::{Mutex, PoisonError};
 
 use okfq::{
     BundleRoot, CURRENT_TOKENIZER_SIGNATURE, INDEX_CACHE_SUBDIR, INDEX_METADATA_FILENAME,
@@ -26,6 +27,36 @@ use crate::common::{TempDir, create_dir, fingerprint_tree, write_file};
 use crate::common::{UnreadableGuard, permission_bits_are_enforced, symlink};
 
 const OKFQ_BIN: &str = env!("CARGO_BIN_EXE_okfq");
+
+/// Serialises every `fork` performed by this test binary.
+///
+/// `std::io::pipe()` creates its descriptors with a non-atomic `pipe()` + `fcntl(FD_CLOEXEC)` on
+/// macOS, so a child spawned by another test thread that is between `fork` and `exec` while the
+/// read end of a pipe exists can inherit that read end. For the broken-stdout tests this turns the
+/// "broken" pipe into a live one (the child then exits 0). Holding this lock from pipe creation
+/// until the spawn has forked makes the leak impossible: no other thread can be inside `fork` while
+/// a pipe read end is being created or dropped (#175). Every `Command` spawn in this file must go
+/// through `output_under_lock` or `spawn_under_lock` so that all `fork` calls happen under this
+/// lock.
+static SPAWN_LOCK: Mutex<()> = Mutex::new(());
+
+fn lock_spawn() -> std::sync::MutexGuard<'static, ()> {
+    SPAWN_LOCK.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Runs `spawn` while holding `SPAWN_LOCK` and returns whatever `spawn` returns.
+///
+/// The lock is released as soon as the child has forked; waiting for the child happens outside the
+/// lock so that tests still overlap while their processes run.
+fn spawn_under_lock<T>(spawn: impl FnOnce() -> T) -> T {
+    let _guard = lock_spawn();
+    spawn()
+}
+
+/// Runs `Command::output()` while holding `SPAWN_LOCK` and returns its `io::Result`.
+fn output_under_lock(command: &mut Command) -> io::Result<Output> {
+    spawn_under_lock(|| command.output())
+}
 
 /// RAII guard that sets a directory to read-only (`0o555`) and restores `0o755` on drop.
 #[cfg(unix)]
@@ -122,7 +153,7 @@ where
     if let Some(dir) = cwd {
         command.current_dir(dir);
     }
-    let output = command.output().expect("okfq binary must execute");
+    let output = output_under_lock(&mut command).expect("okfq binary must execute");
     CliOutput {
         code: output.status.code(),
         stdout: String::from_utf8(output.stdout).expect("stdout must be UTF-8"),
@@ -330,7 +361,7 @@ fn omitted_bundle_with_unresolvable_cwd_exits_2_with_and_without_force() {
             .arg(&doomed)
             .arg(OKFQ_BIN)
             .args(args);
-        let raw = command.output().expect("shell helper must execute okfq");
+        let raw = output_under_lock(&mut command).expect("shell helper must execute okfq");
         let output = CliOutput {
             code: raw.status.code(),
             stdout: String::from_utf8(raw.stdout).expect("stdout UTF-8"),
@@ -357,7 +388,7 @@ fn omitted_bundle_with_unresolvable_cwd_exits_2_with_and_without_force() {
             .arg(&locked)
             .arg(OKFQ_BIN)
             .arg("index");
-        let raw = command.output().expect("shell helper must execute okfq");
+        let raw = output_under_lock(&mut command).expect("shell helper must execute okfq");
         let output = CliOutput {
             code: raw.status.code(),
             stdout: String::from_utf8(raw.stdout).expect("stdout UTF-8"),
@@ -1387,9 +1418,7 @@ fn inaccessible_cache_or_index_directory_exits_2_with_and_without_force() {
             ])
             .env("HOME", &bundle_dir)
             .env("XDG_CACHE_HOME", bundle_dir.join("nested-cache"));
-        let raw = overlap_cmd
-            .output()
-            .expect("okfq executes on overlapping cache");
+        let raw = output_under_lock(&mut overlap_cmd).expect("okfq executes on overlapping cache");
         let out = CliOutput {
             code: raw.status.code(),
             stdout: String::from_utf8(raw.stdout).expect("stdout UTF-8"),
@@ -1645,7 +1674,7 @@ fn linux_binary_honors_xdg_cache_home_and_home_cache_fallback() {
         ])
         .env("HOME", &fake_home)
         .env("XDG_CACHE_HOME", &custom_xdg);
-    let raw_xdg = cmd_xdg.output().expect("okfq runs with XDG_CACHE_HOME");
+    let raw_xdg = output_under_lock(&mut cmd_xdg).expect("okfq runs with XDG_CACHE_HOME");
     let out_xdg = CliOutput {
         code: raw_xdg.status.code(),
         stdout: String::from_utf8(raw_xdg.stdout).expect("stdout UTF-8"),
@@ -1668,9 +1697,8 @@ fn linux_binary_honors_xdg_cache_home_and_home_cache_fallback() {
         ])
         .env("HOME", &fake_home)
         .env_remove("XDG_CACHE_HOME");
-    let raw_default = cmd_default
-        .output()
-        .expect("okfq runs without XDG_CACHE_HOME");
+    let raw_default =
+        output_under_lock(&mut cmd_default).expect("okfq runs without XDG_CACHE_HOME");
     let out_default = CliOutput {
         code: raw_default.status.code(),
         stdout: String::from_utf8(raw_default.stdout).expect("stdout UTF-8"),
@@ -1689,9 +1717,7 @@ fn linux_binary_honors_xdg_cache_home_and_home_cache_fallback() {
         ])
         .env("HOME", &fake_home)
         .env("XDG_CACHE_HOME", "relative/cache");
-    let raw_rel = cmd_rel
-        .output()
-        .expect("okfq runs with relative XDG_CACHE_HOME");
+    let raw_rel = output_under_lock(&mut cmd_rel).expect("okfq runs with relative XDG_CACHE_HOME");
     let out_rel = CliOutput {
         code: raw_rel.status.code(),
         stdout: String::from_utf8(raw_rel.stdout).expect("stdout UTF-8"),
@@ -1713,21 +1739,25 @@ fn broken_stdout_reports_operational_error_without_panicking_and_other_commands_
 
     // Broken stdout on initial build AND on already-up-to-date rerun.
     for _ in 0..2 {
-        let (reader, writer) = io::pipe().expect("OS pipe creatable");
-        drop(reader);
+        // Create the pipe, drop its read end and fork the child while holding `SPAWN_LOCK` so that
+        // no other test's child can inherit the read end while it briefly lacks `FD_CLOEXEC` (#175).
+        let raw = spawn_under_lock(|| {
+            let (reader, writer) = io::pipe().expect("OS pipe creatable");
+            drop(reader);
 
-        let mut command = Command::new(OKFQ_BIN);
-        cache.apply(&mut command);
-        let raw = command
-            .args([
-                OsStr::new("index"),
-                OsStr::new("--bundle"),
-                bundle_dir.as_os_str(),
-            ])
-            .stdout(Stdio::from(writer))
-            .stderr(Stdio::piped())
-            .output()
-            .expect("okfq binary must execute");
+            let mut command = Command::new(OKFQ_BIN);
+            cache.apply(&mut command);
+            command
+                .args([
+                    OsStr::new("index"),
+                    OsStr::new("--bundle"),
+                    bundle_dir.as_os_str(),
+                ])
+                .stdout(Stdio::from(writer))
+                .stderr(Stdio::piped())
+                .output()
+                .expect("okfq binary must execute")
+        });
         let output = CliOutput {
             code: raw.status.code(),
             stdout: String::from_utf8(raw.stdout).expect("stdout UTF-8"),
@@ -2203,7 +2233,7 @@ fn index_list_handles_empty_cache_two_bundles_ordering_json_quiet_and_corrupt_or
             .arg("sh")
             .arg(&doomed)
             .arg(OKFQ_BIN);
-        let raw = command.output().expect("shell executes okfq index --list");
+        let raw = output_under_lock(&mut command).expect("shell executes okfq index --list");
         assert_eq!(raw.status.code(), Some(0));
         assert_eq!(
             String::from_utf8(raw.stderr).expect("UTF-8"),

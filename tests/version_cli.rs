@@ -13,13 +13,44 @@ mod common;
 use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
+use std::sync::{Mutex, PoisonError};
 
 use crate::common::{TempDir, create_dir, fingerprint_tree, write_file};
 #[cfg(unix)]
 use crate::common::{UnreadableGuard, permission_bits_are_enforced, symlink};
 
 const OKFQ_BIN: &str = env!("CARGO_BIN_EXE_okfq");
+
+/// Serialises every `fork` performed by this test binary.
+///
+/// `std::io::pipe()` creates its descriptors with a non-atomic `pipe()` + `fcntl(FD_CLOEXEC)` on
+/// macOS, so a child spawned by another test thread that is between `fork` and `exec` while the
+/// read end of a pipe exists can inherit that read end. For the broken-stdout tests this turns the
+/// "broken" pipe into a live one (the child then exits 0). Holding this lock from pipe creation
+/// until the spawn has forked makes the leak impossible: no other thread can be inside `fork` while
+/// a pipe read end is being created or dropped (#175). Every `Command` spawn in this file must go
+/// through `output_under_lock` or `spawn_under_lock` so that all `fork` calls happen under this
+/// lock.
+static SPAWN_LOCK: Mutex<()> = Mutex::new(());
+
+fn lock_spawn() -> std::sync::MutexGuard<'static, ()> {
+    SPAWN_LOCK.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Runs `spawn` while holding `SPAWN_LOCK` and returns whatever `spawn` returns.
+///
+/// The lock is released as soon as the child has forked; waiting for the child happens outside the
+/// lock so that tests still overlap while their processes run.
+fn spawn_under_lock<T>(spawn: impl FnOnce() -> T) -> T {
+    let _guard = lock_spawn();
+    spawn()
+}
+
+/// Runs `Command::output()` while holding `SPAWN_LOCK` and returns its `io::Result`.
+fn output_under_lock(command: &mut Command) -> io::Result<Output> {
+    spawn_under_lock(|| command.output())
+}
 
 #[derive(Debug, PartialEq, Eq)]
 struct CliOutput {
@@ -67,7 +98,7 @@ where
     if let Some(dir) = cwd {
         command.current_dir(dir);
     }
-    let output = command.output().expect("okfq binary must execute");
+    let output = output_under_lock(&mut command).expect("okfq binary must execute");
     CliOutput {
         code: output.status.code(),
         stdout: String::from_utf8(output.stdout).expect("stdout must be UTF-8"),
@@ -478,7 +509,7 @@ fn run_okfq_in_removed_cwd(args: &[&str]) -> CliOutput {
         .arg(OKFQ_BIN);
     command.args(args);
 
-    let output = command.output().expect("shell helper must execute okfq");
+    let output = output_under_lock(&mut command).expect("shell helper must execute okfq");
     CliOutput {
         code: output.status.code(),
         stdout: String::from_utf8(output.stdout).expect("stdout must be UTF-8"),
@@ -506,7 +537,7 @@ fn run_okfq_in_inaccessible_cwd(args: &[&str]) -> CliOutput {
         .arg(OKFQ_BIN);
     command.args(args);
 
-    let output = command.output().expect("shell helper must execute okfq");
+    let output = output_under_lock(&mut command).expect("shell helper must execute okfq");
     CliOutput {
         code: output.status.code(),
         stdout: String::from_utf8(output.stdout).expect("stdout must be UTF-8"),
@@ -600,15 +631,19 @@ fn broken_stdout_reports_operational_error_on_stderr_without_panicking() {
     ];
 
     for (args, expected_prefix) in cases {
-        let (reader, writer) = io::pipe().expect("OS pipe must be creatable");
-        drop(reader);
+        // Create the pipe, drop its read end and fork the child while holding `SPAWN_LOCK` so that
+        // no other test's child can inherit the read end while it briefly lacks `FD_CLOEXEC` (#175).
+        let raw = spawn_under_lock(|| {
+            let (reader, writer) = io::pipe().expect("OS pipe must be creatable");
+            drop(reader);
 
-        let raw = Command::new(OKFQ_BIN)
-            .args(*args)
-            .stdout(Stdio::from(writer))
-            .stderr(Stdio::piped())
-            .output()
-            .expect("okfq binary must execute");
+            let mut command = Command::new(OKFQ_BIN);
+            command
+                .args(*args)
+                .stdout(Stdio::from(writer))
+                .stderr(Stdio::piped());
+            command.output().expect("okfq binary must execute")
+        });
         let output = CliOutput {
             code: raw.status.code(),
             stdout: String::from_utf8(raw.stdout).expect("stdout must be UTF-8"),
