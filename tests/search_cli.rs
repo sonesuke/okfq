@@ -19,7 +19,8 @@ use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
+use std::sync::{Mutex, PoisonError};
 use std::time::SystemTime;
 
 use okfq::{
@@ -33,6 +34,41 @@ use crate::common::{TempDir, create_dir, fingerprint_tree, write_file};
 use crate::common::{UnreadableGuard, permission_bits_are_enforced, symlink};
 
 const OKFQ_BIN: &str = env!("CARGO_BIN_EXE_okfq");
+
+/// Serialises every `fork` performed by this test binary.
+///
+/// `std::io::pipe()` creates its descriptors with a non-atomic `pipe()` + `fcntl(FD_CLOEXEC)` on
+/// macOS, so a child spawned by another test thread that is between `fork` and `exec` while the
+/// read end of a pipe exists can inherit that read end. For the broken-stdout tests this turns the
+/// "broken" pipe into a live one (the child then exits 0). Holding this lock from pipe creation
+/// until the spawn has forked makes the leak impossible: no other thread can be inside `fork` while
+/// a pipe read end is being created or dropped (#175). Every `Command` spawn in this file must go
+/// through `output_under_lock` or `spawn_under_lock` so that all `fork` calls happen under this
+/// lock.
+static SPAWN_LOCK: Mutex<()> = Mutex::new(());
+
+fn lock_spawn() -> std::sync::MutexGuard<'static, ()> {
+    SPAWN_LOCK.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Runs `spawn` while holding `SPAWN_LOCK` and returns whatever `spawn` returns.
+///
+/// The lock is released as soon as the child has forked; waiting for the child happens outside the
+/// lock so that tests still overlap while their processes run.
+fn spawn_under_lock<T>(spawn: impl FnOnce() -> T) -> T {
+    let _guard = lock_spawn();
+    spawn()
+}
+
+/// Runs `Command::output()` while holding `SPAWN_LOCK` and returns its `io::Result`.
+///
+/// Unlike `spawn_under_lock`, this holds the lock for the child's whole run (fork, wait, pipe
+/// drain): `Command::output()` only returns once the child has exited. That is intentional and
+/// acceptable for these tests — every spawn here is a short-lived `okfq`/`sh` run — and it keeps
+/// the serialisation simple: no `fork` can interleave with a broken-stdout critical section.
+fn output_under_lock(command: &mut Command) -> io::Result<Output> {
+    spawn_under_lock(|| command.output())
+}
 
 /// RAII guard that sets a directory to read-only (`0o555`) and restores `0o755` on drop.
 #[cfg(unix)]
@@ -125,7 +161,7 @@ where
     if let Some(dir) = cwd {
         command.current_dir(dir);
     }
-    let output = command.output().expect("okfq binary must execute");
+    let output = output_under_lock(&mut command).expect("okfq binary must execute");
     CliOutput {
         code: output.status.code(),
         stdout: String::from_utf8(output.stdout).expect("stdout must be UTF-8"),
@@ -364,7 +400,7 @@ fn omitted_bundle_with_unresolvable_cwd_exits_2() {
         .arg(&doomed)
         .arg(OKFQ_BIN)
         .args(["search", "validation"]);
-    let raw = cmd.output().expect("shell helper must execute okfq");
+    let raw = output_under_lock(&mut cmd).expect("shell helper must execute okfq");
     let out = CliOutput {
         code: raw.status.code(),
         stdout: String::from_utf8(raw.stdout).expect("stdout UTF-8"),
@@ -389,7 +425,7 @@ fn omitted_bundle_with_unresolvable_cwd_exits_2() {
             .arg(&locked)
             .arg(OKFQ_BIN)
             .args(["search", "validation"]);
-        let raw2 = cmd2.output().expect("shell helper must execute okfq");
+        let raw2 = output_under_lock(&mut cmd2).expect("shell helper must execute okfq");
         let out2 = CliOutput {
             code: raw2.status.code(),
             stdout: String::from_utf8(raw2.stdout).expect("stdout UTF-8"),
@@ -992,9 +1028,7 @@ fn unreadable_unwritable_and_corrupt_index_behavior_in_default_and_no_index_mode
             ])
             .env("HOME", &bundle_dir)
             .env("XDG_CACHE_HOME", bundle_dir.join("nested-cache"));
-        let raw = overlap_cmd
-            .output()
-            .expect("okfq executes on overlapping cache");
+        let raw = output_under_lock(&mut overlap_cmd).expect("okfq executes on overlapping cache");
         let overlap_out = CliOutput {
             code: raw.status.code(),
             stdout: String::from_utf8(raw.stdout).expect("stdout UTF-8"),
@@ -2033,12 +2067,14 @@ fn strictly_read_only_on_readonly_index_dir_byte_repeatable_broken_stdout_and_do
 
     // Broken stdout: exit 2 without panicking on non-empty hits; exit 0 on zero matches.
     {
-        let (reader, writer) = io::pipe().expect("OS pipe creatable");
-        drop(reader);
-        let mut cmd = Command::new(OKFQ_BIN);
-        cache.apply(&mut cmd);
-        let raw = cmd
-            .args([
+        // Create the pipe, drop its read end and fork the child while holding `SPAWN_LOCK` so that
+        // no other test's child can inherit the read end while it briefly lacks `FD_CLOEXEC` (#175).
+        let raw = spawn_under_lock(|| {
+            let (reader, writer) = io::pipe().expect("OS pipe creatable");
+            drop(reader);
+            let mut cmd = Command::new(OKFQ_BIN);
+            cache.apply(&mut cmd);
+            cmd.args([
                 OsStr::new("search"),
                 OsStr::new("--bundle"),
                 bundle_dir.as_os_str(),
@@ -2047,7 +2083,8 @@ fn strictly_read_only_on_readonly_index_dir_byte_repeatable_broken_stdout_and_do
             .stdout(Stdio::from(writer))
             .stderr(Stdio::piped())
             .output()
-            .expect("okfq executes with broken stdout");
+            .expect("okfq executes with broken stdout")
+        });
         let out = CliOutput {
             code: raw.status.code(),
             stdout: String::from_utf8(raw.stdout).expect("stdout UTF-8"),
@@ -2056,12 +2093,12 @@ fn strictly_read_only_on_readonly_index_dir_byte_repeatable_broken_stdout_and_do
         assert_operational_error(&out, &["error: failed to write search results"]);
     }
     {
-        let (reader, writer) = io::pipe().expect("OS pipe creatable");
-        drop(reader);
-        let mut cmd = Command::new(OKFQ_BIN);
-        cache.apply(&mut cmd);
-        let raw = cmd
-            .args([
+        let raw = spawn_under_lock(|| {
+            let (reader, writer) = io::pipe().expect("OS pipe creatable");
+            drop(reader);
+            let mut cmd = Command::new(OKFQ_BIN);
+            cache.apply(&mut cmd);
+            cmd.args([
                 OsStr::new("search"),
                 OsStr::new("--bundle"),
                 bundle_dir.as_os_str(),
@@ -2070,7 +2107,8 @@ fn strictly_read_only_on_readonly_index_dir_byte_repeatable_broken_stdout_and_do
             .stdout(Stdio::from(writer))
             .stderr(Stdio::piped())
             .output()
-            .expect("okfq executes with broken stdout on zero matches");
+            .expect("okfq executes with broken stdout on zero matches")
+        });
         assert_eq!(raw.status.code(), Some(0));
         assert!(raw.stdout.is_empty());
         assert_eq!(
@@ -2188,19 +2226,21 @@ fn linux_search_honors_xdg_cache_home_and_home_cache_fallback() {
     );
 
     // 1. Build and search under explicit absolute `XDG_CACHE_HOME`.
-    let build_xdg = Command::new(OKFQ_BIN)
+    let mut build_xdg = Command::new(OKFQ_BIN);
+    build_xdg
         .args([
             OsStr::new("index"),
             OsStr::new("--bundle"),
             bundle_dir.as_os_str(),
         ])
         .env("HOME", &fake_home)
-        .env("XDG_CACHE_HOME", &custom_xdg)
-        .output()
-        .expect("okfq index runs under XDG_CACHE_HOME");
+        .env("XDG_CACHE_HOME", &custom_xdg);
+    let build_xdg =
+        output_under_lock(&mut build_xdg).expect("okfq index runs under XDG_CACHE_HOME");
     assert_eq!(build_xdg.status.code(), Some(0));
 
-    let search_xdg = Command::new(OKFQ_BIN)
+    let mut search_xdg = Command::new(OKFQ_BIN);
+    search_xdg
         .args([
             OsStr::new("search"),
             OsStr::new("--bundle"),
@@ -2208,9 +2248,9 @@ fn linux_search_honors_xdg_cache_home_and_home_cache_fallback() {
             OsStr::new("peridotite"),
         ])
         .env("HOME", &fake_home)
-        .env("XDG_CACHE_HOME", &custom_xdg)
-        .output()
-        .expect("okfq search runs under XDG_CACHE_HOME");
+        .env("XDG_CACHE_HOME", &custom_xdg);
+    let search_xdg =
+        output_under_lock(&mut search_xdg).expect("okfq search runs under XDG_CACHE_HOME");
     assert_eq!(search_xdg.status.code(), Some(0));
     assert_eq!(
         String::from_utf8(search_xdg.stderr).expect("stderr UTF-8"),
@@ -2223,7 +2263,8 @@ fn linux_search_honors_xdg_cache_home_and_home_cache_fallback() {
 
     // 2. Without `XDG_CACHE_HOME`, `--no-index` reports missing under `$HOME/.cache/okfq`,
     //    while default `search` auto-builds there (`index: built`).
-    let absent_home = Command::new(OKFQ_BIN)
+    let mut absent_home = Command::new(OKFQ_BIN);
+    absent_home
         .args([
             OsStr::new("search"),
             OsStr::new("--no-index"),
@@ -2232,8 +2273,8 @@ fn linux_search_honors_xdg_cache_home_and_home_cache_fallback() {
             OsStr::new("peridotite"),
         ])
         .env("HOME", &fake_home)
-        .env_remove("XDG_CACHE_HOME")
-        .output()
+        .env_remove("XDG_CACHE_HOME");
+    let absent_home = output_under_lock(&mut absent_home)
         .expect("okfq search --no-index runs without XDG_CACHE_HOME");
     let absent_out = CliOutput {
         code: absent_home.status.code(),
@@ -2242,7 +2283,8 @@ fn linux_search_honors_xdg_cache_home_and_home_cache_fallback() {
     };
     assert_missing_or_stale_no_index_error(&absent_out);
 
-    let auto_home = Command::new(OKFQ_BIN)
+    let mut auto_home = Command::new(OKFQ_BIN);
+    auto_home
         .args([
             OsStr::new("search"),
             OsStr::new("--bundle"),
@@ -2250,9 +2292,9 @@ fn linux_search_honors_xdg_cache_home_and_home_cache_fallback() {
             OsStr::new("peridotite"),
         ])
         .env("HOME", &fake_home)
-        .env_remove("XDG_CACHE_HOME")
-        .output()
-        .expect("okfq search auto-builds under default ~/.cache");
+        .env_remove("XDG_CACHE_HOME");
+    let auto_home =
+        output_under_lock(&mut auto_home).expect("okfq search auto-builds under default ~/.cache");
     assert_eq!(auto_home.status.code(), Some(0));
     assert_eq!(
         String::from_utf8(auto_home.stderr).expect("stderr UTF-8"),
@@ -2260,7 +2302,8 @@ fn linux_search_honors_xdg_cache_home_and_home_cache_fallback() {
     );
 
     // 3. Relative `XDG_CACHE_HOME` falls back to `$HOME/.cache/okfq` (`index: up to date`).
-    let search_rel = Command::new(OKFQ_BIN)
+    let mut search_rel = Command::new(OKFQ_BIN);
+    search_rel
         .args([
             OsStr::new("search"),
             OsStr::new("--bundle"),
@@ -2268,9 +2311,9 @@ fn linux_search_honors_xdg_cache_home_and_home_cache_fallback() {
             OsStr::new("peridotite"),
         ])
         .env("HOME", &fake_home)
-        .env("XDG_CACHE_HOME", "relative/cache")
-        .output()
-        .expect("okfq search runs with relative XDG_CACHE_HOME");
+        .env("XDG_CACHE_HOME", "relative/cache");
+    let search_rel =
+        output_under_lock(&mut search_rel).expect("okfq search runs with relative XDG_CACHE_HOME");
     assert_eq!(search_rel.status.code(), Some(0));
     assert_eq!(
         String::from_utf8(search_rel.stderr).expect("stderr UTF-8"),

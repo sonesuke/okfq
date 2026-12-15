@@ -12,13 +12,49 @@ use std::ffi::OsStr;
 use std::io;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
+use std::sync::{Mutex, PoisonError};
 
 use crate::common::{TempDir, create_dir, fingerprint_tree, write_file};
 #[cfg(unix)]
 use crate::common::{UnreadableGuard, permission_bits_are_enforced, symlink};
 
 const OKFQ_BIN: &str = env!("CARGO_BIN_EXE_okfq");
+
+/// Serialises every `fork` performed by this test binary.
+///
+/// `std::io::pipe()` creates its descriptors with a non-atomic `pipe()` + `fcntl(FD_CLOEXEC)` on
+/// macOS, so a child spawned by another test thread that is between `fork` and `exec` while the
+/// read end of a pipe exists can inherit that read end. For the broken-stdout tests this turns the
+/// "broken" pipe into a live one (the child then exits 0). Holding this lock from pipe creation
+/// until the spawn has forked makes the leak impossible: no other thread can be inside `fork` while
+/// a pipe read end is being created or dropped (#175). Every `Command` spawn in this file must go
+/// through `output_under_lock` or `spawn_under_lock` so that all `fork` calls happen under this
+/// lock.
+static SPAWN_LOCK: Mutex<()> = Mutex::new(());
+
+fn lock_spawn() -> std::sync::MutexGuard<'static, ()> {
+    SPAWN_LOCK.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Runs `spawn` while holding `SPAWN_LOCK` and returns whatever `spawn` returns.
+///
+/// The lock is released as soon as the child has forked; waiting for the child happens outside the
+/// lock so that tests still overlap while their processes run.
+fn spawn_under_lock<T>(spawn: impl FnOnce() -> T) -> T {
+    let _guard = lock_spawn();
+    spawn()
+}
+
+/// Runs `Command::output()` while holding `SPAWN_LOCK` and returns its `io::Result`.
+///
+/// Unlike `spawn_under_lock`, this holds the lock for the child's whole run (fork, wait, pipe
+/// drain): `Command::output()` only returns once the child has exited. That is intentional and
+/// acceptable for these tests — every spawn here is a short-lived `okfq`/`sh` run — and it keeps
+/// the serialisation simple: no `fork` can interleave with a broken-stdout critical section.
+fn output_under_lock(command: &mut Command) -> io::Result<Output> {
+    spawn_under_lock(|| command.output())
+}
 
 struct CliOutput {
     code: Option<i32>,
@@ -36,7 +72,7 @@ where
     if let Some(dir) = cwd {
         command.current_dir(dir);
     }
-    let output = command.output().expect("okfq binary must execute");
+    let output = output_under_lock(&mut command).expect("okfq binary must execute");
     CliOutput {
         code: output.status.code(),
         stdout: String::from_utf8(output.stdout).expect("stdout must be UTF-8"),
@@ -54,7 +90,7 @@ where
     if let Some(dir) = cwd {
         command.current_dir(dir);
     }
-    let output = command.output().expect("okfq binary must execute");
+    let output = output_under_lock(&mut command).expect("okfq binary must execute");
     (output.status.code(), output.stdout, output.stderr)
 }
 
@@ -253,14 +289,14 @@ fn omitted_bundle_with_removed_current_working_directory_exits_2() {
     let doomed_dir = temp.child("doomed");
     create_dir(&doomed_dir);
 
-    let raw_output = Command::new("sh")
+    let mut command = Command::new("sh");
+    command
         .arg("-c")
         .arg(r#"cd "$1" && rmdir "$1" && exec "$2" validate"#)
         .arg("sh")
         .arg(&doomed_dir)
-        .arg(OKFQ_BIN)
-        .output()
-        .expect("shell helper must execute okfq");
+        .arg(OKFQ_BIN);
+    let raw_output = output_under_lock(&mut command).expect("shell helper must execute okfq");
 
     let output = CliOutput {
         code: raw_output.status.code(),
@@ -314,14 +350,14 @@ fn unreadable_bundle_root_file_and_inaccessible_cwd_exit_2() {
                 .expect("permissions must be settable");
         }
 
-        let raw_output = Command::new("sh")
+        let mut command = Command::new("sh");
+        command
             .arg("-c")
             .arg(r#"cd "$1" && chmod 000 "$1" && exec "$2" validate"#)
             .arg("sh")
             .arg(&locked_cwd)
-            .arg(OKFQ_BIN)
-            .output()
-            .expect("shell helper must execute okfq");
+            .arg(OKFQ_BIN);
+        let raw_output = output_under_lock(&mut command).expect("shell helper must execute okfq");
 
         let output = CliOutput {
             code: raw_output.status.code(),
@@ -2143,19 +2179,24 @@ fn schema_io_failures_and_broken_stdout_exit_2_naming_failing_paths() {
             "---\ntype: Metric\n---\n",
         );
 
-        let (reader, writer) = io::pipe().expect("OS pipe must be creatable");
-        drop(reader);
+        // Create the pipe, drop its read end and fork the child while holding `SPAWN_LOCK` so that
+        // no other test's child can inherit the read end while it briefly lacks `FD_CLOEXEC` (#175).
+        let raw = spawn_under_lock(|| {
+            let (reader, writer) = io::pipe().expect("OS pipe must be creatable");
+            drop(reader);
 
-        let raw = Command::new(OKFQ_BIN)
-            .args([
-                OsStr::new("validate"),
-                OsStr::new("--bundle"),
-                bundle_dir.as_os_str(),
-            ])
-            .stdout(Stdio::from(writer))
-            .stderr(Stdio::piped())
-            .output()
-            .expect("okfq binary must execute");
+            let mut command = Command::new(OKFQ_BIN);
+            command
+                .args([
+                    OsStr::new("validate"),
+                    OsStr::new("--bundle"),
+                    bundle_dir.as_os_str(),
+                ])
+                .stdout(Stdio::from(writer))
+                .stderr(Stdio::piped())
+                .output()
+                .expect("okfq binary must execute")
+        });
 
         let output = CliOutput {
             code: raw.status.code(),
