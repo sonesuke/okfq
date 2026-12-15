@@ -218,6 +218,13 @@ jobs:
 
           - **Substituter URL:** \`${NIX_CACHE_URL}\`
           - **Trusted public key(s):** \`${NIX_CACHE_PUBLIC_KEYS}\`
+
+          Add the cache to \`nix.conf\` (or the daemon configuration on multi-user Nix, see the version release notes):
+
+          \`\`\`conf
+          extra-trusted-substituters = ${NIX_CACHE_URL}
+          extra-trusted-public-keys = ${NIX_CACHE_PUBLIC_KEYS}
+          \`\`\`
           EOF
 
           if ! gh release view cache --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
@@ -266,6 +273,18 @@ jobs:
           - **Public key(s):** \`${NIX_CACHE_PUBLIC_KEYS}\`
 
           \`flake.nix\` declares both settings via \`nixConfig\`; confirm the prompt once (or pass \`--accept-flake-config\`) to substitute without compiling.
+
+          ### Multi-user Nix
+
+          On a multi-user Nix installation (Determinate Nix, nix-darwin, NixOS) the daemon ignores the flake \`nixConfig\` unless the invoking user is in \`trusted-users\`. Confirming the prompt does not help: the symptom is \`warning: ignoring untrusted substituter\` (and \`ignoring the client-specified setting 'trusted-public-keys'\`) on every \`nix\` call, and the cache is never consulted. Add the two settings below to the daemon configuration and restart the daemon:
+
+          - **Determinate Nix:** append the \`conf\` block to \`/etc/nix/nix.custom.conf\`, then restart the daemon.
+          - **NixOS and nix-darwin:** set the same keys under \`nix.settings\` and rebuild.
+
+          \`\`\`conf
+          extra-trusted-substituters = ${NIX_CACHE_URL}
+          extra-trusted-public-keys = ${NIX_CACHE_PUBLIC_KEYS}
+          \`\`\`
           EOF
 
           prerelease_flag="--prerelease=false"
