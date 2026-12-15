@@ -1,6 +1,18 @@
 resource "github_repository" "okfq" {
-  name       = "okfq"
-  visibility = "public"
+  name         = "okfq"
+  visibility   = "public"
+  description  = "okfq — CLI for querying, validating, and formatting Open Knowledge Format (OKF v0.3) bundles"
+  homepage_url = "https://github.com/sonesuke/okfq/releases"
+
+  topics = [
+    "okf",
+    "open-knowledge",
+    "markdown",
+    "knowledge-base",
+    "cli",
+    "rust",
+    "nix",
+  ]
 
   has_issues      = true
   has_projects    = false

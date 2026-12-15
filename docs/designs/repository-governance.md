@@ -1,7 +1,7 @@
 ---
 type: Rule
 title: Repository Governance
-description: Operations rule fixing the solo-maintainer model, trusted-author intake policy, main branch protection, repository settings, security controls, single-repository OpenTofu self-management, Nix binary cache signing-key management, and the client trust model of the Release-hosted Nix binary cache for sonesuke/okfq.
+description: Operations rule fixing the solo-maintainer model, trusted-author intake policy, main branch protection, repository settings (including the repository description, homepage URL, and topics), security controls, single-repository OpenTofu self-management, Nix binary cache signing-key management, and the client trust model of the Release-hosted Nix binary cache for sonesuke/okfq.
 tags:
   - okfq
   - operations-rule
@@ -51,6 +51,7 @@ The `main` branch is protected by an active GitHub repository ruleset named `mai
 - **Merge methods:** Merge commits are disabled (`allow_merge_commit = false`); squash merges and rebase merges are enabled.
 - **Automatic branch cleanup:** Merged head branches are deleted automatically (`delete_branch_on_merge = true`).
 - **GitHub Pages:** GitHub Pages is disabled.
+- **Description, homepage, and topics:** The repository description, the homepage URL (`https://github.com/sonesuke/okfq/releases`), and the topics are managed in OpenTofu (`github_repository.okfq` in `bootstrap/main.tf`), not edited in the GitHub UI; the first description sentence of `README.md` and the repository description are kept identical.
 
 ### Security and supply-chain controls
 
