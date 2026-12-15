@@ -48,6 +48,11 @@ fn spawn_under_lock<T>(spawn: impl FnOnce() -> T) -> T {
 }
 
 /// Runs `Command::output()` while holding `SPAWN_LOCK` and returns its `io::Result`.
+///
+/// Unlike `spawn_under_lock`, this holds the lock for the child's whole run (fork, wait, pipe
+/// drain): `Command::output()` only returns once the child has exited. That is intentional and
+/// acceptable for these tests — every spawn here is a short-lived `okfq`/`sh` run — and it keeps
+/// the serialisation simple: no `fork` can interleave with a broken-stdout critical section.
 fn output_under_lock(command: &mut Command) -> io::Result<Output> {
     spawn_under_lock(|| command.output())
 }

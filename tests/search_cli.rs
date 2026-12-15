@@ -61,6 +61,11 @@ fn spawn_under_lock<T>(spawn: impl FnOnce() -> T) -> T {
 }
 
 /// Runs `Command::output()` while holding `SPAWN_LOCK` and returns its `io::Result`.
+///
+/// Unlike `spawn_under_lock`, this holds the lock for the child's whole run (fork, wait, pipe
+/// drain): `Command::output()` only returns once the child has exited. That is intentional and
+/// acceptable for these tests — every spawn here is a short-lived `okfq`/`sh` run — and it keeps
+/// the serialisation simple: no `fork` can interleave with a broken-stdout critical section.
 fn output_under_lock(command: &mut Command) -> io::Result<Output> {
     spawn_under_lock(|| command.output())
 }
@@ -2221,7 +2226,8 @@ fn linux_search_honors_xdg_cache_home_and_home_cache_fallback() {
     );
 
     // 1. Build and search under explicit absolute `XDG_CACHE_HOME`.
-    let mut build_xdg = Command::new(OKFQ_BIN)
+    let mut build_xdg = Command::new(OKFQ_BIN);
+    build_xdg
         .args([
             OsStr::new("index"),
             OsStr::new("--bundle"),
@@ -2233,7 +2239,8 @@ fn linux_search_honors_xdg_cache_home_and_home_cache_fallback() {
         output_under_lock(&mut build_xdg).expect("okfq index runs under XDG_CACHE_HOME");
     assert_eq!(build_xdg.status.code(), Some(0));
 
-    let mut search_xdg = Command::new(OKFQ_BIN)
+    let mut search_xdg = Command::new(OKFQ_BIN);
+    search_xdg
         .args([
             OsStr::new("search"),
             OsStr::new("--bundle"),
@@ -2256,7 +2263,8 @@ fn linux_search_honors_xdg_cache_home_and_home_cache_fallback() {
 
     // 2. Without `XDG_CACHE_HOME`, `--no-index` reports missing under `$HOME/.cache/okfq`,
     //    while default `search` auto-builds there (`index: built`).
-    let mut absent_home = Command::new(OKFQ_BIN)
+    let mut absent_home = Command::new(OKFQ_BIN);
+    absent_home
         .args([
             OsStr::new("search"),
             OsStr::new("--no-index"),
@@ -2275,7 +2283,8 @@ fn linux_search_honors_xdg_cache_home_and_home_cache_fallback() {
     };
     assert_missing_or_stale_no_index_error(&absent_out);
 
-    let mut auto_home = Command::new(OKFQ_BIN)
+    let mut auto_home = Command::new(OKFQ_BIN);
+    auto_home
         .args([
             OsStr::new("search"),
             OsStr::new("--bundle"),
@@ -2293,7 +2302,8 @@ fn linux_search_honors_xdg_cache_home_and_home_cache_fallback() {
     );
 
     // 3. Relative `XDG_CACHE_HOME` falls back to `$HOME/.cache/okfq` (`index: up to date`).
-    let mut search_rel = Command::new(OKFQ_BIN)
+    let mut search_rel = Command::new(OKFQ_BIN);
+    search_rel
         .args([
             OsStr::new("search"),
             OsStr::new("--bundle"),
