@@ -60,9 +60,12 @@ jobs:
           nix develop .#ci --accept-flake-config --command cargo fmt --all -- --check
           nix develop .#ci --accept-flake-config --command cargo clippy --all-targets -- -D warnings
           # nextest runs test binaries (and their tests) in parallel processes; it does not run doc-tests,
-          # so `cargo test --doc` keeps them covered.
-          nix develop .#ci --accept-flake-config --command cargo nextest run --locked --all-targets
-          nix develop .#ci --accept-flake-config --command cargo test --locked --doc
+          # so `cargo test --doc` keeps them covered. The CLI integration tests spawn `okfq` hundreds
+          # of times, and an unoptimized `okfq` takes a fixed ~1 s per `index` or `search` run on
+          # this runner whatever the corpus size, so test targets are built with opt-level 1 (debug
+          # assertions and overflow checks stay on).
+          nix develop .#ci --accept-flake-config --command env CARGO_PROFILE_TEST_OPT_LEVEL=1 cargo nextest run --locked --all-targets
+          nix develop .#ci --accept-flake-config --command env CARGO_PROFILE_TEST_OPT_LEVEL=1 cargo test --locked --doc
 
       - name: Check Cargo dependencies
         run: nix develop .#ci --accept-flake-config --command cargo deny check licenses bans sources
