@@ -7,6 +7,10 @@
 //! repository's `docs/` bundle.
 
 mod common;
+#[path = "common/docs.rs"]
+mod docs;
+
+use docs::DOCS;
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -123,7 +127,14 @@ fn assert_empty_with_notes(output: &CliOutput, expected_notes: &[&str]) {
     );
 }
 
-fn assert_sorted_lines(output: &CliOutput, expected_lines: &[&str]) {
+fn type_lines(counts: &std::collections::BTreeMap<String, usize>) -> Vec<String> {
+    counts
+        .iter()
+        .map(|(kind, count)| format!("{kind}\t{count}"))
+        .collect()
+}
+
+fn assert_sorted_lines(output: &CliOutput, expected_lines: &[impl std::borrow::Borrow<str>]) {
     assert_eq!(
         output.code,
         Some(0),
@@ -1600,14 +1611,7 @@ fn list_types_outputs_sorted_tab_separated_counts_for_docs_and_filtered_sets() {
     let docs_dir = repo_root.join("docs");
     let before = fingerprint_tree(&docs_dir);
 
-    let expected_all = &[
-        "Actor\t1",
-        "Behavior\t10",
-        "Constraint\t1",
-        "Quality Assurance\t11",
-        "Rule\t7",
-        "Use Case\t10",
-    ];
+    let expected_all = type_lines(&DOCS.types);
 
     // Positional `<bundle>`, `--bundle <path>`, and omitted `--bundle` produce byte-identical
     // sorted `<type>\t<count>` lines on stdout with empty stderr and exit 0.
@@ -1619,13 +1623,22 @@ fn list_types_outputs_sorted_tab_separated_counts_for_docs_and_filtered_sets() {
     );
     let omitted = run_find_omitted(&docs_dir, &["--list-types"]);
 
-    assert_sorted_lines(&positional, expected_all);
+    assert_sorted_lines(&positional, &expected_all);
     assert_eq!(positional.stdout, flag_before.stdout);
     assert_eq!(positional.stdout, explicit.stdout);
     assert_eq!(positional.stdout, omitted.stdout);
-    assert_eq!(flag_before.stderr, "okfq find: 6 results\n");
-    assert_eq!(explicit.stderr, "okfq find: 6 results\n");
-    assert_eq!(omitted.stderr, "okfq find: 6 results\n");
+    assert_eq!(
+        flag_before.stderr,
+        format!("okfq find: {} results\n", expected_all.len())
+    );
+    assert_eq!(
+        explicit.stderr,
+        format!("okfq find: {} results\n", expected_all.len())
+    );
+    assert_eq!(
+        omitted.stderr,
+        format!("okfq find: {} results\n", expected_all.len())
+    );
 
     // Combined with `--tag okfq`, counts reflect only concepts tagged `okfq` (`Constraint` has no
     // `okfq` tag, so it is omitted).
@@ -1634,13 +1647,7 @@ fn list_types_outputs_sorted_tab_separated_counts_for_docs_and_filtered_sets() {
             ["find", "docs", "--list-types", "--tag", "okfq"],
             Some(&repo_root),
         ),
-        &[
-            "Actor\t1",
-            "Behavior\t10",
-            "Quality Assurance\t11",
-            "Rule\t7",
-            "Use Case\t10",
-        ],
+        &type_lines(&DOCS.tagged_types),
     );
 
     // Combined with `--type` and `--tag`.
@@ -1819,18 +1826,30 @@ fn absent_filter_value_notes_for_type_status_trust_repeated_type_and_absence_whe
     //    unverified`), emitting only the exact stderr summary line.
     let exact_use_case = run_okfq(["find", "docs", "--type", "Use Case"], Some(&repo_root));
     assert_eq!(exact_use_case.code, Some(0));
-    assert_eq!(exact_use_case.stdout.lines().count(), 10);
-    assert_eq!(exact_use_case.stderr, "okfq find: 10 results\n");
+    assert_eq!(
+        exact_use_case.stdout.lines().count(),
+        DOCS.types["Use Case"]
+    );
+    assert_eq!(
+        exact_use_case.stderr,
+        format!("okfq find: {} results\n", DOCS.types["Use Case"])
+    );
 
     let exact_status = run_okfq(["find", "docs", "--status", "stable"], Some(&repo_root));
     assert_eq!(exact_status.code, Some(0));
-    assert_eq!(exact_status.stdout.lines().count(), 40);
-    assert_eq!(exact_status.stderr, "okfq find: 40 results\n");
+    assert_eq!(exact_status.stdout.lines().count(), DOCS.concepts);
+    assert_eq!(
+        exact_status.stderr,
+        format!("okfq find: {} results\n", DOCS.concepts)
+    );
 
     let exact_trust = run_okfq(["find", "docs", "--trust", "unverified"], Some(&repo_root));
     assert_eq!(exact_trust.code, Some(0));
-    assert_eq!(exact_trust.stdout.lines().count(), 40);
-    assert_eq!(exact_trust.stderr, "okfq find: 40 results\n");
+    assert_eq!(exact_trust.stdout.lines().count(), DOCS.concepts);
+    assert_eq!(
+        exact_trust.stderr,
+        format!("okfq find: {} results\n", DOCS.concepts)
+    );
 
     // 6. Absence of any note when a correctly spelled filter value DOES occur in the bundle but is
     //    excluded by another filter (`--tag no-such-tag`).
@@ -1919,7 +1938,7 @@ fn quiet_suppresses_summary_and_absent_filter_notes_while_preserving_results_and
     assert_eq!(list_types_quiet.code, Some(0));
     assert_eq!(
         list_types_quiet.stdout,
-        "Actor\t1\nBehavior\t10\nConstraint\t1\nQuality Assurance\t11\nRule\t7\nUse Case\t10\n"
+        format!("{}\n", type_lines(&DOCS.types).join("\n"))
     );
     assert!(list_types_quiet.stderr.is_empty());
 

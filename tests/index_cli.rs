@@ -9,6 +9,10 @@
 //! non-regression of all existing subcommands.
 
 mod common;
+#[path = "common/docs.rs"]
+mod docs;
+
+use docs::DOCS;
 
 use std::ffi::OsStr;
 use std::fs;
@@ -1646,7 +1650,10 @@ fn distinct_bundles_do_not_collide_and_repository_docs_indexes_cleanly_read_only
         &cache,
     );
     assert_eq!(docs_first.code, Some(0));
-    assert_eq!(docs_first.stderr, "okfq index: 40 concepts (built)\n");
+    assert_eq!(
+        docs_first.stderr,
+        format!("okfq index: {} concepts (built)\n", DOCS.concepts)
+    );
     assert!(docs_first.stdout.starts_with("indexed "));
     assert!(docs_first.stdout.contains(&docs_idx.display().to_string()));
 
@@ -1661,7 +1668,10 @@ fn distinct_bundles_do_not_collide_and_repository_docs_indexes_cleanly_read_only
         &cache,
     );
     assert_eq!(docs_second.code, Some(0));
-    assert_eq!(docs_second.stderr, "okfq index: 40 concepts (up to date)\n");
+    assert_eq!(
+        docs_second.stderr,
+        format!("okfq index: {} concepts (up to date)\n", DOCS.concepts)
+    );
     assert!(docs_second.stdout.starts_with("index already up to date ("));
     assert_eq!(fingerprint_tree(&docs_idx), docs_idx_fp);
     assert_eq!(fingerprint_tree(&docs_dir), docs_before);
@@ -1818,11 +1828,14 @@ fn broken_stdout_reports_operational_error_without_panicking_and_other_commands_
     for (args, expected_stderr) in [
         (
             vec![OsStr::new("deadlinks"), OsStr::new("--bundle"), docs_arg],
-            "okfq deadlinks: 40 concepts, 0 dead links\n",
+            format!("okfq deadlinks: {} concepts, 0 dead links\n", DOCS.concepts),
         ),
         (
             vec![OsStr::new("validate"), OsStr::new("--bundle"), docs_arg],
-            "okfq validate: 40 concepts, 0 errors, 0 warnings\n",
+            format!(
+                "okfq validate: {} concepts, 0 errors, 0 warnings\n",
+                DOCS.concepts
+            ),
         ),
         (
             vec![
@@ -1831,7 +1844,10 @@ fn broken_stdout_reports_operational_error_without_panicking_and_other_commands_
                 OsStr::new("--bundle"),
                 docs_arg,
             ],
-            "okfq format: 48 formatted, 0 need formatting, 0 invalid\n",
+            format!(
+                "okfq format: {} formatted, 0 need formatting, 0 invalid\n",
+                DOCS.markdown
+            ),
         ),
     ] {
         let out = run_okfq(&args, None, &cache);
