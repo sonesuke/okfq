@@ -895,10 +895,10 @@ fn repository_docs_bundle_passes_with_explicit_bundle_and_omitted_cwd() {
     let before = fingerprint_tree(&docs_dir);
 
     let explicit = run_okfq(["deadlinks", "--bundle", "docs"], Some(&repo_root));
-    assert_no_findings(&explicit, 35);
+    assert_no_findings(&explicit, 36);
 
     let omitted = run_deadlinks_omitted(&docs_dir);
-    assert_no_findings(&omitted, 35);
+    assert_no_findings(&omitted, 36);
 
     let after = fingerprint_tree(&docs_dir);
     assert_eq!(after, before, "checking docs/ must not mutate docs/");
@@ -927,7 +927,7 @@ fn reports_path_line_format_without_column_for_crlf_frontmatter_and_fullwidth_li
 #[test]
 fn positional_bundle_matches_explicit_bundle_and_rejects_conflict_with_two_line_diagnostic() {
     let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    assert_no_findings(&run_okfq(["deadlinks", "docs"], Some(&repo_root)), 35);
+    assert_no_findings(&run_okfq(["deadlinks", "docs"], Some(&repo_root)), 36);
 
     let temp = TempDir::new("cli-positional-bundle");
     let bundle_dir = temp.child("bundle");
