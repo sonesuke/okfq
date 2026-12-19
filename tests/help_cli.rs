@@ -1119,11 +1119,11 @@ fn domain_subcommands_do_not_regress_after_adding_help() {
     for (args, expected_stderr) in [
         (
             vec![OsStr::new("deadlinks"), OsStr::new("--bundle"), docs_arg],
-            "okfq deadlinks: 30 concepts, 0 dead links\n",
+            "okfq deadlinks: 31 concepts, 0 dead links\n",
         ),
         (
             vec![OsStr::new("validate"), OsStr::new("--bundle"), docs_arg],
-            "okfq validate: 30 concepts, 0 errors, 0 warnings\n",
+            "okfq validate: 31 concepts, 0 errors, 0 warnings\n",
         ),
         (
             vec![
@@ -1132,7 +1132,7 @@ fn domain_subcommands_do_not_regress_after_adding_help() {
                 OsStr::new("--bundle"),
                 docs_arg,
             ],
-            "okfq format: 38 formatted, 0 need formatting, 0 invalid\n",
+            "okfq format: 39 formatted, 0 need formatting, 0 invalid\n",
         ),
     ] {
         let out = run_okfq(&args, None);
@@ -1184,7 +1184,7 @@ fn domain_subcommands_do_not_regress_after_adding_help() {
     );
     assert_eq!(toc_out.code, Some(0));
     assert!(toc_out.stdout.contains("- behaviors/\n"));
-    assert_eq!(toc_out.stderr, "okfq toc: 30 concepts\n");
+    assert_eq!(toc_out.stderr, "okfq toc: 31 concepts\n");
 
     // Passing `--help` / `-h` as a value to `find --match` / `--tag` must match concepts rather
     // than printing help.

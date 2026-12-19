@@ -1616,8 +1616,8 @@ fn repository_docs_bundle_traverses_check_deadlinks_with_all_directions_and_dept
     assert_no_concept_paths(&incoming);
     let in_paths: BTreeSet<String> = BTreeSet::new();
 
-    // 2b. `--direction in` of the behavior `behaviors/deadlinks` lists the use case and every
-    //     rule document that cites its requirements.
+    // 2b. `--direction in` of the behavior `behaviors/deadlinks` lists the use case, its
+    //     quality assurance pair, and every rule document that cites its requirements.
     let behavior_incoming = run_okfq(
         [
             "links",
@@ -1634,6 +1634,7 @@ fn repository_docs_bundle_traverses_check_deadlinks_with_all_directions_and_dept
         "designs/bundle-root-path-isolation.md",
         "designs/explicit-error-handling.md",
         "designs/pure-core-and-io-separation.md",
+        "quality-assurance/deadlinks.md",
         "use-cases/check-deadlinks.md",
     ] {
         assert!(
@@ -1643,8 +1644,8 @@ fn repository_docs_bundle_traverses_check_deadlinks_with_all_directions_and_dept
     }
     assert_eq!(
         behavior_in_vec.len(),
-        4,
-        "behaviors/deadlinks must have exactly the use case and the three citing rules as incoming neighbors: {behavior_in_vec:#?}"
+        5,
+        "behaviors/deadlinks must have exactly the use case, its quality assurance pair, and the three citing rules as incoming neighbors: {behavior_in_vec:#?}"
     );
 
     // 3. `--direction both` (and omitted default + `.md` / `./` / `/` / omitted `--bundle` cwd).
