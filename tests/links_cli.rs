@@ -2146,7 +2146,7 @@ fn quiet_suppresses_stderr_summary_while_preserving_results_and_errors() {
     assert_eq!(normal.code, Some(0));
     assert_eq!(quiet.code, Some(0));
     assert_eq!(quiet.stdout, normal.stdout);
-    assert_eq!(normal.stderr, "okfq links: 3 results\n");
+    assert_eq!(normal.stderr, "okfq links: 4 results\n");
     assert!(quiet.stderr.is_empty());
 
     // Zero results with `--quiet` also leaves stderr empty.
