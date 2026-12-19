@@ -9,6 +9,10 @@
 //! all other subcommands.
 
 mod common;
+#[path = "common/docs.rs"]
+mod docs;
+
+use docs::DOCS;
 
 use std::ffi::OsStr;
 use std::io;
@@ -687,11 +691,14 @@ fn other_subcommands_do_not_regress_and_preserve_version_tokens_in_flag_values()
     for (args, expected_stderr) in [
         (
             vec![OsStr::new("deadlinks"), OsStr::new("--bundle"), docs_arg],
-            "okfq deadlinks: 40 concepts, 0 dead links\n",
+            format!("okfq deadlinks: {} concepts, 0 dead links\n", DOCS.concepts),
         ),
         (
             vec![OsStr::new("validate"), OsStr::new("--bundle"), docs_arg],
-            "okfq validate: 40 concepts, 0 errors, 0 warnings\n",
+            format!(
+                "okfq validate: {} concepts, 0 errors, 0 warnings\n",
+                DOCS.concepts
+            ),
         ),
         (
             vec![
@@ -700,7 +707,10 @@ fn other_subcommands_do_not_regress_and_preserve_version_tokens_in_flag_values()
                 OsStr::new("--bundle"),
                 docs_arg,
             ],
-            "okfq format: 48 formatted, 0 need formatting, 0 invalid\n",
+            format!(
+                "okfq format: {} formatted, 0 need formatting, 0 invalid\n",
+                DOCS.markdown
+            ),
         ),
     ] {
         let out = run_okfq(&args, None);
@@ -752,7 +762,10 @@ fn other_subcommands_do_not_regress_and_preserve_version_tokens_in_flag_values()
     );
     assert_eq!(toc_out.code, Some(0));
     assert!(toc_out.stdout.contains("- behaviors/\n"));
-    assert_eq!(toc_out.stderr, "okfq toc: 40 concepts\n");
+    assert_eq!(
+        toc_out.stderr,
+        format!("okfq toc: {} concepts\n", DOCS.concepts)
+    );
 
     // Passing `--version` and `-V` as values to `find --match` / `--tag` must match concepts
     // rather than printing the CLI version.
