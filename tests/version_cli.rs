@@ -687,11 +687,11 @@ fn other_subcommands_do_not_regress_and_preserve_version_tokens_in_flag_values()
     for (args, expected_stderr) in [
         (
             vec![OsStr::new("deadlinks"), OsStr::new("--bundle"), docs_arg],
-            "okfq deadlinks: 32 concepts, 0 dead links\n",
+            "okfq deadlinks: 33 concepts, 0 dead links\n",
         ),
         (
             vec![OsStr::new("validate"), OsStr::new("--bundle"), docs_arg],
-            "okfq validate: 32 concepts, 0 errors, 0 warnings\n",
+            "okfq validate: 33 concepts, 0 errors, 0 warnings\n",
         ),
         (
             vec![
@@ -700,7 +700,7 @@ fn other_subcommands_do_not_regress_and_preserve_version_tokens_in_flag_values()
                 OsStr::new("--bundle"),
                 docs_arg,
             ],
-            "okfq format: 40 formatted, 0 need formatting, 0 invalid\n",
+            "okfq format: 41 formatted, 0 need formatting, 0 invalid\n",
         ),
     ] {
         let out = run_okfq(&args, None);
@@ -752,7 +752,7 @@ fn other_subcommands_do_not_regress_and_preserve_version_tokens_in_flag_values()
     );
     assert_eq!(toc_out.code, Some(0));
     assert!(toc_out.stdout.contains("- behaviors/\n"));
-    assert_eq!(toc_out.stderr, "okfq toc: 32 concepts\n");
+    assert_eq!(toc_out.stderr, "okfq toc: 33 concepts\n");
 
     // Passing `--version` and `-V` as values to `find --match` / `--tag` must match concepts
     // rather than printing the CLI version.
