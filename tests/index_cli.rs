@@ -17,9 +17,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::{Mutex, PoisonError};
 
+use okfq::core::search::SearchLanguage;
 use okfq::{
     BundleRoot, CURRENT_TOKENIZER_SIGNATURE, INDEX_CACHE_SUBDIR, INDEX_METADATA_FILENAME,
-    INDEX_SCHEMA_VERSION, derive_bundle_key, is_utc_rfc3339_seconds,
+    INDEX_SCHEMA_VERSION, SearchTokenizers, derive_bundle_key, is_utc_rfc3339_seconds,
 };
 
 use crate::common::{TempDir, create_dir, fingerprint_tree, write_file};
@@ -1156,7 +1157,12 @@ fn excluded_targets_dot_paths_schema_external_symlinks_and_malformed_frontmatter
     assert_eq!(valid_beta.code, Some(0));
     assert!(valid_beta.stdout.starts_with("sub/valid-two.md: "));
 
-    for excluded_token in [
+    // Every excluded target must return 0 hits. One `--explain` run reports the distinct-concept
+    // hit count of every query token, so all 23 tokens are cross-checked in a single run instead
+    // of one run per token. The expected lines are derived from the public tokenizer API: the
+    // combined query must tokenize to exactly the terms of the individual tokens (nothing is lost
+    // or merged away by combining them), and every one of those terms must have 0 hits.
+    let excluded_tokens = [
         "excludeddescriptiononlytoken",
         "excludedtagtoken",
         "excludedextensiontoken",
@@ -1180,28 +1186,63 @@ fn excluded_targets_dot_paths_schema_external_symlinks_and_malformed_frontmatter
         "excludednonmappingtoken",
         "excludeddupkeytoken",
         "excludedexternalsymlinktoken",
-    ] {
-        let search_out = run_okfq(
-            [
-                OsStr::new("search"),
-                OsStr::new("--bundle"),
-                bundle_dir.as_os_str(),
-                OsStr::new(excluded_token),
-            ],
-            None,
-            &cache,
-        );
-        assert_eq!(search_out.code, Some(0), "query {excluded_token} failed");
-        assert!(
-            search_out.stdout.is_empty(),
-            "excluded target token {excluded_token:?} must not match, got {:?}",
-            search_out.stdout
-        );
-        assert_eq!(
-            search_out.stderr,
-            "okfq search: 0 results (index: up to date)\n"
-        );
+    ];
+    let tokenizers = SearchTokenizers::new().expect("tokenizers must initialize");
+    let mut expected_japanese_terms = Vec::new();
+    let mut expected_english_terms = Vec::new();
+    for excluded_token in excluded_tokens {
+        for (language, expected_terms) in [
+            (SearchLanguage::Japanese, &mut expected_japanese_terms),
+            (SearchLanguage::English, &mut expected_english_terms),
+        ] {
+            for term in tokenizers.tokenize_terms(language, excluded_token) {
+                if !expected_terms.contains(&term) {
+                    expected_terms.push(term);
+                }
+            }
+        }
     }
+    let joined = |terms: &[String], suffix: &str| -> String {
+        if terms.is_empty() {
+            "(none)".to_owned()
+        } else {
+            terms
+                .iter()
+                .map(|term| format!("{term}{suffix}"))
+                .collect::<Vec<_>>()
+                .join("|")
+        }
+    };
+    let expected_explanation = format!(
+        "tokens(ja): {}\ntokens(en): {}\nhits(ja): {}\nhits(en): {}\nokfq search: 0 results (index: up to date)\n",
+        joined(&expected_japanese_terms, ""),
+        joined(&expected_english_terms, ""),
+        joined(&expected_japanese_terms, "=0"),
+        joined(&expected_english_terms, "=0"),
+    );
+
+    let search_out = run_okfq(
+        [
+            OsStr::new("search"),
+            OsStr::new("--explain"),
+            OsStr::new("--bundle"),
+            bundle_dir.as_os_str(),
+            OsStr::new(&excluded_tokens.join(" ")),
+        ],
+        None,
+        &cache,
+    );
+    assert_eq!(
+        search_out.code,
+        Some(0),
+        "combined excluded-token query failed"
+    );
+    assert!(
+        search_out.stdout.is_empty(),
+        "no excluded target token may match, got {:?}",
+        search_out.stdout
+    );
+    assert_eq!(search_out.stderr, expected_explanation);
 }
 
 // -----------------------------------------------------------------------------

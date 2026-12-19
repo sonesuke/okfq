@@ -196,6 +196,29 @@ fn build_bundle_index(bundle_dir: &Path, cache: &IsolatedCache) {
     );
 }
 
+/// Recursively copies the directory tree under `from` to `to`, creating `to` and any missing
+/// parent directories. Regular files keep their bytes and permission bits.
+fn copy_tree(from: &Path, to: &Path) {
+    fs::create_dir_all(to).expect("destination directory must be creatable");
+    let mut children: Vec<_> = fs::read_dir(from)
+        .expect("source directory must be listable")
+        .map(|entry| entry.expect("directory entry must be readable"))
+        .collect();
+    children.sort_by_key(fs::DirEntry::file_name);
+    for child in children {
+        let source = child.path();
+        let destination = to.join(child.file_name());
+        let file_type = child.file_type().expect("entry type must be readable");
+        if file_type.is_dir() {
+            copy_tree(&source, &destination);
+        } else if file_type.is_file() {
+            fs::copy(&source, &destination).expect("file must be copyable");
+        } else {
+            panic!("cannot copy {}", source.display());
+        }
+    }
+}
+
 const MISSING_OR_STALE_MSG: &str = "index is missing or stale; run 'okfq index' or drop --no-index";
 
 fn snapshot_files_and_mtimes(dir: &Path) -> BTreeMap<String, (Vec<u8>, SystemTime)> {
@@ -798,11 +821,20 @@ fn unreadable_unwritable_and_corrupt_index_behavior_in_default_and_no_index_mode
         "---\ntype: Concept\ntitle: Validation\n---\n\nValidation details.\n",
     );
 
+    // Scenarios 1-5 each start from the same freshly built index of `bundle_dir`. Build it once
+    // with the CLI and copy the index directory into each scenario's cache, instead of running
+    // `okfq index` again for every scenario.
+    let seed = TempDir::new("search-pristine-index");
+    let seed_cache = IsolatedCache::new(&seed);
+    build_bundle_index(&bundle_dir, &seed_cache);
+    let pristine_index = seed.child("pristine-index");
+    copy_tree(&seed_cache.expected_index_dir(&bundle_dir), &pristine_index);
+
     // 1. Corrupt `okfq-index-meta.json`: `--no-index` exits 2 naming index dir; default auto-rebuilds.
     {
         let sub = TempDir::new("search-corrupt-meta-json");
         let cache = IsolatedCache::new(&sub);
-        build_bundle_index(&bundle_dir, &cache);
+        copy_tree(&pristine_index, &cache.expected_index_dir(&bundle_dir));
         let idx = cache.expected_index_dir(&bundle_dir);
         fs::write(idx.join(INDEX_METADATA_FILENAME), b"{broken").expect("corrupt writable");
 
@@ -838,7 +870,7 @@ fn unreadable_unwritable_and_corrupt_index_behavior_in_default_and_no_index_mode
     {
         let sub = TempDir::new("search-missing-okfq-meta");
         let cache = IsolatedCache::new(&sub);
-        build_bundle_index(&bundle_dir, &cache);
+        copy_tree(&pristine_index, &cache.expected_index_dir(&bundle_dir));
         let idx = cache.expected_index_dir(&bundle_dir);
         fs::remove_file(idx.join(INDEX_METADATA_FILENAME)).expect("meta removable");
 
@@ -873,7 +905,7 @@ fn unreadable_unwritable_and_corrupt_index_behavior_in_default_and_no_index_mode
     {
         let sub = TempDir::new("search-orphan-okfq-meta");
         let cache = IsolatedCache::new(&sub);
-        build_bundle_index(&bundle_dir, &cache);
+        copy_tree(&pristine_index, &cache.expected_index_dir(&bundle_dir));
         let idx = cache.expected_index_dir(&bundle_dir);
         fs::remove_file(idx.join("meta.json")).expect("tantivy meta removable");
 
@@ -908,7 +940,7 @@ fn unreadable_unwritable_and_corrupt_index_behavior_in_default_and_no_index_mode
     {
         let sub = TempDir::new("search-corrupt-tantivy-meta");
         let cache = IsolatedCache::new(&sub);
-        build_bundle_index(&bundle_dir, &cache);
+        copy_tree(&pristine_index, &cache.expected_index_dir(&bundle_dir));
         let idx = cache.expected_index_dir(&bundle_dir);
         fs::write(idx.join("meta.json"), b"not tantivy json").expect("corrupt meta.json writable");
 
@@ -946,7 +978,7 @@ fn unreadable_unwritable_and_corrupt_index_behavior_in_default_and_no_index_mode
     ] {
         let sub = TempDir::new("search-incompatible-meta");
         let cache = IsolatedCache::new(&sub);
-        build_bundle_index(&bundle_dir, &cache);
+        copy_tree(&pristine_index, &cache.expected_index_dir(&bundle_dir));
         let idx = cache.expected_index_dir(&bundle_dir);
         fs::write(idx.join(INDEX_METADATA_FILENAME), bad_meta).expect("bad meta writable");
 

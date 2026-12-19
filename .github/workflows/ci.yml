@@ -59,7 +59,14 @@ jobs:
         run: |
           nix develop .#ci --accept-flake-config --command cargo fmt --all -- --check
           nix develop .#ci --accept-flake-config --command cargo clippy --all-targets -- -D warnings
-          nix develop .#ci --accept-flake-config --command cargo test
+          # nextest runs test binaries (and their tests) in parallel processes; it does not run doc-tests,
+          # so `cargo test --doc` keeps them covered. The CLI integration tests spawn `okfq` hundreds of
+          # times, and in an unoptimized build a single `index` or `search` run costs a fixed ~1 s on
+          # this runner whatever the corpus size, almost all of it in the tokenizer crates `vaporetto`
+          # and `daachorse`. Those two are built with opt-level 1 for tests; `okfq` and every other
+          # dependency stay unoptimized.
+          nix develop .#ci --accept-flake-config --command cargo nextest run --locked --all-targets --config 'profile.test.package.vaporetto.opt-level=1' --config 'profile.test.package.daachorse.opt-level=1'
+          nix develop .#ci --accept-flake-config --command cargo test --locked --doc --config 'profile.test.package.vaporetto.opt-level=1' --config 'profile.test.package.daachorse.opt-level=1'
 
       - name: Check Cargo dependencies
         run: nix develop .#ci --accept-flake-config --command cargo deny check licenses bans sources
