@@ -1600,8 +1600,7 @@ fn repository_docs_bundle_traverses_check_deadlinks_with_all_directions_and_dept
             .into_iter()
             .collect();
 
-    // 2. `--direction in`: use cases are referenced by nobody (rules cite behavior and
-    //    constraint requirements downward, `Artifact.SpecReferencesDown`), so `in` is empty.
+    // 2. `--direction in`: only the quality assurance pair links to the use case.
     let incoming = run_okfq(
         [
             "links",
@@ -1613,8 +1612,9 @@ fn repository_docs_bundle_traverses_check_deadlinks_with_all_directions_and_dept
         ],
         Some(&repo_root),
     );
-    assert_no_concept_paths(&incoming);
-    let in_paths: BTreeSet<String> = BTreeSet::new();
+    let pair = "quality-assurance/check-deadlinks.md";
+    assert_sorted_concept_paths(&incoming, &[pair]);
+    let in_paths = BTreeSet::from([pair.to_owned()]);
 
     // 2b. `--direction in` of the behavior `behaviors/deadlinks` lists the use case, its
     //     quality assurance pair, and every rule document that cites its requirements.
