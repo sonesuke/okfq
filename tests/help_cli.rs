@@ -1180,7 +1180,7 @@ fn domain_subcommands_do_not_regress_after_adding_help() {
     assert_eq!(links_out.code, Some(0));
     assert!(links_out.stdout.contains("actors/developer.md\n"));
     assert!(links_out.stdout.contains("behaviors/help.md\n"));
-    assert_eq!(links_out.stderr, "okfq links: 2 results\n");
+    assert_eq!(links_out.stderr, "okfq links: 3 results\n");
 
     let toc_out = run_okfq(
         [
