@@ -26,6 +26,10 @@ The single Test Case covers **Traverse Links in an OKF Bundle** as a whole. Run 
 
 For manual observation, use a bundle with three concepts linked in a cycle (`a.md` to `b.md` to `c.md` to `a.md`). Run `okfq links --bundle <bundle> a.md` separately with `--depth 2`, `--quiet`, and `--format json`. Check exit status `0` and sorted concept paths `b.md`, `c.md` in text or in the JSON report. Check for a summary line on standard error except with `--quiet`, when standard error must be empty.
 
+## Uncovered
+
+None. Every scenario of the paired use case is covered by the Test Case above.
+
 ## Judgement
 
 The CLI integration tests observe exit status, standard output, and standard error together. Exact path lists distinguish the selected edges and depth from other reachable concepts. Exit status and standard error distinguish an empty traversal from an operational error with empty standard output. The repeated runs compare all three outputs and snapshots of the bundle, so a traversal that changes files cannot pass by returning the same paths twice. Manual observation checks the concept file path with the same options that the cyclic graph, `--quiet`, and `--format json` tests exercise with a concept ID.
