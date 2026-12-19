@@ -1,0 +1,61 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "x-okf-type": "Quality Assurance",
+  "title": "Quality Assurance Frontmatter Schema",
+  "description": "Draft 2020-12 JSON Schema for Quality Assurance concept frontmatter in the okfq specification bundle.",
+  "type": "object",
+  "required": [
+    "type",
+    "title",
+    "description",
+    "tags"
+  ],
+  "properties": {
+    "type": {
+      "const": "Quality Assurance",
+      "description": "OKF concept type identifying a Quality Assurance document paired one-to-one with a Behavior, Use Case, or Constraint document."
+    },
+    "title": {
+      "$ref": "#/$defs/nonEmptyString",
+      "description": "Non-empty Quality Assurance document title, equal to the stem of the paired document."
+    },
+    "description": {
+      "$ref": "#/$defs/nonEmptyString",
+      "description": "Non-empty summary of the Quality Assurance document."
+    },
+    "tags": {
+      "type": "array",
+      "description": "Non-empty unique tags starting with the bundle's conventional leading tag \"okfq\" followed by exactly one kind tag \"quality-assurance\".",
+      "prefixItems": [
+        {
+          "const": "okfq"
+        },
+        {
+          "const": "quality-assurance"
+        }
+      ],
+      "items": {
+        "allOf": [
+          {
+            "$ref": "#/$defs/nonEmptyString"
+          },
+          {
+            "not": {
+              "const": "quality-assurance"
+            }
+          }
+        ]
+      },
+      "minItems": 2,
+      "uniqueItems": true
+    }
+  },
+  "additionalProperties": true,
+  "$defs": {
+    "nonEmptyString": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S"
+    }
+  }
+}

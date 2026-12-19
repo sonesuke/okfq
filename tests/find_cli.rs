@@ -1604,6 +1604,7 @@ fn list_types_outputs_sorted_tab_separated_counts_for_docs_and_filtered_sets() {
         "Actor\t1",
         "Behavior\t10",
         "Constraint\t1",
+        "Quality Assurance\t1",
         "Rule\t7",
         "Use Case\t10",
     ];
@@ -1622,9 +1623,9 @@ fn list_types_outputs_sorted_tab_separated_counts_for_docs_and_filtered_sets() {
     assert_eq!(positional.stdout, flag_before.stdout);
     assert_eq!(positional.stdout, explicit.stdout);
     assert_eq!(positional.stdout, omitted.stdout);
-    assert_eq!(flag_before.stderr, "okfq find: 5 results\n");
-    assert_eq!(explicit.stderr, "okfq find: 5 results\n");
-    assert_eq!(omitted.stderr, "okfq find: 5 results\n");
+    assert_eq!(flag_before.stderr, "okfq find: 6 results\n");
+    assert_eq!(explicit.stderr, "okfq find: 6 results\n");
+    assert_eq!(omitted.stderr, "okfq find: 6 results\n");
 
     // Combined with `--tag okfq`, counts reflect only concepts tagged `okfq` (`Constraint` has no
     // `okfq` tag, so it is omitted).
@@ -1633,7 +1634,13 @@ fn list_types_outputs_sorted_tab_separated_counts_for_docs_and_filtered_sets() {
             ["find", "docs", "--list-types", "--tag", "okfq"],
             Some(&repo_root),
         ),
-        &["Actor\t1", "Behavior\t10", "Rule\t7", "Use Case\t10"],
+        &[
+            "Actor\t1",
+            "Behavior\t10",
+            "Quality Assurance\t1",
+            "Rule\t7",
+            "Use Case\t10",
+        ],
     );
 
     // Combined with `--type` and `--tag`.
@@ -1817,13 +1824,13 @@ fn absent_filter_value_notes_for_type_status_trust_repeated_type_and_absence_whe
 
     let exact_status = run_okfq(["find", "docs", "--status", "stable"], Some(&repo_root));
     assert_eq!(exact_status.code, Some(0));
-    assert_eq!(exact_status.stdout.lines().count(), 29);
-    assert_eq!(exact_status.stderr, "okfq find: 29 results\n");
+    assert_eq!(exact_status.stdout.lines().count(), 30);
+    assert_eq!(exact_status.stderr, "okfq find: 30 results\n");
 
     let exact_trust = run_okfq(["find", "docs", "--trust", "unverified"], Some(&repo_root));
     assert_eq!(exact_trust.code, Some(0));
-    assert_eq!(exact_trust.stdout.lines().count(), 29);
-    assert_eq!(exact_trust.stderr, "okfq find: 29 results\n");
+    assert_eq!(exact_trust.stdout.lines().count(), 30);
+    assert_eq!(exact_trust.stderr, "okfq find: 30 results\n");
 
     // 6. Absence of any note when a correctly spelled filter value DOES occur in the bundle but is
     //    excluded by another filter (`--tag no-such-tag`).
@@ -1912,7 +1919,7 @@ fn quiet_suppresses_summary_and_absent_filter_notes_while_preserving_results_and
     assert_eq!(list_types_quiet.code, Some(0));
     assert_eq!(
         list_types_quiet.stdout,
-        "Actor\t1\nBehavior\t10\nConstraint\t1\nRule\t7\nUse Case\t10\n"
+        "Actor\t1\nBehavior\t10\nConstraint\t1\nQuality Assurance\t1\nRule\t7\nUse Case\t10\n"
     );
     assert!(list_types_quiet.stderr.is_empty());
 
