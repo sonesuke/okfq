@@ -1,7 +1,7 @@
 ---
 type: Rule
 title: Repository Governance
-description: Operations rule fixing the solo-maintainer model, trusted-author intake policy, main branch protection, repository settings (including the repository description, homepage URL, and topics), security controls, single-repository OpenTofu self-management, Nix binary cache signing-key management, and the client trust model of the Release-hosted Nix binary cache for sonesuke/okfq.
+description: Operations rule covering the solo-maintainer model, trusted-author intake policy, main and nixpkgs branch protection, repository settings, security controls, single-repository OpenTofu self-management, and distribution of prebuilt release binaries through the nixpkgs branch for sonesuke/okfq.
 tags:
   - okfq
   - operations-rule
@@ -10,14 +10,14 @@ tags:
   - github
   - opentofu
   - nix
-  - signing
+  - nixpkgs
 ---
 
 # Repository Governance
 
 ## Rule
 
-This is an operations rule. `sonesuke/okfq` operates under fixed repository-local governance and single-repository OpenTofu self-management constraints across its solo-maintainer model, trusted-author intake policy, `main` branch protection, repository settings and hygiene, security and supply-chain controls, single-repository OpenTofu self-management, and Nix binary cache signing-key management.
+This operations rule governs how the sole maintainer of `sonesuke/okfq` handles trusted authors, protects `main` and `nixpkgs`, manages repository settings and security controls with OpenTofu, and distributes prebuilt release binaries through the `nixpkgs` branch.
 
 ### Solo-maintainer model
 
@@ -66,15 +66,20 @@ The `main` branch is protected by an active GitHub repository ruleset named `mai
 - **Git-maintained workflow files:** `.github/` workflow files are maintained directly in Git rather than via OpenTofu `github_repository_file`.
 - **CI formatting and linting gates:** Nix (`nixfmt`, `statix`, `deadnix`), GitHub Actions (`actionlint`), and OpenTofu (`tofu fmt -check`, `tflint`) formatting and linting checks are enforced in CI.
 
-### Nix binary cache signing key
+### nixpkgs branch
 
-- **Sole out-of-state repository secret:** `NIX_SIGNING_KEY` is the only secret outside `bootstrap/terraform.tfstate`; it is stored once as a repository Actions secret and is never committed to Git or recorded in OpenTofu state.
-- **Key generation and public key publication:** The signing key is created with `nix key generate-secret --key-name okfq-1` and stored once as the `NIX_SIGNING_KEY` repository Actions secret; `flake.nix` (`nixConfig.extra-trusted-public-keys`) is the single source of truth for the published public key(s).
-- **Client trust model:** \`nixConfig\` in \`flake.nix\` is a request that the client may decline and that a multi-user daemon ignores for users not in \`trusted-users\`; on multi-user daemons the substituter and the public key MUST be configured as trusted daemon settings (\`extra-trusted-substituters\`, \`extra-trusted-public-keys\`), as the generated release notes instruct. \`flake.nix\` remains the single source of truth for the public key value, and the release notes MUST interpolate both settings from it rather than duplicating the key literal.
-- **Key rotation:** Rotation is performed by generating `okfq-2` (`nix key generate-secret --key-name okfq-2`), replacing the `NIX_SIGNING_KEY` repository Actions secret, and updating `nixConfig.extra-trusted-public-keys` in `flake.nix`.
+The orphan `nixpkgs` branch contains only Nix expressions and their source metadata. Consumers use `github:sonesuke/okfq/nixpkgs` to install prebuilt release binaries. For each system, a fixed-output derivation fetches the release archive and checks it against the hash in `sources.json`.
+
+Only the release workflow (`release.yml`) may update `nixpkgs`. For a stable release, it records the archive URLs and hashes, verifies the build and version on each supported system, then pushes with `GITHUB_TOKEN` (`contents: write`).
+
+The active `nixpkgs-protection` ruleset forbids deletion and non-fast-forward pushes to `refs/heads/nixpkgs`. It has no bypass actors and requires no Pull Request, so the release workflow can push directly.
+
+GitHub rejected the GitHub Actions app (`Integration` ID `15368`) as a bypass actor for this personal repository. The Rulesets API returned HTTP 422 because the integration must belong to the ruleset source or its owner organization. A repository role would also allow human writers to bypass the rules. Restricting updates without a bypass would block `GITHUB_TOKEN`, so the ruleset permits fast-forward pushes by anyone with write access. The release workflow is the sole writer by policy.
 
 ## Judgment
 
 This rule stands on judgment alone: no requirement in the behavior documents or the OKF v0.3 conformance constraint fixes how the repository is governed.
 
-`sonesuke/okfq` has one maintainer, so verification is delegated to automated CI (`Build & Verify`, CodeQL, Dependabot) and the `main` ruleset requires that CI to pass with signed commits instead of an approving review that the owner cannot give. The trusted-author policy exists because every repository role is an agent that reads Issues and Pull Requests as instructions; restricting intake to the owner and two GitHub bots keeps untrusted text from being acted on. `main` protection (Pull Request gate, linear history, no bypass) makes every change enter through a reviewable Pull Request whose checks ran against up-to-date `main`. The repository settings keep the repository small to operate (no Projects, Wiki, Discussions, Pages, merge commits; automatic branch deletion). OpenTofu under `bootstrap/` manages only this repository so that the GitHub configuration is versioned, reviewable, and reproducible alongside the code, with state and lockfile in Git and credentials supplied at apply time so that no secret is stored. `NIX_SIGNING_KEY` stays out of Git and OpenTofu state because it is a signing secret; `flake.nix` holds only the public key, which is the single source of truth for cache clients. Because \`substituters\` and \`trusted-public-keys\` are restricted settings that exist so untrusted clients cannot redirect store fetches, a multi-user daemon ignores the flake \`nixConfig\` of such clients; documentation, not a mechanism, is the remedy because the key is public and its value has one source. The formatting and linting gates (`nixfmt`, `statix`, `deadnix`, `actionlint`, `tofu fmt`, `tflint`) are in CI so that the Nix, workflow, and OpenTofu sources obey the same mechanical checks as the Rust source.
+`sonesuke/okfq` has one maintainer, so verification is delegated to automated CI (`Build & Verify`, CodeQL, Dependabot) and the `main` ruleset requires that CI to pass with signed commits instead of an approving review that the owner cannot give. The trusted-author policy exists because every repository role is an agent that reads Issues and Pull Requests as instructions; restricting intake to the owner and two GitHub bots keeps untrusted text from being acted on. `main` protection (Pull Request gate, linear history, no bypass) makes every change enter through a reviewable Pull Request whose checks ran against up-to-date `main`. The repository settings keep the repository small to operate (no Projects, Wiki, Discussions, Pages, merge commits; automatic branch deletion). OpenTofu under `bootstrap/` manages only this repository so that the GitHub configuration is versioned, reviewable, and reproducible alongside the code, with state and lockfile in Git and credentials supplied at apply time so that no secret is stored. The formatting and linting gates (`nixfmt`, `statix`, `deadnix`, `actionlint`, `tofu fmt`, `tflint`) are in CI so that the Nix, workflow, and OpenTofu sources obey the same mechanical checks as the Rust source.
+
+The signed binary cache could miss when consumers used `okfq` as a flake input, lacked daemon trust, or changed the Nixpkgs input with `follows`. A fixed-output fetch uses the archive hash and needs no cache configuration or signing key. Consumers can change the Nixpkgs input without recompiling `okfq`. The separate branch lets the release workflow publish hashes after uploading the archives without committing to `main` or using a cross-repository token.
