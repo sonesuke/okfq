@@ -19,6 +19,12 @@ jobs:
 
       - uses: DeterminateSystems/nix-installer-action@v23
 
+      # Cache the Nix store (the `ci` devShell closure) so `nix develop .#ci` does not re-download it every run.
+      - uses: nix-community/cache-nix-action@v7
+        with:
+          primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.lock') }}
+          restore-prefixes-first-match: nix-${{ runner.os }}-
+
       # Key Cargo artifacts by the Nix flake and Cargo.lock so compiled dependencies match the devShell toolchain.
       - uses: actions/cache@v6
         with:
@@ -33,32 +39,32 @@ jobs:
 
       - name: Check Nix files
         run: |
-          nix develop .#ci --command nixfmt --check flake.nix
-          nix develop .#ci --command statix check
-          nix develop .#ci --command deadnix --fail
+          nix develop .#ci --accept-flake-config --command nixfmt --check flake.nix
+          nix develop .#ci --accept-flake-config --command statix check
+          nix develop .#ci --accept-flake-config --command deadnix --fail
 
       - name: Check GitHub Actions workflows
-        run: nix develop .#ci --command actionlint
+        run: nix develop .#ci --accept-flake-config --command actionlint
 
       - name: Check OpenTofu files
         run: |
-          nix develop .#ci --command tofu fmt -check -recursive bootstrap
-          nix develop .#ci --command tflint --chdir=bootstrap
+          nix develop .#ci --accept-flake-config --command tofu fmt -check -recursive bootstrap
+          nix develop .#ci --accept-flake-config --command tflint --chdir=bootstrap
 
       - name: Check Rust files
         run: |
-          nix develop .#ci --command cargo fmt --all -- --check
-          nix develop .#ci --command cargo clippy --all-targets -- -D warnings
-          nix develop .#ci --command cargo test
+          nix develop .#ci --accept-flake-config --command cargo fmt --all -- --check
+          nix develop .#ci --accept-flake-config --command cargo clippy --all-targets -- -D warnings
+          nix develop .#ci --accept-flake-config --command cargo test
 
       - name: Check Cargo dependencies
-        run: nix develop .#ci --command cargo deny check licenses bans sources
+        run: nix develop .#ci --accept-flake-config --command cargo deny check licenses bans sources
 
       - name: Check docs conformance
-        run: nix develop .#ci --command cargo run --locked -- validate --strict --bundle docs
+        run: nix develop .#ci --accept-flake-config --command cargo run --locked -- validate --strict --bundle docs
 
       - name: Check docs deadlinks
-        run: nix develop .#ci --command cargo run --locked -- deadlinks --bundle docs
+        run: nix develop .#ci --accept-flake-config --command cargo run --locked -- deadlinks --bundle docs
 
       - name: Check docs formatting
-        run: nix develop .#ci --command cargo run --locked -- format --check --bundle docs
+        run: nix develop .#ci --accept-flake-config --command cargo run --locked -- format --check --bundle docs
