@@ -2343,7 +2343,7 @@ mod tests {
                 &docs_dir,
                 EXIT_OK,
                 "actors/developer.md\n",
-                "okfq links: 3 results\n",
+                "okfq links: 4 results\n",
             ),
             (
                 &["toc", "--depth", "0"],
