@@ -1604,7 +1604,7 @@ fn list_types_outputs_sorted_tab_separated_counts_for_docs_and_filtered_sets() {
         "Actor\t1",
         "Behavior\t10",
         "Constraint\t1",
-        "Quality Assurance\t5",
+        "Quality Assurance\t6",
         "Rule\t7",
         "Use Case\t10",
     ];
@@ -1637,7 +1637,7 @@ fn list_types_outputs_sorted_tab_separated_counts_for_docs_and_filtered_sets() {
         &[
             "Actor\t1",
             "Behavior\t10",
-            "Quality Assurance\t5",
+            "Quality Assurance\t6",
             "Rule\t7",
             "Use Case\t10",
         ],
@@ -1824,13 +1824,13 @@ fn absent_filter_value_notes_for_type_status_trust_repeated_type_and_absence_whe
 
     let exact_status = run_okfq(["find", "docs", "--status", "stable"], Some(&repo_root));
     assert_eq!(exact_status.code, Some(0));
-    assert_eq!(exact_status.stdout.lines().count(), 34);
-    assert_eq!(exact_status.stderr, "okfq find: 34 results\n");
+    assert_eq!(exact_status.stdout.lines().count(), 35);
+    assert_eq!(exact_status.stderr, "okfq find: 35 results\n");
 
     let exact_trust = run_okfq(["find", "docs", "--trust", "unverified"], Some(&repo_root));
     assert_eq!(exact_trust.code, Some(0));
-    assert_eq!(exact_trust.stdout.lines().count(), 34);
-    assert_eq!(exact_trust.stderr, "okfq find: 34 results\n");
+    assert_eq!(exact_trust.stdout.lines().count(), 35);
+    assert_eq!(exact_trust.stderr, "okfq find: 35 results\n");
 
     // 6. Absence of any note when a correctly spelled filter value DOES occur in the bundle but is
     //    excluded by another filter (`--tag no-such-tag`).
@@ -1919,7 +1919,7 @@ fn quiet_suppresses_summary_and_absent_filter_notes_while_preserving_results_and
     assert_eq!(list_types_quiet.code, Some(0));
     assert_eq!(
         list_types_quiet.stdout,
-        "Actor\t1\nBehavior\t10\nConstraint\t1\nQuality Assurance\t5\nRule\t7\nUse Case\t10\n"
+        "Actor\t1\nBehavior\t10\nConstraint\t1\nQuality Assurance\t6\nRule\t7\nUse Case\t10\n"
     );
     assert!(list_types_quiet.stderr.is_empty());
 
