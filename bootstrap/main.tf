@@ -85,3 +85,22 @@ resource "github_repository_dependabot_security_updates" "okfq" {
   repository = github_repository_vulnerability_alerts.okfq.repository
   enabled    = true
 }
+
+resource "github_repository_ruleset" "nixpkgs" {
+  name        = "nixpkgs-protection"
+  repository  = github_repository.okfq.name
+  target      = "branch"
+  enforcement = "active"
+
+  conditions {
+    ref_name {
+      include = ["refs/heads/nixpkgs"]
+      exclude = []
+    }
+  }
+
+  rules {
+    deletion         = true
+    non_fast_forward = true
+  }
+}
