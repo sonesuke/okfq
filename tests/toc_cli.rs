@@ -1921,17 +1921,17 @@ fn host_path_resolution_inside_and_outside_bundle_preserves_containment_and_case
 fn quiet_suppresses_stderr_summary_and_counts_all_concepts_under_target_dir() {
     let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
 
-    // Full docs/ bundle and `--depth 0` both count all 36 concepts in docs/.
+    // Full docs/ bundle and `--depth 0` both count all 37 concepts in docs/.
     let full = run_okfq(["toc", "--bundle", "docs"], Some(&repo_root));
     assert_eq!(full.code, Some(0));
-    assert_eq!(full.stderr, "okfq toc: 36 concepts\n");
+    assert_eq!(full.stderr, "okfq toc: 37 concepts\n");
 
     let depth0 = run_okfq(
         ["toc", "--bundle", "docs", "--depth", "0"],
         Some(&repo_root),
     );
     assert_eq!(depth0.code, Some(0));
-    assert_eq!(depth0.stderr, "okfq toc: 36 concepts\n");
+    assert_eq!(depth0.stderr, "okfq toc: 37 concepts\n");
 
     // Scoped subdirectory counts concepts under that subdirectory.
     let behaviors = run_okfq(["toc", "--bundle", "docs", "behaviors"], Some(&repo_root));
@@ -2010,7 +2010,7 @@ fn format_json_fixture_emits_nested_tree_round_trips_counts_and_structured_error
     );
     assert_eq!(full_text.code, Some(0));
     assert_eq!(full_json.code, Some(0));
-    assert_eq!(full_json.stderr, "okfq toc: 36 concepts\n");
+    assert_eq!(full_json.stderr, "okfq toc: 37 concepts\n");
     assert!(full_json.stdout.ends_with('\n') && !full_json.stdout.contains('\r'));
     assert_eq!(full_json.stdout.lines().count(), 1);
     let full_val: serde_json::Value =
@@ -2048,7 +2048,7 @@ fn format_json_fixture_emits_nested_tree_round_trips_counts_and_structured_error
         Some(&repo_root),
     );
     assert_eq!(depth0_json.code, Some(0));
-    assert_eq!(depth0_json.stderr, "okfq toc: 36 concepts\n");
+    assert_eq!(depth0_json.stderr, "okfq toc: 37 concepts\n");
     let depth0_val: serde_json::Value =
         serde_json::from_str(&depth0_json.stdout).expect("valid depth 0 toc JSON");
     let depth0_tree = depth0_val["tree"].as_array().expect("tree array");
