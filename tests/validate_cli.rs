@@ -1169,14 +1169,14 @@ fn repository_docs_bundle_passes_with_explicit_bundle_and_omitted_cwd() {
     let before = fingerprint_tree(&docs_dir);
 
     let explicit = run_okfq(["validate", "--bundle", "docs"], Some(&repo_root));
-    assert_eq!(assert_no_findings(&explicit), 33);
+    assert_eq!(assert_no_findings(&explicit), 34);
     assert_eq!(
         explicit.stderr,
-        "okfq validate: 33 concepts, 0 errors, 0 warnings\n"
+        "okfq validate: 34 concepts, 0 errors, 0 warnings\n"
     );
 
     let omitted = run_validate_omitted(&docs_dir);
-    assert_eq!(assert_no_findings(&omitted), 33);
+    assert_eq!(assert_no_findings(&omitted), 34);
 
     let strict = run_okfq(
         ["validate", "--strict", "--bundle", "docs"],
@@ -1186,7 +1186,7 @@ fn repository_docs_bundle_passes_with_explicit_bundle_and_omitted_cwd() {
     assert!(strict.stdout.is_empty());
     assert_eq!(
         strict.stderr,
-        "okfq validate: 33 concepts, 0 errors, 0 warnings (--strict: warnings fail)\n"
+        "okfq validate: 34 concepts, 0 errors, 0 warnings (--strict: warnings fail)\n"
     );
 
     let after = fingerprint_tree(&docs_dir);
@@ -2573,7 +2573,7 @@ fn positional_bundle_matches_explicit_bundle_and_rejects_conflict_with_two_line_
     let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     assert_eq!(
         assert_no_findings(&run_okfq(["validate", "docs"], Some(&repo_root))),
-        33
+        34
     );
 
     let temp = TempDir::new("validate-positional-bundle");
