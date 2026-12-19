@@ -8,6 +8,10 @@
 //! idempotency and minimal writes, and bundle-root read/write isolation.
 
 mod common;
+#[path = "common/docs.rs"]
+mod docs;
+
+use docs::DOCS;
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -1475,7 +1479,10 @@ fn repository_docs_bundle_check_mode_is_strictly_read_only_without_operational_e
     );
     assert_eq!(
         explicit.stderr,
-        "okfq format: 36 formatted, 0 need formatting, 0 invalid\n"
+        format!(
+            "okfq format: {} formatted, 0 need formatting, 0 invalid\n",
+            DOCS.markdown
+        )
     );
     assert_eq!(explicit.code, omitted.code);
     assert_eq!(explicit.stdout, omitted.stdout);
@@ -1533,11 +1540,17 @@ fn positional_bundle_works_in_write_and_check_modes_and_rejects_conflict() {
     let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     assert_no_findings(
         &run_okfq(["format", "--check", "docs"], Some(&repo_root)),
-        "okfq format: 36 formatted, 0 need formatting, 0 invalid\n",
+        &format!(
+            "okfq format: {} formatted, 0 need formatting, 0 invalid\n",
+            DOCS.markdown
+        ),
     );
     assert_no_findings(
         &run_okfq(["format", "docs", "--check"], Some(&repo_root)),
-        "okfq format: 36 formatted, 0 need formatting, 0 invalid\n",
+        &format!(
+            "okfq format: {} formatted, 0 need formatting, 0 invalid\n",
+            DOCS.markdown
+        ),
     );
 
     let temp = TempDir::new("format-positional-bundle");

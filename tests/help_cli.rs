@@ -10,6 +10,10 @@
 //! independence, broken stdout handling without panicking, and domain subcommand non-regression.
 
 mod common;
+#[path = "common/docs.rs"]
+mod docs;
+
+use docs::DOCS;
 
 use std::ffi::OsStr;
 use std::io;
@@ -1119,11 +1123,14 @@ fn domain_subcommands_do_not_regress_after_adding_help() {
     for (args, expected_stderr) in [
         (
             vec![OsStr::new("deadlinks"), OsStr::new("--bundle"), docs_arg],
-            "okfq deadlinks: 29 concepts, 0 dead links\n",
+            format!("okfq deadlinks: {} concepts, 0 dead links\n", DOCS.concepts),
         ),
         (
             vec![OsStr::new("validate"), OsStr::new("--bundle"), docs_arg],
-            "okfq validate: 29 concepts, 0 errors, 0 warnings\n",
+            format!(
+                "okfq validate: {} concepts, 0 errors, 0 warnings\n",
+                DOCS.concepts
+            ),
         ),
         (
             vec![
@@ -1132,7 +1139,10 @@ fn domain_subcommands_do_not_regress_after_adding_help() {
                 OsStr::new("--bundle"),
                 docs_arg,
             ],
-            "okfq format: 36 formatted, 0 need formatting, 0 invalid\n",
+            format!(
+                "okfq format: {} formatted, 0 need formatting, 0 invalid\n",
+                DOCS.markdown
+            ),
         ),
     ] {
         let out = run_okfq(&args, None);
@@ -1170,7 +1180,7 @@ fn domain_subcommands_do_not_regress_after_adding_help() {
     assert_eq!(links_out.code, Some(0));
     assert!(links_out.stdout.contains("actors/developer.md\n"));
     assert!(links_out.stdout.contains("behaviors/help.md\n"));
-    assert_eq!(links_out.stderr, "okfq links: 2 results\n");
+    assert_eq!(links_out.stderr, "okfq links: 3 results\n");
 
     let toc_out = run_okfq(
         [
@@ -1184,7 +1194,10 @@ fn domain_subcommands_do_not_regress_after_adding_help() {
     );
     assert_eq!(toc_out.code, Some(0));
     assert!(toc_out.stdout.contains("- behaviors/\n"));
-    assert_eq!(toc_out.stderr, "okfq toc: 29 concepts\n");
+    assert_eq!(
+        toc_out.stderr,
+        format!("okfq toc: {} concepts\n", DOCS.concepts)
+    );
 
     // Passing `--help` / `-h` as a value to `find --match` / `--tag` must match concepts rather
     // than printing help.

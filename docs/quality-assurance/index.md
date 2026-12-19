@@ -1,0 +1,23 @@
+# Quality Assurance
+
+* [build-index](build-index.md) - Quality assurance for behaviors/build-index.md, mapping every factor level, every Expected Values row, and every REQ-IDX-* requirement of okfq index to the core unit test, CLI integration test, or manual observation that checks it.
+* [check-deadlinks](check-deadlinks.md) - Quality assurance for use-cases/check-deadlinks.md, mapping each scenario to the CLI integration tests and manual observations that check it.
+* [deadlinks](deadlinks.md) - Quality assurance for behaviors/deadlinks.md, mapping every factor level, every Expected Values row, and every REQ-DL-* requirement of okfq deadlinks to the core unit test, CLI integration test, or manual observation that checks it.
+* [Find Concepts in an OKF Bundle](find-concepts.md) - Quality assurance for use-cases/find-concepts.md covering how a Developer lists and filters concepts, reads results and diagnostics, and repeats a query.
+* [find](find.md) - Quality assurance for behaviors/find.md, mapping every factor level, every Expected Values row, and every REQ-FIND-* requirement of okfq find to the core unit test, CLI integration test, or manual observation that checks it.
+* [Format an OKF Bundle](format-bundle.md) - Quality assurance for use-cases/format-bundle.md, mapping each scenario to a CLI integration test or manual observation.
+* [format](format.md) - Quality assurance for behaviors/format.md, mapping every factor level, every Expected Values row, and every REQ-FMT-* requirement of okfq format to the core unit test, CLI integration test, or manual observation that checks it.
+* [help](help.md) - Quality assurance for behaviors/help.md, mapping every factor level, every Expected Values row, and every REQ-HLP-* requirement of okfq help to the core unit test, CLI integration test, or manual observation that checks it.
+* [index-bundle](index-bundle.md) - Quality assurance for use-cases/index-bundle.md, mapping each scenario for building, listing and pruning indexes to CLI integration tests and manual observations.
+* [links](links.md) - Quality assurance for behaviors/links.md, mapping every factor level, every Expected Values row, and every REQ-LNK-* requirement of okfq links to the core unit test, CLI integration test, or manual observation that checks it.
+* [OKF v0.3 Conformance](okf-v0-3-conformance.md) - Quality assurance for constraints/specifications/okf-v0-3-conformance.md, mapping every REQ-OKF-* requirement and every SPEC.md section under Origin of the OKF v0.3 Conformance constraint to the core unit test, CLI integration test, or manual observation that checks it.
+* [Search Concepts in an OKF Bundle](search-concepts.md) - Quality assurance for use-cases/search-concepts.md, covering index changes, ranked results, query explanations, JSON reports, and operational errors.
+* [search](search.md) - Quality assurance for behaviors/search.md, mapping every factor level, every Expected Values row, and every REQ-SRCH-* requirement of okfq search to the core unit test, CLI integration test, or manual observation that checks it.
+* [show-help](show-help.md) - Quality assurance for use-cases/show-help.md, covering global help, subcommand help, usage diagnostics, and repeated invocations with CLI integration tests.
+* [Show a Table of Contents for an OKF Bundle](show-toc.md) - Quality assurance for use-cases/show-toc.md, mapping the scenarios of okfq toc to CLI integration tests and manual observation.
+* [show-version](show-version.md) - CLI integration tests for every scenario in use-cases/show-version.md.
+* [toc](toc.md) - Quality assurance for behaviors/toc.md, mapping every factor level, every Expected Values row, and every REQ-TOC-* requirement of okfq toc to the core unit test, CLI integration test, or manual observation that checks it.
+* [traverse-links](traverse-links.md) - Quality assurance for use-cases/traverse-links.md, covering traversal results, operational errors, and repeated runs against an unchanged bundle.
+* [Validate an OKF Bundle](validate-bundle.md) - Quality assurance for use-cases/validate-bundle.md, mapping every scenario of Validate an OKF Bundle to the CLI integration tests and manual observation that check it.
+* [validate](validate.md) - Quality assurance for behaviors/validate.md, mapping every factor level, every Expected Values row, and every REQ-VAL-* requirement of okfq validate to the core unit test, CLI integration test, or manual observation that checks it.
+* [version](version.md) - Quality assurance for behaviors/version.md, mapping every factor level, every Expected Values row, and every REQ-VER-* requirement of okfq version to the core unit test, CLI integration test, or manual observation that checks it.

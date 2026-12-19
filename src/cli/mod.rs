@@ -1897,6 +1897,10 @@ where
 
 #[cfg(test)]
 mod tests {
+    mod docs {
+        include!("../../tests/common/docs.rs");
+    }
+    use docs::DOCS;
     use std::error::Error;
     use std::ffi::OsString;
     use std::io;
@@ -2188,10 +2192,16 @@ mod tests {
     fn broken_stdout_while_writing_findings_reports_operational_error_on_stderr() {
         let docs_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("docs");
         for (subcommand, expected_summary) in [
-            ("deadlinks", "okfq deadlinks: 29 concepts, 0 dead links\n"),
+            (
+                "deadlinks",
+                format!("okfq deadlinks: {} concepts, 0 dead links\n", DOCS.concepts),
+            ),
             (
                 "validate",
-                "okfq validate: 29 concepts, 0 errors, 0 warnings\n",
+                format!(
+                    "okfq validate: {} concepts, 0 errors, 0 warnings\n",
+                    DOCS.concepts
+                ),
             ),
         ] {
             let mut stdout = Vec::new();
@@ -2333,14 +2343,14 @@ mod tests {
                 &docs_dir,
                 EXIT_OK,
                 "actors/developer.md\n",
-                "okfq links: 3 results\n",
+                "okfq links: 4 results\n",
             ),
             (
                 &["toc", "--depth", "0"],
                 &docs_dir,
                 EXIT_OK,
                 "- actors/\n",
-                "okfq toc: 29 concepts\n",
+                &format!("okfq toc: {} concepts\n", DOCS.concepts),
             ),
         ];
 

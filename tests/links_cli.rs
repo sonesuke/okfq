@@ -1600,8 +1600,7 @@ fn repository_docs_bundle_traverses_check_deadlinks_with_all_directions_and_dept
             .into_iter()
             .collect();
 
-    // 2. `--direction in`: use cases are referenced by nobody (rules cite behavior and
-    //    constraint requirements downward, `Artifact.SpecReferencesDown`), so `in` is empty.
+    // 2. `--direction in`: only the quality assurance pair links to the use case.
     let incoming = run_okfq(
         [
             "links",
@@ -1613,11 +1612,12 @@ fn repository_docs_bundle_traverses_check_deadlinks_with_all_directions_and_dept
         ],
         Some(&repo_root),
     );
-    assert_no_concept_paths(&incoming);
-    let in_paths: BTreeSet<String> = BTreeSet::new();
+    let pair = "quality-assurance/check-deadlinks.md";
+    assert_sorted_concept_paths(&incoming, &[pair]);
+    let in_paths = BTreeSet::from([pair.to_owned()]);
 
-    // 2b. `--direction in` of the behavior `behaviors/deadlinks` lists the use case and every
-    //     rule document that cites its requirements.
+    // 2b. `--direction in` of the behavior `behaviors/deadlinks` lists the use case, its
+    //     quality assurance pair, and every rule document that cites its requirements.
     let behavior_incoming = run_okfq(
         [
             "links",
@@ -1634,6 +1634,7 @@ fn repository_docs_bundle_traverses_check_deadlinks_with_all_directions_and_dept
         "designs/bundle-root-path-isolation.md",
         "designs/explicit-error-handling.md",
         "designs/pure-core-and-io-separation.md",
+        "quality-assurance/deadlinks.md",
         "use-cases/check-deadlinks.md",
     ] {
         assert!(
@@ -1643,8 +1644,8 @@ fn repository_docs_bundle_traverses_check_deadlinks_with_all_directions_and_dept
     }
     assert_eq!(
         behavior_in_vec.len(),
-        4,
-        "behaviors/deadlinks must have exactly the use case and the three citing rules as incoming neighbors: {behavior_in_vec:#?}"
+        5,
+        "behaviors/deadlinks must have exactly the use case, its quality assurance pair, and the three citing rules as incoming neighbors: {behavior_in_vec:#?}"
     );
 
     // 3. `--direction both` (and omitted default + `.md` / `./` / `/` / omitted `--bundle` cwd).
@@ -2145,7 +2146,7 @@ fn quiet_suppresses_stderr_summary_while_preserving_results_and_errors() {
     assert_eq!(normal.code, Some(0));
     assert_eq!(quiet.code, Some(0));
     assert_eq!(quiet.stdout, normal.stdout);
-    assert_eq!(normal.stderr, "okfq links: 3 results\n");
+    assert_eq!(normal.stderr, "okfq links: 4 results\n");
     assert!(quiet.stderr.is_empty());
 
     // Zero results with `--quiet` also leaves stderr empty.
