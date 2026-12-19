@@ -14,6 +14,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       RUSTFLAGS: -D warnings
+      RUSTDOCFLAGS: -D warnings
     steps:
       - uses: actions/checkout@v7
 
@@ -30,17 +31,15 @@ jobs:
           primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.lock') }}
           restore-prefixes-first-match: nix-${{ runner.os }}-
 
-      # Key Cargo artifacts by the Nix flake and Cargo.lock so compiled dependencies match the devShell toolchain.
-      - uses: actions/cache@v6
+      # Cache Cargo artifacts keyed by the rustc version, RUST* env and Cargo.lock (not the whole flake,
+      # so a nixpkgs bump that keeps rustc does not invalidate compiled dependencies). The restore key drops
+      # only the Cargo.lock hash, and the post step prunes incremental dirs, okfq's own artifacts and stale
+      # registry entries so only reusable dependency artifacts are stored. `cmd-format` runs the action's
+      # `rustc -vV` / `cargo metadata` probes inside the `ci` devShell.
+      - uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            target/
-          key: cargo-${{ runner.os }}-${{ hashFiles('flake.nix', 'flake.lock') }}-${{ hashFiles('Cargo.lock') }}
-          restore-keys: |
-            cargo-${{ runner.os }}-${{ hashFiles('flake.nix', 'flake.lock') }}-
+          cache-all-crates: false
+          cmd-format: nix develop .#ci --accept-flake-config --command {0}
 
       - name: Check Nix files
         run: |
