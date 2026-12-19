@@ -59,7 +59,10 @@ jobs:
         run: |
           nix develop .#ci --accept-flake-config --command cargo fmt --all -- --check
           nix develop .#ci --accept-flake-config --command cargo clippy --all-targets -- -D warnings
-          nix develop .#ci --accept-flake-config --command cargo test
+          # nextest runs test binaries (and their tests) in parallel processes; it does not run doc-tests,
+          # so `cargo test --doc` keeps them covered.
+          nix develop .#ci --accept-flake-config --command cargo nextest run --locked --all-targets
+          nix develop .#ci --accept-flake-config --command cargo test --locked --doc
 
       - name: Check Cargo dependencies
         run: nix develop .#ci --accept-flake-config --command cargo deny check licenses bans sources

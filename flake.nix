@@ -61,6 +61,7 @@
             rustc
             cargo
             cargo-deny
+            cargo-nextest
             clippy
             rustfmt
             (pkgs.python3.withPackages (ps: [ ps.pyyaml ]))
