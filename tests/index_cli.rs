@@ -1646,7 +1646,7 @@ fn distinct_bundles_do_not_collide_and_repository_docs_indexes_cleanly_read_only
         &cache,
     );
     assert_eq!(docs_first.code, Some(0));
-    assert_eq!(docs_first.stderr, "okfq index: 38 concepts (built)\n");
+    assert_eq!(docs_first.stderr, "okfq index: 39 concepts (built)\n");
     assert!(docs_first.stdout.starts_with("indexed "));
     assert!(docs_first.stdout.contains(&docs_idx.display().to_string()));
 
@@ -1661,7 +1661,7 @@ fn distinct_bundles_do_not_collide_and_repository_docs_indexes_cleanly_read_only
         &cache,
     );
     assert_eq!(docs_second.code, Some(0));
-    assert_eq!(docs_second.stderr, "okfq index: 38 concepts (up to date)\n");
+    assert_eq!(docs_second.stderr, "okfq index: 39 concepts (up to date)\n");
     assert!(docs_second.stdout.starts_with("index already up to date ("));
     assert_eq!(fingerprint_tree(&docs_idx), docs_idx_fp);
     assert_eq!(fingerprint_tree(&docs_dir), docs_before);
@@ -1818,11 +1818,11 @@ fn broken_stdout_reports_operational_error_without_panicking_and_other_commands_
     for (args, expected_stderr) in [
         (
             vec![OsStr::new("deadlinks"), OsStr::new("--bundle"), docs_arg],
-            "okfq deadlinks: 38 concepts, 0 dead links\n",
+            "okfq deadlinks: 39 concepts, 0 dead links\n",
         ),
         (
             vec![OsStr::new("validate"), OsStr::new("--bundle"), docs_arg],
-            "okfq validate: 38 concepts, 0 errors, 0 warnings\n",
+            "okfq validate: 39 concepts, 0 errors, 0 warnings\n",
         ),
         (
             vec![
@@ -1831,7 +1831,7 @@ fn broken_stdout_reports_operational_error_without_panicking_and_other_commands_
                 OsStr::new("--bundle"),
                 docs_arg,
             ],
-            "okfq format: 46 formatted, 0 need formatting, 0 invalid\n",
+            "okfq format: 47 formatted, 0 need formatting, 0 invalid\n",
         ),
     ] {
         let out = run_okfq(&args, None, &cache);

@@ -2188,10 +2188,10 @@ mod tests {
     fn broken_stdout_while_writing_findings_reports_operational_error_on_stderr() {
         let docs_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("docs");
         for (subcommand, expected_summary) in [
-            ("deadlinks", "okfq deadlinks: 38 concepts, 0 dead links\n"),
+            ("deadlinks", "okfq deadlinks: 39 concepts, 0 dead links\n"),
             (
                 "validate",
-                "okfq validate: 38 concepts, 0 errors, 0 warnings\n",
+                "okfq validate: 39 concepts, 0 errors, 0 warnings\n",
             ),
         ] {
             let mut stdout = Vec::new();
@@ -2340,7 +2340,7 @@ mod tests {
                 &docs_dir,
                 EXIT_OK,
                 "- actors/\n",
-                "okfq toc: 38 concepts\n",
+                "okfq toc: 39 concepts\n",
             ),
         ];
 
