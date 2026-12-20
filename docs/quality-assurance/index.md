@@ -1,6 +1,6 @@
 # Quality Assurance
 
-* [build-index](build-index.md) - Quality assurance for behaviors/build-index.md, mapping every factor level, every Expected Values row, and every REQ-IDX-* requirement of okfq index to the core unit test, CLI integration test, or manual observation that checks it.
+* [build-index](build-index.md) - Quality assurance for behaviors/build-index.md, assigning each Expected Values row of okfq index to the single ranked check that establishes it, recording every omission and justified overlap, and arguing beyond observation the requirements that observation cannot establish.
 * [check-deadlinks](check-deadlinks.md) - Quality assurance for use-cases/check-deadlinks.md, pairing ranked specification checks with a planned persona trial for Check an OKF Bundle for Broken Links.
 * [deadlinks](deadlinks.md) - Quality assurance for behaviors/deadlinks.md, assigning each Expected Values row of okfq deadlinks to the single ranked check that establishes it, recording every omission and justified overlap, and arguing beyond observation the requirements that observation cannot establish.
 * [Find Concepts in an OKF Bundle](find-concepts.md) - Quality assurance for use-cases/find-concepts.md, pairing ranked specification checks with a planned persona trial for Find Concepts in an OKF Bundle.
@@ -16,7 +16,7 @@
 * [show-help](show-help.md) - Quality assurance for use-cases/show-help.md, pairing ranked specification checks with a planned persona trial for Show CLI Help for okfq.
 * [Show a Table of Contents for an OKF Bundle](show-toc.md) - Quality assurance for use-cases/show-toc.md, pairing ranked specification checks with a planned persona trial for Show a Table of Contents for an OKF Bundle.
 * [show-version](show-version.md) - Quality assurance for use-cases/show-version.md, pairing ranked specification checks with a planned persona trial for Show Installed Version of okfq.
-* [toc](toc.md) - Quality assurance for behaviors/toc.md, mapping every factor level, every Expected Values row, and every REQ-TOC-* requirement of okfq toc to the core unit test, CLI integration test, or manual observation that checks it.
+* [toc](toc.md) - Quality assurance for behaviors/toc.md, assigning each Expected Values row of okfq toc to the single ranked check that establishes it, recording every omission and justified overlap, and arguing beyond observation the requirements that observation cannot establish.
 * [traverse-links](traverse-links.md) - Quality assurance for use-cases/traverse-links.md, pairing ranked specification checks with a planned persona trial for Traverse Links in an OKF Bundle.
 * [Validate an OKF Bundle](validate-bundle.md) - Quality assurance for use-cases/validate-bundle.md, pairing ranked specification checks with a planned persona trial for Validate an OKF Bundle.
 * [validate](validate.md) - Quality assurance for behaviors/validate.md, assigning each Expected Values row of okfq validate to the single ranked check that establishes it, recording every omission and justified overlap, and arguing beyond observation the requirements that observation cannot establish.
