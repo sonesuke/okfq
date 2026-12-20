@@ -1,6 +1,6 @@
 ---
 type: Quality Assurance
-title: show-help
+title: Show CLI Help for okfq
 description: Quality assurance for use-cases/show-help.md, pairing ranked specification checks with a planned persona trial for Show CLI Help for okfq.
 tags:
   - okfq
@@ -8,7 +8,7 @@ tags:
   - help
 ---
 
-# show-help
+# Show CLI Help for okfq
 
 ## Target
 
@@ -20,23 +20,23 @@ tags:
 
 Each row covers one scenario as a whole against its starting state, steps, and expected ending state (`exit status`, `standard output`, and `standard error`). Each scenario is counted once using the highest available ranked method (`e2e (CI)` > `e2e (AI)` > `e2e (human)` > `unit (CI)`).
 
-| Scenario                                                                                    | Method   | Status    | Check                                                                                                |
-| ------------------------------------------------------------------------------------------- | -------- | --------- | ---------------------------------------------------------------------------------------------------- |
-| Display global CLI help with `okfq help`                                                    | e2e (CI) | automated | `global_help_forms_emit_identical_stdout_exit_0_and_empty_stderr` (`tests/help_cli.rs`)              |
-| Display global CLI help with `okfq --help`                                                  | e2e (CI) | automated | `global_help_forms_emit_identical_stdout_exit_0_and_empty_stderr` (`tests/help_cli.rs`)              |
-| Display global CLI help with `okfq -h` from an unresolvable current working directory       | e2e (CI) | automated | `help_succeeds_and_matches_existing_directory_under_unresolvable_cwd` (`tests/help_cli.rs`)          |
-| Display subcommand help with `okfq help <subcommand>`                                       | e2e (CI) | automated | `subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands` (`tests/help_cli.rs`)          |
-| Display subcommand help for `index` with `--help`                                           | e2e (CI) | automated | `subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands` (`tests/help_cli.rs`)          |
-| Display subcommand help for `search` with `-h`                                              | e2e (CI) | automated | `subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands` (`tests/help_cli.rs`)          |
-| Display subcommand help for `toc` with `okfq help <subcommand>`                             | e2e (CI) | automated | `subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands` (`tests/help_cli.rs`)          |
-| Display subcommand help for `links` with `--help`                                           | e2e (CI) | automated | `subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands` (`tests/help_cli.rs`)          |
-| Display subcommand help for `find` with `-h` from an unresolvable current working directory | e2e (CI) | automated | `help_succeeds_and_matches_existing_directory_under_unresolvable_cwd` (`tests/help_cli.rs`)          |
-| Display help for the `help` subcommand                                                      | e2e (CI) | automated | `subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands` (`tests/help_cli.rs`)          |
-| Reject an unknown help topic                                                                | e2e (CI) | automated | `unknown_help_topics_exit_2_with_diagnostic_and_empty_stdout` (`tests/help_cli.rs`)                  |
-| Reject unexpected arguments on a help invocation                                            | e2e (CI) | automated | `invalid_help_arguments_exit_2_with_diagnostic_and_empty_stdout` (`tests/help_cli.rs`)               |
-| Report a two-line usage diagnostic on a subcommand usage error                              | e2e (CI) | automated | `two_line_usage_diagnostics_and_search_limit_default_match_issue_143_contract` (`tests/help_cli.rs`) |
-| Report bare usage when `okfq` is invoked with no arguments                                  | e2e (CI) | automated | `help_succeeds_and_matches_existing_directory_under_unresolvable_cwd` (`tests/help_cli.rs`)          |
-| Repeat a global help invocation                                                             | e2e (CI) | automated | `repeated_invocations_produce_byte_for_byte_identical_output` (`tests/help_cli.rs`)                  |
+| Scenario                                                                                    | Method     | Status    | Check                                                                                                |
+| ------------------------------------------------------------------------------------------- | ---------- | --------- | ---------------------------------------------------------------------------------------------------- |
+| Display global CLI help with `okfq help`                                                    | `e2e (CI)` | automated | `global_help_forms_emit_identical_stdout_exit_0_and_empty_stderr` (`tests/help_cli.rs`)              |
+| Display global CLI help with `okfq --help`                                                  | `e2e (CI)` | automated | `global_help_forms_emit_identical_stdout_exit_0_and_empty_stderr` (`tests/help_cli.rs`)              |
+| Display global CLI help with `okfq -h` from an unresolvable current working directory       | `e2e (CI)` | automated | `help_succeeds_and_matches_existing_directory_under_unresolvable_cwd` (`tests/help_cli.rs`)          |
+| Display subcommand help with `okfq help <subcommand>`                                       | `e2e (CI)` | automated | `subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands` (`tests/help_cli.rs`)          |
+| Display subcommand help for `index` with `--help`                                           | `e2e (CI)` | automated | `subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands` (`tests/help_cli.rs`)          |
+| Display subcommand help for `search` with `-h`                                              | `e2e (CI)` | automated | `subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands` (`tests/help_cli.rs`)          |
+| Display subcommand help for `toc` with `okfq help <subcommand>`                             | `e2e (CI)` | automated | `subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands` (`tests/help_cli.rs`)          |
+| Display subcommand help for `links` with `--help`                                           | `e2e (CI)` | automated | `subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands` (`tests/help_cli.rs`)          |
+| Display subcommand help for `find` with `-h` from an unresolvable current working directory | `e2e (CI)` | automated | `help_succeeds_and_matches_existing_directory_under_unresolvable_cwd` (`tests/help_cli.rs`)          |
+| Display help for the `help` subcommand                                                      | `e2e (CI)` | automated | `subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands` (`tests/help_cli.rs`)          |
+| Reject an unknown help topic                                                                | `e2e (CI)` | automated | `unknown_help_topics_exit_2_with_diagnostic_and_empty_stdout` (`tests/help_cli.rs`)                  |
+| Reject unexpected arguments on a help invocation                                            | `e2e (CI)` | automated | `invalid_help_arguments_exit_2_with_diagnostic_and_empty_stdout` (`tests/help_cli.rs`)               |
+| Report a two-line usage diagnostic on a subcommand usage error                              | `e2e (CI)` | automated | `two_line_usage_diagnostics_and_search_limit_default_match_issue_143_contract` (`tests/help_cli.rs`) |
+| Report bare usage when `okfq` is invoked with no arguments                                  | `e2e (CI)` | automated | `help_succeeds_and_matches_existing_directory_under_unresolvable_cwd` (`tests/help_cli.rs`)          |
+| Repeat a global help invocation                                                             | `e2e (CI)` | automated | `repeated_invocations_produce_byte_for_byte_identical_output` (`tests/help_cli.rs`)                  |
 
 ### Persona trial
 
