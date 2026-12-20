@@ -8,13 +8,16 @@ on:
 permissions: {}
 
 # Pipeline:
-# 1. `build` builds `okfq-<system>.tar.gz` (the `okfq` executable at the archive root) on each system:
-#    statically linked musl binaries on Linux and the native binary on `aarch64-darwin`.
-# 2. `release` uploads the three archives to the `v*` Release and, for non-prerelease tags, writes
-#    the candidate `sources.json` for the `nixpkgs` branch.
-# 3. `verify-nixpkgs` builds the `nixpkgs` branch with the candidate `sources.json` on each system and
-#    checks `okfq --version`, without pushing.
-# 4. `update-nixpkgs` pushes the candidate `sources.json` to `nixpkgs` only after every system passed.
+# 1. `build` builds the self-contained `packages.<system>.okfq-release` binary on each system
+#    (statically linked musl on Linux; static zstd and system libraries only on `aarch64-darwin`)
+#    and packs it into a deterministic `okfq-<system>.tar.gz` with `okfq` at the archive root.
+# 2. `release` uploads the three archives to the `v*` Release. An asset that is already published is
+#    never overwritten: identical bytes are reused, different bytes fail the job. For non-prerelease
+#    tags it records the current `nixpkgs` commit and writes the candidate `sources.json`.
+# 3. `verify-nixpkgs` builds that exact `nixpkgs` commit with the candidate `sources.json` on each
+#    system and checks `okfq --version`, without pushing.
+# 4. `update-nixpkgs` pushes the candidate `sources.json` to `nixpkgs` only after every system passed,
+#    only if `nixpkgs` is still at the verified commit and does not hold a newer version.
 #    Pushes made with `GITHUB_TOKEN` do not trigger other workflows, so verification runs here first.
 # Prerelease tags (`v*-*`) upload archives but never touch the `nixpkgs` branch.
 jobs:
@@ -29,14 +32,11 @@ jobs:
         include:
           - os: ubuntu-24.04
             system: x86_64-linux
-            package: okfq-static
           - os: ubuntu-24.04-arm
             system: aarch64-linux
-            package: okfq-static
           # If macos-latest ever moves off arm64, pin to the then-current arm64 runner label.
           - os: macos-latest
             system: aarch64-darwin
-            package: okfq
     steps:
       - uses: actions/checkout@v7
 
@@ -54,20 +54,23 @@ jobs:
           gc-max-store-size-linux: 3G
           gc-max-store-size-macos: 3G
 
-      - name: Build okfq binary
-        id: build
+      - name: Build and stage okfq binary
+        id: stage
         env:
           SYSTEM: ${{ matrix.system }}
-          PACKAGE: ${{ matrix.package }}
         run: |
           set -euo pipefail
-          out_path="$(nix build --no-link --print-out-paths ".#packages.${SYSTEM}.${PACKAGE}")"
-          printf 'binary=%s\n' "${out_path}/bin/okfq" >> "${GITHUB_OUTPUT}"
+          out_path="$(nix build --no-link --print-out-paths ".#packages.${SYSTEM}.okfq-release")"
+          staging="${RUNNER_TEMP}/okfq-staging"
+          rm -rf "${staging}"
+          mkdir -p "${staging}"
+          install -m 0755 "${out_path}/bin/okfq" "${staging}/okfq"
+          printf 'staging=%s\n' "${staging}" >> "${GITHUB_OUTPUT}"
 
       - name: Check the Linux binary is statically linked
         if: runner.os == 'Linux'
         env:
-          BINARY: ${{ steps.build.outputs.binary }}
+          BINARY: ${{ steps.stage.outputs.staging }}/okfq
         run: |
           set -euo pipefail
           file_output="$(file -L "${BINARY}")"
@@ -79,12 +82,14 @@ jobs:
               exit 1
               ;;
           esac
-          if readelf -d "${BINARY}" | grep -q '(NEEDED)'; then
-            readelf -d "${BINARY}"
+          dynamic_section="$(readelf -d "${BINARY}")"
+          if grep -q '(NEEDED)' <<< "${dynamic_section}"; then
+            echo "${dynamic_section}"
             echo "::error::okfq has dynamic library dependencies (NEEDED entries)"
             exit 1
           fi
-          if readelf -l "${BINARY}" | grep -q 'INTERP'; then
+          program_headers="$(readelf -l "${BINARY}")"
+          if grep -q 'INTERP' <<< "${program_headers}"; then
             echo "::error::okfq requests a program interpreter"
             exit 1
           fi
@@ -98,9 +103,33 @@ jobs:
               ;;
           esac
 
+      - name: Check the macOS binary links only system libraries
+        if: runner.os == 'macOS'
+        env:
+          BINARY: ${{ steps.stage.outputs.staging }}/okfq
+        run: |
+          set -euo pipefail
+          otool_output="$(otool -L "${BINARY}")"
+          echo "${otool_output}"
+          libraries="$(tail -n +2 <<< "${otool_output}" | awk '{ print $1 }')"
+          if [ -z "${libraries}" ]; then
+            echo "::error::otool -L listed no libraries for okfq"
+            exit 1
+          fi
+          while IFS= read -r library; do
+            case "${library}" in
+              /usr/lib/* | /System/Library/*) ;;
+              *)
+                echo "::error::okfq links a non-system library: ${library}"
+                exit 1
+                ;;
+            esac
+          done <<< "${libraries}"
+          codesign --verify --strict --verbose=2 "${BINARY}"
+
       - name: Check okfq --version
         env:
-          BINARY: ${{ steps.build.outputs.binary }}
+          BINARY: ${{ steps.stage.outputs.staging }}/okfq
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
@@ -124,23 +153,26 @@ jobs:
               ;;
           esac
 
-      - name: Pack archive and compute its SRI hash
+      - name: Pack deterministic archive and compute its SRI hash
         env:
-          BINARY: ${{ steps.build.outputs.binary }}
+          STAGING: ${{ steps.stage.outputs.staging }}
           SYSTEM: ${{ matrix.system }}
         run: |
           set -euo pipefail
-          staging="$(mktemp -d "${RUNNER_TEMP}/okfq-staging.XXXXXX")"
-          install -m 0755 "${BINARY}" "${staging}/okfq"
           mkdir -p dist
-          archive="okfq-${SYSTEM}.tar.gz"
-          tar -czf "dist/${archive}" -C "${staging}" okfq
-          if [ "$(tar -tzf "dist/${archive}")" != "okfq" ]; then
+          archive="dist/okfq-${SYSTEM}.tar.gz"
+          # GNU tar and gzip from the pinned nixpkgs on every runner: fixed order, mtime, owner,
+          # group and mode, and no gzip name or timestamp, so identical binaries give identical bytes.
+          gnutar="$(nix build --no-link --print-out-paths --inputs-from . nixpkgs#gnutar^out)/bin/tar"
+          gzip="$(nix build --no-link --print-out-paths --inputs-from . nixpkgs#gzip^out)/bin/gzip"
+          "${gnutar}" --format=gnu --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --mode=0755 \
+            -cf - -C "${STAGING}" okfq | "${gzip}" -n -9 > "${archive}"
+          if [ "$(tar -tzf "${archive}")" != "okfq" ]; then
             echo "::error::${archive} must contain only okfq at the archive root"
             exit 1
           fi
-          nix hash file --sri "dist/${archive}" > "dist/${archive}.sri"
-          echo "${archive}: $(cat "dist/${archive}.sri")"
+          nix hash file --sri "${archive}" > "${archive}.sri"
+          echo "${archive}: $(cat "${archive}.sri")"
 
       - name: Upload archive artifact
         uses: actions/upload-artifact@v7
@@ -157,6 +189,8 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+    outputs:
+      nixpkgs_sha: ${{ steps.nixpkgs_base.outputs.sha }}
     steps:
       - name: Download archive artifacts
         uses: actions/download-artifact@v8
@@ -180,47 +214,74 @@ jobs:
             fi
           done
 
+      - name: Write release notes
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          case "${TAG}" in
+            *-*)
+              cat <<'EOF' > release-notes.md
+          ## Prerelease
+
+          This is a prerelease. The [`nixpkgs`](https://github.com/sonesuke/okfq/tree/nixpkgs) branch stays on the latest stable release and is not updated for this tag.
+
+          Use the attached `okfq-<system>.tar.gz` archives (`okfq` at the archive root; `x86_64-linux` and `aarch64-linux` are statically linked), or build this tag from source:
+
+          ```sh
+          nix run github:sonesuke/okfq/@TAG@
+          ```
+          EOF
+              ;;
+            *)
+              cat <<'EOF' > release-notes.md
+          ## Install with Nix
+
+          Prebuilt binaries for `x86_64-linux`, `aarch64-linux` (statically linked), and `aarch64-darwin` are attached to this release. The [`nixpkgs`](https://github.com/sonesuke/okfq/tree/nixpkgs) branch fetches them as fixed-output derivations, so nothing is compiled and no substituter or trust setting is needed.
+
+          Add the branch as a flake input and apply the overlay to get `pkgs.okfq` (replace `aarch64-darwin` with your system):
+
+          ```nix
+          {
+            inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
+            inputs.okfq.url = "github:sonesuke/okfq/nixpkgs";
+
+            outputs =
+              { nixpkgs, okfq, ... }:
+              let
+                pkgs = import nixpkgs {
+                  system = "aarch64-darwin";
+                  overlays = [ okfq.overlays.default ];
+                };
+              in
+              {
+                packages.aarch64-darwin.default = pkgs.okfq;
+              };
+          }
+          ```
+
+          Or run it directly:
+
+          ```sh
+          nix run github:sonesuke/okfq/nixpkgs
+          ```
+
+          ## Build from source
+
+          ```sh
+          nix run github:sonesuke/okfq/@TAG@
+          ```
+          EOF
+              ;;
+          esac
+          sed -i "s|@TAG@|${TAG}|g" release-notes.md
+
       - name: Publish version release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          release_notes="$(mktemp "${RUNNER_TEMP}/version-release-notes.XXXXXX")"
-          trap 'rm -f "${release_notes}"' EXIT
-
-          cat <<EOF > "${release_notes}"
-          ## Install with Nix
-
-          Prebuilt binaries for \`x86_64-linux\`, \`aarch64-linux\` (statically linked), and \`aarch64-darwin\` are attached to this release. The [\`nixpkgs\`](https://github.com/sonesuke/okfq/tree/nixpkgs) branch fetches them as fixed-output derivations, so nothing is compiled and no substituter or trust setting is needed.
-
-          Add the branch as a flake input and apply the overlay to get \`pkgs.okfq\`:
-
-          \`\`\`nix
-          {
-            inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
-            inputs.okfq.url = "github:sonesuke/okfq/nixpkgs";
-
-            outputs = { nixpkgs, okfq, ... }: {
-              # pkgs = import nixpkgs { system = "aarch64-darwin"; overlays = [ okfq.overlays.default ]; };
-              # pkgs.okfq is now available.
-            };
-          }
-          \`\`\`
-
-          Or run it directly:
-
-          \`\`\`sh
-          nix run github:sonesuke/okfq/nixpkgs
-          \`\`\`
-
-          ## Build from source
-
-          \`\`\`sh
-          nix run github:sonesuke/okfq/${TAG}
-          \`\`\`
-          EOF
-
           prerelease_flag="--prerelease=false"
           case "${TAG}" in
             *-*) prerelease_flag="--prerelease=true" ;;
@@ -230,23 +291,54 @@ jobs:
             gh release edit "${TAG}" \
               --repo "${GITHUB_REPOSITORY}" \
               --title "${TAG}" \
-              --notes-file "${release_notes}" \
+              --notes-file release-notes.md \
               "${prerelease_flag}"
           else
             gh release create "${TAG}" \
               --repo "${GITHUB_REPOSITORY}" \
               --verify-tag \
               --title "${TAG}" \
-              --notes-file "${release_notes}" \
+              --notes-file release-notes.md \
               "${prerelease_flag}"
           fi
 
-          gh release upload "${TAG}" \
-            --repo "${GITHUB_REPOSITORY}" \
-            --clobber \
-            dist/okfq-x86_64-linux.tar.gz \
-            dist/okfq-aarch64-linux.tar.gz \
-            dist/okfq-aarch64-darwin.tar.gz
+          # Published archives are referenced by fixed-output hashes, so they are never overwritten.
+          # Check every system before uploading any: identical bytes are reused, different bytes fail.
+          published="$(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json assets --jq '.assets[].name')"
+          existing_dir="$(mktemp -d "${RUNNER_TEMP}/published-assets.XXXXXX")"
+          to_upload=()
+          for system in x86_64-linux aarch64-linux aarch64-darwin; do
+            name="okfq-${system}.tar.gz"
+            if grep -Fxq "${name}" <<< "${published}"; then
+              gh release download "${TAG}" --repo "${GITHUB_REPOSITORY}" --pattern "${name}" --dir "${existing_dir}"
+              if cmp -s "${existing_dir}/${name}" "dist/${name}"; then
+                echo "${name} is already published with the same SHA-256; reusing it."
+              else
+                echo "::error::${name} is already published on ${TAG} with a different SHA-256 ($(sha256sum < "${existing_dir}/${name}" | cut -d' ' -f1), new $(sha256sum < "dist/${name}" | cut -d' ' -f1)); refusing to overwrite it"
+                exit 1
+              fi
+            else
+              to_upload+=("dist/${name}")
+            fi
+          done
+          if [ "${#to_upload[@]}" -gt 0 ]; then
+            gh release upload "${TAG}" --repo "${GITHUB_REPOSITORY}" "${to_upload[@]}"
+          fi
+
+      - name: Record the nixpkgs base commit
+        id: nixpkgs_base
+        if: ${{ !contains(github.ref_name, '-') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/nixpkgs" --jq '.object.sha')"
+          if ! grep -Eq '^[0-9a-f]{40}$' <<< "${sha}"; then
+            echo "::error::Could not resolve refs/heads/nixpkgs (got '${sha}')"
+            exit 1
+          fi
+          echo "nixpkgs base commit: ${sha}"
+          printf 'sha=%s\n' "${sha}" >> "${GITHUB_OUTPUT}"
 
       - name: Write candidate sources.json
         if: ${{ !contains(github.ref_name, '-') }}
@@ -300,9 +392,10 @@ jobs:
           - os: macos-latest
             system: aarch64-darwin
     steps:
+      # Every system verifies the same nixpkgs commit, which update-nixpkgs requires as its base.
       - uses: actions/checkout@v7
         with:
-          ref: nixpkgs
+          ref: ${{ needs.release.outputs.nixpkgs_sha }}
 
       # Pinned: Determinate Nix 3.25.0 enables the `provenance` experimental feature, which adds a
       # column to the store database that nix-community/cache-nix-action@v7 cannot merge
@@ -377,8 +470,25 @@ jobs:
       - name: Commit and push sources.json
         env:
           TAG: ${{ github.ref_name }}
+          BASE_SHA: ${{ needs.release.outputs.nixpkgs_sha }}
         run: |
           set -euo pipefail
+          head_sha="$(git rev-parse HEAD)"
+          if [ "${head_sha}" != "${BASE_SHA}" ]; then
+            echo "::error::nixpkgs moved from the verified commit ${BASE_SHA} to ${head_sha}; re-run the release to verify the new base"
+            exit 1
+          fi
+
+          new_version="${TAG#v}"
+          current_version="$(jq -r '.version // empty' sources.json)"
+          if [ -n "${current_version}" ] && [ "${current_version}" != "${new_version}" ]; then
+            newest="$(printf '%s\n%s\n' "${current_version}" "${new_version}" | sort -V | tail -n 1)"
+            if [ "${newest}" != "${new_version}" ]; then
+              echo "::error::nixpkgs already holds okfq ${current_version}, newer than ${new_version}; refusing to downgrade"
+              exit 1
+            fi
+          fi
+
           cp candidate/sources.json sources.json
           rm -rf candidate
           if git diff --quiet -- sources.json; then
@@ -388,5 +498,5 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add sources.json
-          git commit -m "chore(nixpkgs): update okfq to ${TAG#v}"
+          git commit -m "chore(nixpkgs): update okfq to ${new_version}"
           git push origin HEAD:refs/heads/nixpkgs

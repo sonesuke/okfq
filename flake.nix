@@ -49,9 +49,22 @@
           inherit okfq;
           default = okfq;
         }
-        # Statically linked musl binary (zstd included) for the release archives.
-        // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
-          okfq-static = pkgs.pkgsStatic.callPackage mkOkfq { };
+        # Self-contained binary for the release archives, which the nixpkgs branch installs unchanged.
+        // {
+          okfq-release =
+            if pkgs.stdenv.hostPlatform.isLinux then
+              # Statically linked musl binary, zstd included.
+              pkgs.pkgsStatic.callPackage mkOkfq { }
+            else
+              # Static zstd; libiconv rewritten to the macOS system library, then re-signed ad hoc.
+              (pkgs.callPackage mkOkfq { zstd = pkgs.zstd.override { static = true; }; }).overrideAttrs (old: {
+                nativeBuildInputs = old.nativeBuildInputs ++ [ pkgs.darwin.autoSignDarwinBinariesHook ];
+                preFixup = ''
+                  for lib in $(otool -L "$out/bin/okfq" | awk '/libiconv/ { print $1 }'); do
+                    install_name_tool -change "$lib" /usr/lib/libiconv.2.dylib "$out/bin/okfq"
+                  done
+                '';
+              });
         }
       );
 

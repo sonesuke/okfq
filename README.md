@@ -25,17 +25,24 @@ OKF (Open Knowledge Format) v0.3 is a specification for a bundle: a directory tr
 
 Prebuilt binaries for `x86_64-linux`, `aarch64-linux` (statically linked), and `aarch64-darwin` are attached to each release. The [`nixpkgs`](https://github.com/sonesuke/okfq/tree/nixpkgs) branch fetches them as fixed-output derivations, so nothing is compiled and no substituter or trust setting is needed.
 
-Add the branch as a flake input and apply the overlay to get `pkgs.okfq`:
+Add the branch as a flake input and apply the overlay to get `pkgs.okfq` (replace `aarch64-darwin` with your system):
 
 ```nix
 {
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
   inputs.okfq.url = "github:sonesuke/okfq/nixpkgs";
 
-  outputs = { nixpkgs, okfq, ... }: {
-    # pkgs = import nixpkgs { system = "aarch64-darwin"; overlays = [ okfq.overlays.default ]; };
-    # pkgs.okfq is now available.
-  };
+  outputs =
+    { nixpkgs, okfq, ... }:
+    let
+      pkgs = import nixpkgs {
+        system = "aarch64-darwin";
+        overlays = [ okfq.overlays.default ];
+      };
+    in
+    {
+      packages.aarch64-darwin.default = pkgs.okfq;
+    };
 }
 ```
 
