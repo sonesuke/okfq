@@ -1483,10 +1483,10 @@ fn repository_docs_bundle_succeeds_for_unfiltered_and_filtered_explicit_and_omit
         "behaviors/format.md",
         "behaviors/validate.md",
         "constraints/specifications/okf-v0-3-conformance.md",
-        "designs/bundle-root-path-isolation.md",
-        "designs/explicit-error-handling.md",
-        "designs/pure-core-and-io-separation.md",
-        "designs/rust-formatting-and-linting.md",
+        "rules/bundle-root-path-isolation.md",
+        "rules/explicit-error-handling.md",
+        "rules/pure-core-and-io-separation.md",
+        "rules/rust-formatting-and-linting.md",
         "use-cases/check-deadlinks.md",
         "use-cases/find-concepts.md",
         "use-cases/format-bundle.md",
@@ -1532,7 +1532,7 @@ fn repository_docs_bundle_succeeds_for_unfiltered_and_filtered_explicit_and_omit
     );
     assert!(okfq_paths.contains(&"actors/developer.md"));
     assert!(okfq_paths.contains(&"behaviors/find.md"));
-    assert!(okfq_paths.contains(&"designs/pure-core-and-io-separation.md"));
+    assert!(okfq_paths.contains(&"rules/pure-core-and-io-separation.md"));
     assert!(okfq_paths.contains(&"use-cases/find-concepts.md"));
     assert!(!okfq_paths.contains(&"constraints/specifications/okf-v0-3-conformance.md"));
 

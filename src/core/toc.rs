@@ -69,7 +69,7 @@ impl fmt::Display for TocSubdirErrorKind {
 }
 
 /// Typed query errors returned when validating `toc` options or resolving `<subdir>`
-/// (`docs/behaviors/toc.md`, `docs/designs/explicit-error-handling.md`).
+/// (`docs/behaviors/toc.md`, `docs/rules/explicit-error-handling.md`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TocQueryError {
     /// `--depth <n>` was empty, negative, or not a valid non-negative base-10 integer.
@@ -321,7 +321,7 @@ fn normalize_subdir_input(raw: &str) -> NormalizedSubdirPath {
 
 /// Resolves `<subdir>` lexically and case-sensitively against `snapshot`, returning the
 /// normalized bundle-relative directory path (`""` for the bundle root) (`REQ-TOC-02`,
-/// `docs/behaviors/toc.md`, `docs/designs/bundle-root-path-isolation.md`).
+/// `docs/behaviors/toc.md`, `docs/rules/bundle-root-path-isolation.md`).
 ///
 /// Accepts optional leading `/` or `./` and optional trailing `/`, and resolves `/`, `.`, and
 /// `./` to the bundle root (`""`). Does not issue any host filesystem call.

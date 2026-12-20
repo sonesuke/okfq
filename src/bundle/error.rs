@@ -25,7 +25,7 @@ impl fmt::Display for NotDirectoryKind {
 }
 
 /// Reason a write target was rejected by the bundle-confined Markdown writer
-/// (`docs/designs/bundle-root-path-isolation.md`, `REQ-FMT-07`).
+/// (`docs/rules/bundle-root-path-isolation.md`, `REQ-FMT-07`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum WritePathRejection {
     /// Path is empty, contains empty or NUL segments, or contains root, prefix, `.`, or `..`
@@ -127,7 +127,7 @@ pub enum OperationalError {
         source: Utf8Error,
     },
     /// A write target violated the bundle-confined `.md` write boundary
-    /// (`docs/designs/bundle-root-path-isolation.md`, `REQ-FMT-07`).
+    /// (`docs/rules/bundle-root-path-isolation.md`, `REQ-FMT-07`).
     WriteTargetRejected {
         /// Failing path (rooted at the caller-supplied `--bundle path` when associated with a
         /// [`crate::BundleRoot`], or the raw candidate path during lexical validation).

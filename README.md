@@ -90,8 +90,8 @@ cargo run --locked -- format --check --bundle docs
 
 ## Documentation
 
-- [docs/index.md](docs/index.md) — the bundle root of the `docs/` specification (behaviors, designs, constraints, actors, use cases).
-- [docs/designs/repository-governance.md](docs/designs/repository-governance.md) — the repository governance rule.
+- [docs/index.md](docs/index.md) — the bundle root of the `docs/` specification (behaviors, rules, constraints, actors, use cases).
+- [docs/rules/repository-governance.md](docs/rules/repository-governance.md) — the repository governance rule.
 - [AGENTS.md](AGENTS.md) — the repository instructions for agents (language and development conventions, trusted authors).
 
 ## License

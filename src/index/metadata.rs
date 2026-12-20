@@ -1,5 +1,5 @@
 //! Versioned search index metadata and pure freshness comparison (`docs/behaviors/build-index.md`,
-//! `docs/behaviors/search.md`, `docs/designs/pure-core-and-io-separation.md`).
+//! `docs/behaviors/search.md`, `docs/rules/pure-core-and-io-separation.md`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;

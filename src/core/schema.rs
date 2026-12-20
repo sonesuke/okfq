@@ -60,7 +60,7 @@ pub enum SchemaRefTarget {
 }
 
 /// Typed reason a schema `$ref`, `$dynamicRef`, or `$recursiveRef` value was rejected lexically
-/// (`docs/behaviors/validate.md`, `docs/designs/bundle-root-path-isolation.md`).
+/// (`docs/behaviors/validate.md`, `docs/rules/bundle-root-path-isolation.md`).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SchemaRefError {
     /// Reference carries an RFC 3986 URI scheme (such as `http:`, `https:`, `file:`, or `urn:`) or
@@ -95,7 +95,7 @@ impl fmt::Display for SchemaRefError {
 impl Error for SchemaRefError {}
 
 /// Logically resolves `raw_ref` from `source_schema_path` (for example `.schema/metric.json`)
-/// without issuing any filesystem or network call (`docs/designs/bundle-root-path-isolation.md`).
+/// without issuing any filesystem or network call (`docs/rules/bundle-root-path-isolation.md`).
 ///
 /// Only same-document local references (`#...` or `""`) and lexical references resolving to a
 /// direct bundle-root `.schema/*.json` path are accepted.

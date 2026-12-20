@@ -1510,8 +1510,8 @@ fn repository_docs_bundle_produces_expected_toc_across_depths_and_subdirs() {
 - actors/
 - behaviors/
 - constraints/
-- designs/
 - quality-assurance/
+- rules/
 - use-cases/
 ";
     let depth_0 = run_okfq(
@@ -1556,8 +1556,8 @@ fn repository_docs_bundle_produces_expected_toc_across_depths_and_subdirs() {
     assert!(
         depth_1
             .stdout
-            .contains("  - [Rust Toolset](designs/rust-toolset.md) - "),
-        "designs/ must list the migrated rule documents at depth 1: {:?}",
+            .contains("  - [Rust Toolset](rules/rust-toolset.md) - "),
+        "rules/ must list the migrated rule documents at depth 1: {:?}",
         depth_1.stdout
     );
     assert!(
@@ -1576,7 +1576,7 @@ fn repository_docs_bundle_produces_expected_toc_across_depths_and_subdirs() {
     ));
     assert!(
         full.stdout
-            .contains("  - [Rust Toolset](designs/rust-toolset.md) - ")
+            .contains("  - [Rust Toolset](rules/rust-toolset.md) - ")
     );
     assert!(full.stdout.contains("  - [toc](behaviors/toc.md) - "));
     assert!(
@@ -1585,7 +1585,7 @@ fn repository_docs_bundle_produces_expected_toc_across_depths_and_subdirs() {
     );
 
     // 4. `<subdir>` `constraints` (explicit, omitted, leading `/`, trailing `/`, `--depth 0`,
-    //    and `./designs/` for a directory holding concepts directly).
+    //    and `./rules/` for a directory holding concepts directly).
     let constraints = run_okfq(["toc", "--bundle", "docs", "constraints"], Some(&repo_root));
     let constraints_omitted = run_toc_omitted(&docs_dir, &["constraints"]);
     let constraints_slash = run_okfq(
@@ -1620,12 +1620,12 @@ fn repository_docs_bundle_produces_expected_toc_across_depths_and_subdirs() {
         constraints_depth_0_omitted.stdout
     );
 
-    let designs_local = run_okfq(["toc", "--bundle", "docs", "./designs/"], Some(&repo_root));
-    assert_valid_toc_format(&designs_local);
+    let rules_local = run_okfq(["toc", "--bundle", "docs", "./rules/"], Some(&repo_root));
+    assert_valid_toc_format(&rules_local);
     assert!(
-        designs_local
+        rules_local
             .stdout
-            .contains("- [Rust Toolset](designs/rust-toolset.md) - ")
+            .contains("- [Rust Toolset](rules/rust-toolset.md) - ")
     );
 
     assert_eq!(

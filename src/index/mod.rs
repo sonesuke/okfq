@@ -2,8 +2,8 @@
 //! tokenization, versioned freshness metadata, index construction, strictly read-only BM25
 //! search with snippet selection, and the dedicated per-bundle XDG/platform cache index directory
 //! adapter (`docs/behaviors/build-index.md`, `docs/behaviors/search.md`,
-//! `docs/use-cases/index-bundle.md` `REQ-IDX-04`, `docs/designs/pure-core-and-io-separation.md`,
-//! `docs/designs/bundle-root-path-isolation.md`).
+//! `docs/use-cases/index-bundle.md` `REQ-IDX-04`, `docs/rules/pure-core-and-io-separation.md`,
+//! `docs/rules/bundle-root-path-isolation.md`).
 //!
 //! All filesystem writes in this module are confined strictly to validated per-bundle index
 //! directories (`<cache_dir>/index/<bundle-key>/`) resolved via `etcetera`

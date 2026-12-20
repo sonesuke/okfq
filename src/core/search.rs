@@ -1,7 +1,7 @@
 //! Pure OKF v0.3 search document extraction, Japanese/English tokenizer and BM25 field-weight
 //! configuration, and UAX #11 display-width-aware snippet selection for `okfq index` and
 //! `okfq search` (`docs/behaviors/build-index.md`, `docs/behaviors/search.md`,
-//! `docs/designs/pure-core-and-io-separation.md`).
+//! `docs/rules/pure-core-and-io-separation.md`).
 //!
 //! All types and functions in this module operate strictly on explicit in-memory inputs and
 //! produce deterministic typed outputs without performing filesystem, environment, process,
