@@ -3,8 +3,8 @@
 //!
 //! All serialization data-transfer structs live in this thin CLI adapter module and map 1:1 from
 //! the typed values produced by `okfq::core`, `okfq::bundle`, and `okfq::index` without modifying
-//! pure core or panicking on any runtime input (`docs/designs/explicit-error-handling.md`,
-//! `docs/designs/pure-core-and-io-separation.md`).
+//! pure core or panicking on any runtime input (`docs/rules/explicit-error-handling.md`,
+//! `docs/rules/pure-core-and-io-separation.md`).
 
 use std::io::{self, Write};
 use std::path::Path;

@@ -1,4 +1,4 @@
-//! Typed errors of the Tantivy BM25 search index engine (`docs/designs/explicit-error-handling.md`).
+//! Typed errors of the Tantivy BM25 search index engine (`docs/rules/explicit-error-handling.md`).
 
 use std::error::Error;
 use std::fmt;
@@ -10,7 +10,7 @@ use tantivy::TantivyError;
 
 /// Reason a platform cache directory, cache index parent, per-bundle index directory, or an
 /// entry inside it was rejected by the index-directory isolation boundary
-/// (`docs/designs/bundle-root-path-isolation.md`).
+/// (`docs/rules/bundle-root-path-isolation.md`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum IndexPathRejection {
     /// The supplied cache root path is empty, relative, or contains `..` traversal components.
@@ -54,7 +54,7 @@ impl fmt::Display for IndexPathRejection {
 /// index-directory path containment, initializing tokenizers, reading or writing index metadata,
 /// building a Tantivy index, opening an index read-only, or running BM25 search
 /// (`docs/behaviors/build-index.md`, `docs/behaviors/search.md`,
-/// `docs/designs/explicit-error-handling.md`).
+/// `docs/rules/explicit-error-handling.md`).
 ///
 /// Every path-scoped variant retains the failing index directory (or file) path and, where an
 /// underlying cause exists, exposes it through [`Error::source`].
@@ -68,7 +68,7 @@ pub enum IndexError {
     },
     /// The cache root, cache index parent, per-bundle index directory, or an entry inside it
     /// violated the index-directory isolation boundary
-    /// (`docs/designs/bundle-root-path-isolation.md`).
+    /// (`docs/rules/bundle-root-path-isolation.md`).
     BoundaryViolation {
         /// Failing cache or index directory (or entry) path.
         path: PathBuf,

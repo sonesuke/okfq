@@ -11,7 +11,7 @@ use crate::core::bundle::is_dot_path_segment;
 /// Result of resolving a caller-supplied host filesystem path against a validated [`BundleRoot`].
 ///
 /// Used by the CLI adapter for `links <concept>` and `toc <subdir>` operands without reading file
-/// contents outside the canonical bundle root (`docs/designs/bundle-root-path-isolation.md`).
+/// contents outside the canonical bundle root (`docs/rules/bundle-root-path-isolation.md`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HostPathResolution {
     /// The host path canonicalized inside the canonical bundle root with case-matching in-bundle
@@ -125,7 +125,7 @@ impl BundleRoot {
     /// validated canonical bundle root without reading file contents outside the bundle root.
     ///
     /// Canonicalizes `candidate` to preserve symbolic link containment
-    /// (`docs/designs/bundle-root-path-isolation.md`), verifies that every in-bundle path segment
+    /// (`docs/rules/bundle-root-path-isolation.md`), verifies that every in-bundle path segment
     /// matches its exact on-disk casing (preventing case-insensitive host filesystems from
     /// silently matching case-mismatched bundle paths), preserves in-bundle dot-path traversal
     /// detection so pure core rejects dot-paths, and strips the canonical bundle-root prefix to

@@ -1,5 +1,5 @@
 //! Strictly read-only Tantivy [`Directory`] wrapper around [`MmapDirectory`]
-//! (`docs/behaviors/search.md`, `docs/designs/pure-core-and-io-separation.md`).
+//! (`docs/behaviors/search.md`, `docs/rules/pure-core-and-io-separation.md`).
 //!
 //! Tantivy's `MmapDirectory::acquire_lock` opens `.tantivy-meta.lock` with `write(true)` and
 //! `create(true)` whenever an `IndexReader` opens segment readers. Wrapping `MmapDirectory` in

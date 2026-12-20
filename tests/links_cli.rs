@@ -1631,9 +1631,9 @@ fn repository_docs_bundle_traverses_check_deadlinks_with_all_directions_and_dept
     );
     let behavior_in_vec = assert_valid_sorted_paths(&behavior_incoming, "behaviors/deadlinks.md");
     for required in [
-        "designs/bundle-root-path-isolation.md",
-        "designs/explicit-error-handling.md",
-        "designs/pure-core-and-io-separation.md",
+        "rules/bundle-root-path-isolation.md",
+        "rules/explicit-error-handling.md",
+        "rules/pure-core-and-io-separation.md",
         "quality-assurance/deadlinks.md",
         "use-cases/check-deadlinks.md",
     ] {
@@ -1730,9 +1730,9 @@ fn repository_docs_bundle_traverses_check_deadlinks_with_all_directions_and_dept
         "depth 2 must be a superset of depth 1"
     );
     for required in [
-        "designs/bundle-root-path-isolation.md",
-        "designs/explicit-error-handling.md",
-        "designs/pure-core-and-io-separation.md",
+        "rules/bundle-root-path-isolation.md",
+        "rules/explicit-error-handling.md",
+        "rules/pure-core-and-io-separation.md",
         "use-cases/find-concepts.md",
         "use-cases/format-bundle.md",
         "use-cases/traverse-links.md",

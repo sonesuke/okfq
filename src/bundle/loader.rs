@@ -37,7 +37,7 @@ const SCHEMA_DIR_NAME: &str = ".schema";
 ///   filesystems.
 /// - In-bundle `.md` files (by exact case-sensitive extension) are read read-only into UTF-8
 ///   strings; any other regular file is recorded as an asset without being read.
-/// - As the sole scoped exception to dot-path exclusion (`docs/designs/bundle-root-path-isolation.md`),
+/// - As the sole scoped exception to dot-path exclusion (`docs/rules/bundle-root-path-isolation.md`),
 ///   direct non-dot `.json` regular files (and symbolic links resolving to regular files inside
 ///   the canonical bundle root without traversing other dot-paths) under an exact bundle-root
 ///   `.schema/` directory are read read-only into UTF-8 strings and stored solely in
@@ -250,7 +250,7 @@ enum SymlinkResolution {
 /// Resolves the symbolic link at `link_path` through `std::fs::canonicalize` and classifies it
 /// without reading or descending into external targets.
 fn resolve_symlink(root: &BundleRoot, link_path: &Path) -> SymlinkResolution {
-    // Per docs/designs/bundle-root-path-isolation.md, symbolic links that fail canonicalization
+    // Per docs/rules/bundle-root-path-isolation.md, symbolic links that fail canonicalization
     // (such as dangling links or symlink loops) are skipped without reading or descending.
     let Ok(target) = fs::canonicalize(link_path) else {
         return SymlinkResolution::Skip;
@@ -282,7 +282,7 @@ fn resolve_symlink(root: &BundleRoot, link_path: &Path) -> SymlinkResolution {
 
 /// Loads direct `.json` regular files (and in-bundle symbolic links to regular files) from an
 /// exact bundle-root `.schema/` directory into `snapshot` using read-only filesystem access
-/// (`docs/behaviors/validate.md`, `docs/designs/bundle-root-path-isolation.md`).
+/// (`docs/behaviors/validate.md`, `docs/rules/bundle-root-path-isolation.md`).
 fn load_bundle_schemas(
     root: &BundleRoot,
     snapshot: &mut BundleSnapshot,
@@ -436,7 +436,7 @@ fn resolve_schema_directory(
 /// links or symlink loops) or when the canonical target escapes `root` or traverses a dot-path
 /// other than the bundle-root `.schema` directory.
 fn resolve_schema_symlink(root: &BundleRoot, link_path: &Path) -> Option<PathBuf> {
-    // Per docs/designs/bundle-root-path-isolation.md, symbolic links that fail canonicalization
+    // Per docs/rules/bundle-root-path-isolation.md, symbolic links that fail canonicalization
     // (such as dangling links or self-referential loops) or escape the canonical bundle root are
     // skipped without reading.
     let Ok(target) = fs::canonicalize(link_path) else {

@@ -1,6 +1,6 @@
 //! Bundle-confined writer for overwriting validated existing in-bundle `.md` files in `format`
-//! write mode (`docs/designs/pure-core-and-io-separation.md`,
-//! `docs/designs/bundle-root-path-isolation.md`, `REQ-FMT-04`, `REQ-FMT-07`, `REQ-FMT-11`).
+//! write mode (`docs/rules/pure-core-and-io-separation.md`,
+//! `docs/rules/bundle-root-path-isolation.md`, `REQ-FMT-04`, `REQ-FMT-07`, `REQ-FMT-11`).
 //!
 //! This module is the only place in `okfq` permitted to write to the bundle filesystem and is
 //! invoked exclusively by `okfq format` in `write` mode (`--check` absent). Writes occur only as a
@@ -22,7 +22,7 @@ use crate::core::bundle::{is_dot_path_segment, is_markdown_path};
 use crate::core::bundle_format::FormattedBundle;
 
 /// A validated bundle-relative `.md` path safe to pass to bundle-confined write functions
-/// (`docs/designs/bundle-root-path-isolation.md`).
+/// (`docs/rules/bundle-root-path-isolation.md`).
 ///
 /// A `BundleMarkdownPath` can only be constructed through [`BundleMarkdownPath::parse`], which
 /// rejects empty paths, NUL bytes, root or prefix components, `.` or `..` traversal components,
@@ -150,7 +150,7 @@ impl Error for BundleWriteError {
 }
 
 /// Overwrites an existing validated in-bundle `.md` file under `root` when its current bytes
-/// differ from `content` (`docs/designs/bundle-root-path-isolation.md`, `REQ-FMT-04`,
+/// differ from `content` (`docs/rules/bundle-root-path-isolation.md`, `REQ-FMT-04`,
 /// `REQ-FMT-07`).
 ///
 /// Before opening the file for writing, this function inspects every path segment with

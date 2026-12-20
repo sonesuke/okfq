@@ -311,7 +311,7 @@ impl fmt::Display for UnknownConceptReason {
 }
 
 /// Typed query errors returned when validating `links` traversal options or resolving the
-/// starting `<concept>` (`docs/behaviors/links.md`, `docs/designs/explicit-error-handling.md`).
+/// starting `<concept>` (`docs/behaviors/links.md`, `docs/rules/explicit-error-handling.md`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LinksQueryError {
     /// `--depth <n>` was empty, `0`, negative, or not a positive base-10 integer.

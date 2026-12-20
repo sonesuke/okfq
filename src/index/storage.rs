@@ -2,8 +2,8 @@
 //! deterministic `<bundle-key>` derivation, canonical containment verification, and scoped
 //! per-bundle Tantivy index persistence (`docs/behaviors/build-index.md`,
 //! `docs/behaviors/search.md`, `docs/use-cases/index-bundle.md` `REQ-IDX-04`,
-//! `docs/designs/pure-core-and-io-separation.md`,
-//! `docs/designs/bundle-root-path-isolation.md`).
+//! `docs/rules/pure-core-and-io-separation.md`,
+//! `docs/rules/bundle-root-path-isolation.md`).
 //!
 //! This module is the sole place in `okfq` permitted to resolve platform cache directories (via
 //! `etcetera::app_strategy::choose_native_strategy`) and to create, replace, or remove Tantivy
@@ -46,7 +46,7 @@ const APP_NAME: &str = "okfq";
 /// Derives the deterministic `<bundle-key>` for `root` as the first 16 lowercase hexadecimal
 /// characters of the SHA-256 digest of `root.canonical_path()`'s OS bytes
 /// (`docs/behaviors/build-index.md`, `docs/use-cases/index-bundle.md` `REQ-IDX-04`,
-/// `docs/designs/bundle-root-path-isolation.md`).
+/// `docs/rules/bundle-root-path-isolation.md`).
 ///
 /// This function is pure: it never reads any file or directory under `root`, never accesses
 /// environment variables, and always returns a single 16-character lowercase `[0-9a-f]` path
@@ -59,7 +59,7 @@ pub fn derive_bundle_key(root: &BundleRoot) -> String {
 
 /// Validated per-bundle search index directory under the platform cache directory
 /// (`docs/behaviors/build-index.md`, `docs/behaviors/search.md`,
-/// `docs/designs/bundle-root-path-isolation.md`).
+/// `docs/rules/bundle-root-path-isolation.md`).
 ///
 /// Resolves `<cache_dir>/index/<bundle-key>/` where `<bundle-key>` is derived deterministically
 /// from `&BundleRoot` via [`derive_bundle_key`].
@@ -253,7 +253,7 @@ impl IndexDirectory {
 
     /// Creates the per-bundle index directory if missing, replaces any existing index strictly
     /// inside `<cache_dir>/index/<bundle-key>/`, and builds a fresh Tantivy index for `documents`
-    /// (`docs/behaviors/build-index.md`, `docs/designs/bundle-root-path-isolation.md`).
+    /// (`docs/behaviors/build-index.md`, `docs/rules/bundle-root-path-isolation.md`).
     ///
     /// Never creates, modifies, or deletes any file or directory under `&BundleRoot`.
     ///
@@ -738,7 +738,7 @@ pub struct PruneReport {
 
 /// Validated application search-index cache root (`<cache_dir>/index/`) resolved via `etcetera`
 /// (`choose_native_strategy` `cache_dir()`) or an explicit caller-supplied cache directory
-/// (`docs/behaviors/build-index.md`, `docs/designs/bundle-root-path-isolation.md`).
+/// (`docs/behaviors/build-index.md`, `docs/rules/bundle-root-path-isolation.md`).
 ///
 /// - [`Self::for_platform`], [`Self::new_in`], and [`Self::list_indexes`] are strictly read-only
 ///   and never create, modify, or delete any filesystem entry.

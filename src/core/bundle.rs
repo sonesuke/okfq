@@ -37,7 +37,7 @@ pub fn is_json_path(bundle_relative_path: &str) -> bool {
 }
 
 /// A direct `.json` file loaded from the bundle-root `.schema/` directory
-/// (`docs/behaviors/validate.md`, `docs/designs/bundle-root-path-isolation.md`).
+/// (`docs/behaviors/validate.md`, `docs/rules/bundle-root-path-isolation.md`).
 ///
 /// Schema entries are stored separately from [`BundleSnapshot::directories`],
 /// [`BundleSnapshot::files`], [`BundleSnapshot::markdown_files`], and
