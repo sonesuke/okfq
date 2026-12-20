@@ -1,7 +1,7 @@
 ---
 type: Quality Assurance
 title: show-version
-description: CLI integration tests for every scenario in use-cases/show-version.md.
+description: Quality assurance for use-cases/show-version.md, pairing ranked specification checks with a planned persona trial for Show Installed Version of okfq.
 tags:
   - okfq
   - quality-assurance
@@ -12,32 +12,37 @@ tags:
 
 ## Target
 
-[use-cases/show-version.md](../use-cases/show-version.md) covers eight scenarios in which a Developer runs `version`.
+[use-cases/show-version.md](../use-cases/show-version.md): the `Show Installed Version of okfq` use case and every scenario under `## Scenario`.
 
 ## Test Cases
 
-Each CLI integration test in `tests/version_cli.rs` runs the real `okfq` binary without a bundle for the invocation shown. For an unresolvable current working directory, the second test compares the result with the first test's invocation in an existing directory on Unix.
+### Specification checks
 
-| Scenario                                                                                                | CLI integration tests                                                                                                                                               |
-| ------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Display the installed version with `okfq version`                                                       | `version_forms_emit_identical_single_line_matching_cargo_toml_exit_0_and_empty_stderr`                                                                              |
-| Display the installed version with `okfq --version`                                                     | `version_forms_emit_identical_single_line_matching_cargo_toml_exit_0_and_empty_stderr`                                                                              |
-| Display the installed version with `okfq -V` from an unresolvable current working directory             | `version_forms_emit_identical_single_line_matching_cargo_toml_exit_0_and_empty_stderr` and `version_succeeds_and_matches_existing_directory_under_unresolvable_cwd` |
-| Display `version` subcommand help with `okfq version --help`                                            | `version_help_flags_match_okfq_help_version_byte_for_byte`                                                                                                          |
-| Display `version` subcommand help with `okfq version -h` from an unresolvable current working directory | `version_help_flags_match_okfq_help_version_byte_for_byte` and `version_succeeds_and_matches_existing_directory_under_unresolvable_cwd`                             |
-| Reject unexpected arguments on a version invocation                                                     | `invalid_version_arguments_and_flags_exit_2_with_diagnostic_and_empty_stdout`                                                                                       |
-| Reject unexpected arguments from an unresolvable current working directory                              | `invalid_version_arguments_and_flags_exit_2_with_diagnostic_and_empty_stdout` and `version_succeeds_and_matches_existing_directory_under_unresolvable_cwd`          |
-| Repeat a `version` invocation                                                                           | `version_forms_emit_identical_single_line_matching_cargo_toml_exit_0_and_empty_stderr` and `repeated_invocations_produce_byte_for_byte_identical_output`            |
+Each row covers one scenario as a whole against its starting state, steps, and expected ending state (`exit status`, `standard output`, and `standard error`). Each scenario is counted once using the highest available ranked method (`e2e (CI)` > `e2e (AI)` > `e2e (human)` > `unit (CI)`).
+
+| Scenario                                                                                                | Method   | Status    | Check                                                                                                           |
+| ------------------------------------------------------------------------------------------------------- | -------- | --------- | --------------------------------------------------------------------------------------------------------------- |
+| Display the installed version with `okfq version`                                                       | e2e (CI) | automated | `version_forms_emit_identical_single_line_matching_cargo_toml_exit_0_and_empty_stderr` (`tests/version_cli.rs`) |
+| Display the installed version with `okfq --version`                                                     | e2e (CI) | automated | `version_forms_emit_identical_single_line_matching_cargo_toml_exit_0_and_empty_stderr` (`tests/version_cli.rs`) |
+| Display the installed version with `okfq -V` from an unresolvable current working directory             | e2e (CI) | automated | `version_succeeds_and_matches_existing_directory_under_unresolvable_cwd` (`tests/version_cli.rs`)               |
+| Display `version` subcommand help with `okfq version --help`                                            | e2e (CI) | automated | `version_help_flags_match_okfq_help_version_byte_for_byte` (`tests/version_cli.rs`)                             |
+| Display `version` subcommand help with `okfq version -h` from an unresolvable current working directory | e2e (CI) | automated | `version_succeeds_and_matches_existing_directory_under_unresolvable_cwd` (`tests/version_cli.rs`)               |
+| Reject unexpected arguments on a version invocation                                                     | e2e (CI) | automated | `invalid_version_arguments_and_flags_exit_2_with_diagnostic_and_empty_stdout` (`tests/version_cli.rs`)          |
+| Reject unexpected arguments from an unresolvable current working directory                              | e2e (CI) | automated | `version_succeeds_and_matches_existing_directory_under_unresolvable_cwd` (`tests/version_cli.rs`)               |
+| Repeat a `version` invocation                                                                           | e2e (CI) | automated | `repeated_invocations_produce_byte_for_byte_identical_output` (`tests/version_cli.rs`)                          |
+
+### Persona trial
+
+This planned trial evaluates whether the specified persona can reach the goal on their own. The persona chooses the steps without receiving the scenario's step sequence, and the trial is not counted as a ranked specification check.
+
+| Persona               | Goal                                                                                                        | Status  | Success basis                                                                                                                                                                                                        |
+| --------------------- | ----------------------------------------------------------------------------------------------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `alice` (`Developer`) | Determine the installed `okfq` semantic version from a command-line shell without accessing the filesystem. | planned | Given only an installed `okfq` binary in a shell outside any repository checkout and the goal (without command scripts or flag names), `alice` independently invokes `okfq` and reports the exact installed version. |
 
 ## Judgement
 
-| Scenario                                                                                                | Why the method is sufficient                                                                                                                                                                                 |
-| ------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Display the installed version with `okfq version`                                                       | The test checks exit status `0`, the exact `version line` from `Cargo.toml`, and empty standard error.                                                                                                       |
-| Display the installed version with `okfq --version`                                                     | The test checks the same exit status `0`, `version line`, and empty standard error for the long flag as for `okfq version`.                                                                                  |
-| Display the installed version with `okfq -V` from an unresolvable current working directory             | The tests check exit status `0`, the `version line`, and empty standard error for `-V` and compare all three after removal of the current working directory.                                                 |
-| Display `version` subcommand help with `okfq version --help`                                            | The test checks exit status `0`, empty standard error, and `subcommand help` identical to `okfq help version` byte for byte.                                                                                 |
-| Display `version` subcommand help with `okfq version -h` from an unresolvable current working directory | The tests check exit status `0`, `subcommand help`, and empty standard error for `version -h` and compare all three after removal of the current working directory.                                          |
-| Reject unexpected arguments on a version invocation                                                     | The test passes `extra` to each version form and checks exit status `2`, empty standard output, and the `invalid invocation diagnostic` on standard error.                                                   |
-| Reject unexpected arguments from an unresolvable current working directory                              | The tests verify that passing `extra` to each version form still yields exit status `2`, empty standard output, and the same `invalid invocation diagnostic` after removal of the current working directory. |
-| Repeat a `version` invocation                                                                           | The first test establishes exit status `0`, the `version line`, and empty standard error. The second compares the exit status and both streams across two successive runs of `okfq version`.                 |
+All eight scenarios are checked at the top ranked method, `e2e (CI)`, by integration tests in `tests/version_cli.rs` with zero descents and zero overlaps. Running the compiled `okfq` binary observes `exit status`, `standard output`, and `standard error` together, confirming the exact `version line` matching `Cargo.toml` (`exit status` `0`, `empty` `standard error`), `subcommand help` matching `okfq help version` byte for byte, and `invalid invocation diagnostic` (`exit status` `2`, `empty` `standard output`).
+
+On Unix (including the Linux CI target), `version_succeeds_and_matches_existing_directory_under_unresolvable_cwd` checks `-V`, `version -h`, and unexpected arguments in removed and inaccessible working directories against an existing-directory baseline whose exact `exit status` and streams are established by `version_forms_emit_identical_single_line_matching_cargo_toml_exit_0_and_empty_stderr`, `version_help_flags_match_okfq_help_version_byte_for_byte`, and `invalid_version_arguments_and_flags_exit_2_with_diagnostic_and_empty_stdout`; non-Unix hosts do not execute that `#[cfg(unix)]` test. For the two-step repeatability scenario (`alice` then `bob`), `repeated_invocations_produce_byte_for_byte_identical_output` runs `okfq version` twice and compares all three outputs byte for byte.
+
+The planned persona trial complements these specification checks by testing whether `alice` (`Developer`) can independently determine the installed semantic version from the CLI without being handed the scenario's step sequence. Single-operation factor combinations and any unobservable requirements are addressed in `docs/quality-assurance/version.md`.
