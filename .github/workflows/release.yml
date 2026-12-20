@@ -192,6 +192,13 @@ jobs:
     outputs:
       nixpkgs_sha: ${{ steps.nixpkgs_base.outputs.sha }}
     steps:
+      # The tagged README.md is the single source of the install example in the release notes.
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: README.md
+          sparse-checkout-cone-mode: false
+
       - name: Download archive artifacts
         uses: actions/download-artifact@v8
         with:
@@ -219,6 +226,30 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
+          # Take the flake example from the only ```nix block under README.md's `## Install`, so the
+          # release notes cannot drift from the README.
+          example="${RUNNER_TEMP}/install-example.nix"
+          if ! awk '
+            capture && (/^## / || /^```./) { malformed = 1 }
+            /^## / { in_install = ($0 == "## Install") }
+            in_install && !capture && /^```nix$/ { blocks++; capture = 1; next }
+            capture && /^```$/ { capture = 0; next }
+            capture { print }
+            END { if (blocks != 1 || capture || malformed) exit 1 }
+          ' README.md > "${example}"; then
+            echo "::error::README.md ## Install must contain exactly one closed \`\`\`nix block"
+            exit 1
+          fi
+          for expected in \
+            'inputs.okfq.url = "github:sonesuke/okfq/nixpkgs";' \
+            'overlays = [ okfq.overlays.default ];' \
+            '= pkgs.okfq;'; do
+            if ! grep -Fq -- "${expected}" "${example}"; then
+              echo "::error::The README.md install example does not contain: ${expected}"
+              exit 1
+            fi
+          done
+
           case "${TAG}" in
             *-*)
               cat <<'EOF' > release-notes.md
@@ -242,22 +273,7 @@ jobs:
           Add the branch as a flake input and apply the overlay to get `pkgs.okfq` (replace `aarch64-darwin` with your system):
 
           ```nix
-          {
-            inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
-            inputs.okfq.url = "github:sonesuke/okfq/nixpkgs";
-
-            outputs =
-              { nixpkgs, okfq, ... }:
-              let
-                pkgs = import nixpkgs {
-                  system = "aarch64-darwin";
-                  overlays = [ okfq.overlays.default ];
-                };
-              in
-              {
-                packages.aarch64-darwin.default = pkgs.okfq;
-              };
-          }
+          @INSTALL_EXAMPLE@
           ```
 
           Or run it directly:
@@ -274,6 +290,11 @@ jobs:
           EOF
               ;;
           esac
+          awk -v example="${example}" '
+            $0 == "@INSTALL_EXAMPLE@" { while ((getline line < example) > 0) print line; next }
+            { print }
+          ' release-notes.md > release-notes.md.tmp
+          mv release-notes.md.tmp release-notes.md
           sed -i "s|@TAG@|${TAG}|g" release-notes.md
 
       - name: Publish version release
