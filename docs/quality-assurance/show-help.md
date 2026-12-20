@@ -1,7 +1,7 @@
 ---
 type: Quality Assurance
 title: show-help
-description: Quality assurance for use-cases/show-help.md, covering global help, subcommand help, usage diagnostics, and repeated invocations with CLI integration tests.
+description: Quality assurance for use-cases/show-help.md, pairing ranked specification checks with a planned persona trial for Show CLI Help for okfq.
 tags:
   - okfq
   - quality-assurance
@@ -12,19 +12,44 @@ tags:
 
 ## Target
 
-[use-cases/show-help.md](../use-cases/show-help.md) — Show CLI Help for okfq.
+[use-cases/show-help.md](../use-cases/show-help.md): the `Show CLI Help for okfq` use case and every scenario under `## Scenario`.
 
 ## Test Cases
 
-The single Test Case covers Show CLI Help for okfq as a whole. Its method is CLI integration testing in `tests/help_cli.rs`.
+### Specification checks
 
-- `global_help_forms_emit_identical_stdout_exit_0_and_empty_stderr` checks global help for `okfq help`, `okfq --help`, and `okfq -h`.
-- `subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands` checks subcommand help for `okfq help deadlinks`, `okfq index --help`, `okfq search -h`, `okfq help toc`, `okfq links --help`, `okfq find -h`, and `okfq help --help`.
-- `unknown_help_topics_exit_2_with_diagnostic_and_empty_stdout` checks an unknown help topic. `invalid_help_arguments_exit_2_with_diagnostic_and_empty_stdout` checks unexpected arguments on a help invocation.
-- `two_line_usage_diagnostics_and_search_limit_default_match_issue_143_contract` checks the two-line usage diagnostic on a subcommand usage error. `bare_okfq_exits_2_with_exact_two_line_usage_diagnostic` checks bare usage when `okfq` is invoked with no arguments.
-- On Unix, `help_succeeds_and_matches_existing_directory_under_unresolvable_cwd` checks `okfq -h`, `okfq find -h`, and bare `okfq` from an unresolvable current working directory.
-- `repeated_invocations_produce_byte_for_byte_identical_output` runs `okfq help` twice.
+Each row covers one scenario as a whole against its starting state, steps, and expected ending state (`exit status`, `standard output`, and `standard error`). Each scenario is counted once using the highest available ranked method (`e2e (CI)` > `e2e (AI)` > `e2e (human)` > `unit (CI)`).
+
+| Scenario                                                                                    | Method   | Status    | Check                                                                                                |
+| ------------------------------------------------------------------------------------------- | -------- | --------- | ---------------------------------------------------------------------------------------------------- |
+| Display global CLI help with `okfq help`                                                    | e2e (CI) | automated | `global_help_forms_emit_identical_stdout_exit_0_and_empty_stderr` (`tests/help_cli.rs`)              |
+| Display global CLI help with `okfq --help`                                                  | e2e (CI) | automated | `global_help_forms_emit_identical_stdout_exit_0_and_empty_stderr` (`tests/help_cli.rs`)              |
+| Display global CLI help with `okfq -h` from an unresolvable current working directory       | e2e (CI) | automated | `help_succeeds_and_matches_existing_directory_under_unresolvable_cwd` (`tests/help_cli.rs`)          |
+| Display subcommand help with `okfq help <subcommand>`                                       | e2e (CI) | automated | `subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands` (`tests/help_cli.rs`)          |
+| Display subcommand help for `index` with `--help`                                           | e2e (CI) | automated | `subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands` (`tests/help_cli.rs`)          |
+| Display subcommand help for `search` with `-h`                                              | e2e (CI) | automated | `subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands` (`tests/help_cli.rs`)          |
+| Display subcommand help for `toc` with `okfq help <subcommand>`                             | e2e (CI) | automated | `subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands` (`tests/help_cli.rs`)          |
+| Display subcommand help for `links` with `--help`                                           | e2e (CI) | automated | `subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands` (`tests/help_cli.rs`)          |
+| Display subcommand help for `find` with `-h` from an unresolvable current working directory | e2e (CI) | automated | `help_succeeds_and_matches_existing_directory_under_unresolvable_cwd` (`tests/help_cli.rs`)          |
+| Display help for the `help` subcommand                                                      | e2e (CI) | automated | `subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands` (`tests/help_cli.rs`)          |
+| Reject an unknown help topic                                                                | e2e (CI) | automated | `unknown_help_topics_exit_2_with_diagnostic_and_empty_stdout` (`tests/help_cli.rs`)                  |
+| Reject unexpected arguments on a help invocation                                            | e2e (CI) | automated | `invalid_help_arguments_exit_2_with_diagnostic_and_empty_stdout` (`tests/help_cli.rs`)               |
+| Report a two-line usage diagnostic on a subcommand usage error                              | e2e (CI) | automated | `two_line_usage_diagnostics_and_search_limit_default_match_issue_143_contract` (`tests/help_cli.rs`) |
+| Report bare usage when `okfq` is invoked with no arguments                                  | e2e (CI) | automated | `help_succeeds_and_matches_existing_directory_under_unresolvable_cwd` (`tests/help_cli.rs`)          |
+| Repeat a global help invocation                                                             | e2e (CI) | automated | `repeated_invocations_produce_byte_for_byte_identical_output` (`tests/help_cli.rs`)                  |
+
+### Persona trial
+
+This planned trial evaluates whether the specified persona can reach the goal on their own. The persona chooses the steps without receiving the scenario's step sequence, and the trial is not counted as a ranked specification check.
+
+| Persona               | Goal                                                                                                                                                | Status  | Success basis                                                                                                                                                                                                                                     |
+| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `alice` (`Developer`) | Discover available `okfq` subcommands, options, defaults, exit statuses, and usage examples directly from the CLI without accessing the filesystem. | planned | Given only an installed `okfq` binary in a shell and the goal (without command scripts or flag names), `alice` independently discovers the subcommand list and a subcommand's options, defaults, and exit statuses solely from `okfq` CLI output. |
 
 ## Judgement
 
-CLI integration testing is sufficient for Show CLI Help for okfq because the Developer observes the real process's `exit status`, `standard output`, and `standard error`. The tests distinguish global help and subcommand help (exit status `0`, empty standard error) from an invalid invocation diagnostic and a bare usage diagnostic (exit status `2`, empty standard output). With `--bundle` omitted, the Unix test compares all three results from an unresolvable current working directory with those from an existing directory. The repeat test compares all three results byte for byte across the two invocations.
+All fifteen scenarios are checked at the top ranked method, `e2e (CI)`, by integration tests in `tests/help_cli.rs` with zero descents and zero overlaps. Running the compiled `okfq` binary observes `exit status`, `standard output`, and `standard error` together and distinguishes `global help` and `subcommand help` (`exit status` `0`, `empty` `standard error`) from `invalid invocation diagnostic` and `bare usage diagnostic` (`exit status` `2`, `empty` `standard output`).
+
+On Unix (including the Linux CI target), `help_succeeds_and_matches_existing_directory_under_unresolvable_cwd` checks `okfq -h`, `okfq find -h`, and bare `okfq` in removed and inaccessible working directories against an existing-directory baseline whose exact `exit status` and streams are established by `global_help_forms_emit_identical_stdout_exit_0_and_empty_stderr`, `subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands`, and `bare_okfq_exits_2_with_exact_two_line_usage_diagnostic`; non-Unix hosts do not execute that `#[cfg(unix)]` test. For the two-step repeatability scenario (`alice` then `bob`), `repeated_invocations_produce_byte_for_byte_identical_output` invokes `okfq help` twice and compares all three outputs byte for byte.
+
+The planned persona trial complements these specification checks by testing whether `alice` (`Developer`) can actually find subcommand usage, defaults, and exit statuses from the CLI output without being handed the scenario's step sequence. Single-operation factor combinations and any unobservable requirements are addressed in `docs/quality-assurance/help.md`.
