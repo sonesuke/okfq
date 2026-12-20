@@ -1,4 +1,17 @@
 {
-  "version": null,
-  "systems": {}
+  "version": "0.1.1",
+  "systems": {
+    "x86_64-linux": {
+      "url": "https://github.com/sonesuke/okfq/releases/download/v0.1.1/okfq-x86_64-linux.tar.gz",
+      "hash": "sha256-CE671RzG2/MmBSNNyMoG07tMhFKNNFScv+n1BBPXPxs="
+    },
+    "aarch64-linux": {
+      "url": "https://github.com/sonesuke/okfq/releases/download/v0.1.1/okfq-aarch64-linux.tar.gz",
+      "hash": "sha256-7ORHvwN0kDjgB7mkrFr7wm1/5NsthVXglhrbJR00S4Y="
+    },
+    "aarch64-darwin": {
+      "url": "https://github.com/sonesuke/okfq/releases/download/v0.1.1/okfq-aarch64-darwin.tar.gz",
+      "hash": "sha256-PCceb8t21ML6E7fKQZIM7MNpr8uFUjXoa3QTKPSqel8="
+    }
+  }
 }
