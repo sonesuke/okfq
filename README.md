@@ -23,19 +23,41 @@ OKF (Open Knowledge Format) v0.3 is a specification for a bundle: a directory tr
 
 ## Install
 
-Run directly with Nix:
+Prebuilt binaries for `x86_64-linux`, `aarch64-linux` (statically linked), and `aarch64-darwin` are attached to each release. The [`nixpkgs`](https://github.com/sonesuke/okfq/tree/nixpkgs) branch fetches them as fixed-output derivations, so nothing is compiled and no substituter or trust setting is needed.
 
-```sh
-nix run github:sonesuke/okfq
+Add the branch as a flake input and apply the overlay to get `pkgs.okfq` (replace `aarch64-darwin` with your system):
+
+```nix
+{
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
+  inputs.okfq.url = "github:sonesuke/okfq/nixpkgs";
+
+  outputs =
+    { nixpkgs, okfq, ... }:
+    let
+      pkgs = import nixpkgs {
+        system = "aarch64-darwin";
+        overlays = [ okfq.overlays.default ];
+      };
+    in
+    {
+      packages.aarch64-darwin.default = pkgs.okfq;
+    };
+}
 ```
 
-Install into your Nix profile:
+Or run it directly, or install it into your Nix profile:
 
 ```sh
-nix profile install github:sonesuke/okfq
+nix run github:sonesuke/okfq/nixpkgs
+nix profile install github:sonesuke/okfq/nixpkgs
 ```
 
-These commands are unpinned; once releases exist, pinning to a release tag such as `github:sonesuke/okfq/v0.1.0` is recommended.
+To build from source instead, pin a release tag such as `v0.1.0`:
+
+```sh
+nix run github:sonesuke/okfq/v0.1.0
+```
 
 From source, inside a clone of this repository:
 
@@ -43,8 +65,6 @@ From source, inside a clone of this repository:
 nix develop
 cargo build --locked
 ```
-
-Prebuilt binaries are served from a signed binary cache. `flake.nix` declares the substituter and the public key via `nixConfig`; confirm the prompt once (or pass `--accept-flake-config`) to substitute without compiling. On a multi-user Nix installation (Determinate Nix, nix-darwin, NixOS) the daemon ignores the flake `nixConfig` unless the invoking user is in `trusted-users`; confirming the prompt does not help, and the symptom is `warning: ignoring untrusted substituter` (and `ignoring the client-specified setting 'trusted-public-keys'`) on every `nix` call. In that case, add `extra-trusted-substituters` and `extra-trusted-public-keys` to the daemon configuration and restart the daemon; the exact values and per-platform steps are in the rolling [`cache` Release notes](https://github.com/sonesuke/okfq/releases/tag/cache).
 
 ## Development
 

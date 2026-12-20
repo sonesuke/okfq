@@ -1,11 +1,6 @@
 {
   description = "okfq CLI package and development environment";
 
-  nixConfig = {
-    extra-substituters = [ "https://github.com/sonesuke/okfq/releases/download/cache/" ];
-    extra-trusted-public-keys = [ "okfq-1:CIOttg5xfrFK9KdYg2nTh6Ag/wpZuNwZkq2kVxBNvmg=" ];
-  };
-
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
   };
@@ -25,26 +20,51 @@
       packages = forAllSystems (
         pkgs:
         let
-          okfq = pkgs.rustPlatform.buildRustPackage {
-            pname = cargoToml.package.name;
-            version = cargoToml.package.version;
-            src = ./.;
-            cargoLock.lockFile = ./Cargo.lock;
-            nativeBuildInputs = [ pkgs.pkg-config ];
-            buildInputs = [ pkgs.zstd ];
-            doCheck = true;
-            meta = {
-              description = "CLI for querying and validating Open Knowledge Format (OKF) bundles";
-              homepage = "https://github.com/sonesuke/okfq";
-              license = pkgs.lib.licenses.mit;
-              mainProgram = "okfq";
-              platforms = systems;
+          mkOkfq =
+            {
+              lib,
+              rustPlatform,
+              pkg-config,
+              zstd,
+            }:
+            rustPlatform.buildRustPackage {
+              pname = cargoToml.package.name;
+              version = cargoToml.package.version;
+              src = ./.;
+              cargoLock.lockFile = ./Cargo.lock;
+              nativeBuildInputs = [ pkg-config ];
+              buildInputs = [ zstd ];
+              doCheck = true;
+              meta = {
+                description = "CLI for querying and validating Open Knowledge Format (OKF) bundles";
+                homepage = "https://github.com/sonesuke/okfq";
+                license = lib.licenses.mit;
+                mainProgram = "okfq";
+                platforms = systems;
+              };
             };
-          };
+          okfq = pkgs.callPackage mkOkfq { };
         in
         {
           inherit okfq;
           default = okfq;
+        }
+        # Self-contained binary for the release archives, which the nixpkgs branch installs unchanged.
+        // {
+          okfq-release =
+            if pkgs.stdenv.hostPlatform.isLinux then
+              # Statically linked musl binary, zstd included.
+              pkgs.pkgsStatic.callPackage mkOkfq { }
+            else
+              # Static zstd; libiconv rewritten to the macOS system library, then re-signed ad hoc.
+              (pkgs.callPackage mkOkfq { zstd = pkgs.zstd.override { static = true; }; }).overrideAttrs (old: {
+                nativeBuildInputs = old.nativeBuildInputs ++ [ pkgs.darwin.autoSignDarwinBinariesHook ];
+                preFixup = ''
+                  for lib in $(otool -L "$out/bin/okfq" | awk '/libiconv/ { print $1 }'); do
+                    install_name_tool -change "$lib" /usr/lib/libiconv.2.dylib "$out/bin/okfq"
+                  done
+                '';
+              });
         }
       );
 
