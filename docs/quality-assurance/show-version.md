@@ -1,6 +1,6 @@
 ---
 type: Quality Assurance
-title: show-version
+title: Show Installed Version of okfq
 description: Quality assurance for use-cases/show-version.md, pairing ranked specification checks with a planned persona trial for Show Installed Version of okfq.
 tags:
   - okfq
@@ -8,7 +8,7 @@ tags:
   - version
 ---
 
-# show-version
+# Show Installed Version of okfq
 
 ## Target
 
@@ -20,16 +20,16 @@ tags:
 
 Each row covers one scenario as a whole against its starting state, steps, and expected ending state (`exit status`, `standard output`, and `standard error`). Each scenario is counted once using the highest available ranked method (`e2e (CI)` > `e2e (AI)` > `e2e (human)` > `unit (CI)`).
 
-| Scenario                                                                                                | Method   | Status    | Check                                                                                                           |
-| ------------------------------------------------------------------------------------------------------- | -------- | --------- | --------------------------------------------------------------------------------------------------------------- |
-| Display the installed version with `okfq version`                                                       | e2e (CI) | automated | `version_forms_emit_identical_single_line_matching_cargo_toml_exit_0_and_empty_stderr` (`tests/version_cli.rs`) |
-| Display the installed version with `okfq --version`                                                     | e2e (CI) | automated | `version_forms_emit_identical_single_line_matching_cargo_toml_exit_0_and_empty_stderr` (`tests/version_cli.rs`) |
-| Display the installed version with `okfq -V` from an unresolvable current working directory             | e2e (CI) | automated | `version_succeeds_and_matches_existing_directory_under_unresolvable_cwd` (`tests/version_cli.rs`)               |
-| Display `version` subcommand help with `okfq version --help`                                            | e2e (CI) | automated | `version_help_flags_match_okfq_help_version_byte_for_byte` (`tests/version_cli.rs`)                             |
-| Display `version` subcommand help with `okfq version -h` from an unresolvable current working directory | e2e (CI) | automated | `version_succeeds_and_matches_existing_directory_under_unresolvable_cwd` (`tests/version_cli.rs`)               |
-| Reject unexpected arguments on a version invocation                                                     | e2e (CI) | automated | `invalid_version_arguments_and_flags_exit_2_with_diagnostic_and_empty_stdout` (`tests/version_cli.rs`)          |
-| Reject unexpected arguments from an unresolvable current working directory                              | e2e (CI) | automated | `version_succeeds_and_matches_existing_directory_under_unresolvable_cwd` (`tests/version_cli.rs`)               |
-| Repeat a `version` invocation                                                                           | e2e (CI) | automated | `repeated_invocations_produce_byte_for_byte_identical_output` (`tests/version_cli.rs`)                          |
+| Scenario                                                                                                | Method     | Status    | Check                                                                                                           |
+| ------------------------------------------------------------------------------------------------------- | ---------- | --------- | --------------------------------------------------------------------------------------------------------------- |
+| Display the installed version with `okfq version`                                                       | `e2e (CI)` | automated | `version_forms_emit_identical_single_line_matching_cargo_toml_exit_0_and_empty_stderr` (`tests/version_cli.rs`) |
+| Display the installed version with `okfq --version`                                                     | `e2e (CI)` | automated | `version_forms_emit_identical_single_line_matching_cargo_toml_exit_0_and_empty_stderr` (`tests/version_cli.rs`) |
+| Display the installed version with `okfq -V` from an unresolvable current working directory             | `e2e (CI)` | automated | `version_succeeds_and_matches_existing_directory_under_unresolvable_cwd` (`tests/version_cli.rs`)               |
+| Display `version` subcommand help with `okfq version --help`                                            | `e2e (CI)` | automated | `version_help_flags_match_okfq_help_version_byte_for_byte` (`tests/version_cli.rs`)                             |
+| Display `version` subcommand help with `okfq version -h` from an unresolvable current working directory | `e2e (CI)` | automated | `version_succeeds_and_matches_existing_directory_under_unresolvable_cwd` (`tests/version_cli.rs`)               |
+| Reject unexpected arguments on a version invocation                                                     | `e2e (CI)` | automated | `invalid_version_arguments_and_flags_exit_2_with_diagnostic_and_empty_stdout` (`tests/version_cli.rs`)          |
+| Reject unexpected arguments from an unresolvable current working directory                              | `e2e (CI)` | automated | `version_succeeds_and_matches_existing_directory_under_unresolvable_cwd` (`tests/version_cli.rs`)               |
+| Repeat a `version` invocation                                                                           | `e2e (CI)` | automated | `repeated_invocations_produce_byte_for_byte_identical_output` (`tests/version_cli.rs`)                          |
 
 ### Persona trial
 
