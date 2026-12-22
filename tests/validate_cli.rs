@@ -3655,14 +3655,15 @@ fn json_error_object_on_exit_2_for_unresolvable_cwd_and_unreadable_root() {
     );
 }
 
-/// `JSON error object` for an unreadable `.md` file and an unreadable `.schema/` directory
-/// (filesystem I/O failures, Unix, permission-gated), with `--bundle <path>` and `--bundle`
+/// `JSON error object` for an unreadable `.md` file, an unreadable `.schema/` directory and an
+/// unreadable `.schema/*.json` file (filesystem I/O failures, Unix, permission-gated), with `--bundle <path>` and `--bundle`
 /// omitted, never suppressed by `--quiet`. Nearest runs:
 /// `unreadable_bundle_root_file_and_inaccessible_cwd_exit_2` (unreadable `.md`) and the second block
-/// of `schema_io_failures_and_broken_stdout_exit_2_naming_failing_paths` (unreadable `.schema/`).
+/// of `schema_io_failures_and_broken_stdout_exit_2_naming_failing_paths` (unreadable `.schema/` and
+/// unreadable `.schema/*.json`).
 #[cfg(unix)]
 #[test]
-fn json_error_object_on_exit_2_for_unreadable_markdown_file_and_unreadable_schema_directory() {
+fn json_error_object_on_exit_2_for_unreadable_markdown_schema_directory_and_schema_file() {
     if !permission_bits_are_enforced() {
         return;
     }
@@ -3721,6 +3722,35 @@ fn json_error_object_on_exit_2_for_unreadable_markdown_file_and_unreadable_schem
                 .as_str()
                 .expect("message")
                 .contains(".schema")
+        );
+    }
+
+    // Unreadable `.schema/*.json` file.
+    {
+        let temp = TempDir::new("validate-json-unreadable-schema-file");
+        let bundle_dir = temp.child("docs");
+        let locked_schema = bundle_dir.join(".schema/locked.json");
+        write_file(&bundle_dir.join("index.md"), "# Bundle\n");
+        write_file(&locked_schema, r#"{"x-okf-type":"Metric"}"#);
+        let _guard = UnreadableGuard::new(locked_schema.clone(), 0o600);
+        let locked_str = locked_schema.display().to_string();
+
+        let explicit = run_validate_with(&bundle_dir, &["--format", "json", "--quiet"]);
+        let value = json_error(&explicit, "file_unreadable", Some(&locked_str));
+        assert!(
+            value["error"]["message"]
+                .as_str()
+                .expect("message")
+                .contains("locked.json")
+        );
+
+        let omitted = run_okfq(["validate", "--format=json"], Some(&bundle_dir));
+        let value = json_error(&omitted, "file_unreadable", None);
+        assert!(
+            value["error"]["message"]
+                .as_str()
+                .expect("message")
+                .contains("locked.json")
         );
     }
 }
