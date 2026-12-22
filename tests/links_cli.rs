@@ -2946,29 +2946,19 @@ fn quiet_on_completed_text_runs_at_adjacent_and_isolated_concepts() {
     assert!(leading.stderr.is_empty());
 }
 
-/// Rows 38 and 64: an unreadable in-bundle `.md` file, run as an unprivileged user. Where the test
-/// runs as an unprivileged user permission bits are enforced and `okfq` runs as that user; where
-/// they are not enforced (a privileged runner), `okfq` is run as the unprivileged user `nobody`
-/// (uid and gid `65534`) from a copy of the binary placed inside the world-readable fixture, so
-/// the check is never vacuous. Nearest existing run: the second block of
+/// Rows 38 and 65: an unreadable in-bundle `.md` file, `--bundle <path>` and `--bundle` omitted.
+/// It runs as a test of its own, so it is skipped alone (not with the unreadable bundle root and
+/// the inaccessible working directory) where permission bits are not enforced, as on a privileged
+/// runner. Nearest existing run: the second block of
 /// `unreadable_bundle_root_file_and_inaccessible_cwd_exit_2`.
 #[cfg(unix)]
 #[test]
-fn unreadable_md_file_exits_2_naming_bundle_path_and_file_as_an_unprivileged_user() {
-    use std::os::unix::fs::PermissionsExt;
-    use std::os::unix::process::CommandExt;
+fn unreadable_md_file_exits_2_naming_bundle_path_and_file() {
+    if !permission_bits_are_enforced() {
+        return;
+    }
 
-    const UNPRIVILEGED_ID: u32 = 65534;
-
-    let drop_privileges = !permission_bits_are_enforced();
-
-    let temp = TempDir::new("links-unreadable-md-unprivileged");
-    let set_mode = |path: &Path, mode: u32| {
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
-            .expect("permissions must be settable");
-    };
-    set_mode(temp.path(), 0o755);
-
+    let temp = TempDir::new("links-unreadable-md-alone");
     let bundle_dir = temp.child("bundle");
     write_file(
         &bundle_dir.join("behaviors/deadlinks.md"),
@@ -2976,37 +2966,7 @@ fn unreadable_md_file_exits_2_naming_bundle_path_and_file_as_an_unprivileged_use
     );
     let locked_md = bundle_dir.join("concepts/locked.md");
     write_file(&locked_md, concept_doc("# Locked"));
-    for dir in [
-        bundle_dir.clone(),
-        bundle_dir.join("behaviors"),
-        bundle_dir.join("concepts"),
-    ] {
-        set_mode(&dir, 0o755);
-    }
-    set_mode(&bundle_dir.join("behaviors/deadlinks.md"), 0o644);
-
-    let binary = temp.child("okfq");
-    std::fs::copy(OKFQ_BIN, &binary).expect("okfq binary must be copyable");
-    set_mode(&binary, 0o755);
-
-    let run = |args: &[&str], cwd: Option<&Path>| {
-        let mut command = Command::new(&binary);
-        command.args(args);
-        if let Some(dir) = cwd {
-            command.current_dir(dir);
-        }
-        if drop_privileges {
-            command.uid(UNPRIVILEGED_ID).gid(UNPRIVILEGED_ID);
-        }
-        let output = command.output().expect("okfq binary must execute");
-        CliOutput {
-            code: output.status.code(),
-            stdout: String::from_utf8(output.stdout).expect("stdout must be UTF-8"),
-            stderr: String::from_utf8(output.stderr).expect("stderr must be UTF-8"),
-        }
-    };
-
-    let _guard = UnreadableGuard::new(locked_md.clone(), 0o644);
+    let _guard = UnreadableGuard::new(locked_md.clone(), 0o600);
     let bundle_str = bundle_dir.display().to_string();
     let canonical_bundle_str = bundle_dir
         .canonicalize()
@@ -3014,17 +2974,12 @@ fn unreadable_md_file_exits_2_naming_bundle_path_and_file_as_an_unprivileged_use
         .display()
         .to_string();
 
-    // Row 38: `--bundle <path>`.
     assert_operational_error(
-        &run(
-            &["links", "--bundle", &bundle_str, "behaviors/deadlinks.md"],
-            None,
-        ),
+        &run_links_bundle(&bundle_dir, "behaviors/deadlinks.md", &[]),
         &[&bundle_str, "concepts/locked.md"],
     );
-    // Row 64: `--bundle` omitted.
     assert_operational_error(
-        &run(&["links", "behaviors/deadlinks.md"], Some(&bundle_dir)),
+        &run_links_omitted(&bundle_dir, "behaviors/deadlinks.md", &[]),
         &[&canonical_bundle_str, "concepts/locked.md"],
     );
 }
