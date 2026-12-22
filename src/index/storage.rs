@@ -164,8 +164,8 @@ impl IndexDirectory {
     }
 
     /// Reads and validates persisted [`IndexMetadata`] from this index directory strictly
-    /// read-only, without creating directories, loading Tantivy segments, or initializing the
-    /// Vaporetto model.
+    /// read-only, without creating directories, loading Tantivy segments, or initializing search
+    /// tokenizers.
     ///
     /// Returns `Ok(None)` when the per-bundle index directory does not exist or contains no
     /// index yet.
@@ -213,7 +213,7 @@ impl IndexDirectory {
     }
 
     /// Opens an existing Tantivy search index in this directory strictly read-only reusing
-    /// caller-supplied `tokenizers` (avoiding repeated Vaporetto model loading without global
+    /// caller-supplied `tokenizers` (avoiding repeated analyzer construction without global
     /// mutable state).
     ///
     /// Returns `Ok(None)` when the per-bundle index directory does not exist or contains no
@@ -290,8 +290,7 @@ impl IndexDirectory {
     }
 
     /// Creates or replaces the per-bundle Tantivy index for `documents` reusing caller-supplied
-    /// `tokenizers` (avoiding repeated Vaporetto model initialization without global mutable
-    /// state).
+    /// `tokenizers` (avoiding repeated analyzer construction without global mutable state).
     ///
     /// Never creates, modifies, or deletes any file or directory under `&BundleRoot`.
     ///
@@ -453,8 +452,8 @@ impl IndexDirectory {
     }
 
     /// Opens or automatically builds/rebuilds this per-bundle search index like
-    /// [`Self::open_or_build`], reusing caller-supplied `tokenizers` so the Vaporetto model is not
-    /// loaded repeatedly.
+    /// [`Self::open_or_build`], reusing caller-supplied `tokenizers` so the analyzers are not
+    /// constructed repeatedly.
     ///
     /// # Errors
     ///

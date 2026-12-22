@@ -1,4 +1,5 @@
-//! Tantivy BM25 search index schema, offline Japanese (`vaporetto`) and English (`en_stem`)
+//! Tantivy BM25 search index schema, offline Japanese (CJK bigram, schema slot `vaporetto`)
+//! and English (`en_stem`)
 //! tokenization, versioned freshness metadata, index construction, strictly read-only BM25
 //! search with snippet selection, and the dedicated per-bundle XDG/platform cache index directory
 //! adapter (`docs/behaviors/build-index.md`, `docs/behaviors/search.md`,

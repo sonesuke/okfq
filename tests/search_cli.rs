@@ -5,7 +5,7 @@
 //! (`REQ-SRCH-01` through `REQ-SRCH-09`) in `docs/use-cases/search-concepts.md`, automatic
 //! per-bundle index building (`built`) and refreshing (`rebuilt`), zero-write up-to-date queries
 //! (`up to date`, including file/mtime preservation and `0o555` index dirs), `--no-index`
-//! strictly read-only opt-out, multilingual Japanese (`vaporetto`) + English (`en_stem`)
+//! strictly read-only opt-out, multilingual Japanese (CJK bigram) + English (`en_stem`)
 //! tokenization, weighted BM25 ranking (`title` 3.0 > ATX headings 2.0 > Markdown body 1.0),
 //! deterministic path tie-breaking, single-line UAX #11 120-column snippet elision and
 //! `description`/`title` fallbacks, `--limit` truncation, corrupt/inaccessible/unwritable
@@ -2866,7 +2866,9 @@ fn search_explain_outputs_tokenization_and_hit_counts_respects_quiet_and_rejecte
         "tokens(ja): 全文|検索\ntokens(en): 全文|検索\nhits(ja): 全文=1|検索=2\nhits(en): 全文=0|検索=0\nokfq search: 2 results (index: built)\n"
     );
 
-    // Compound Japanese query exposes exact `vaporetto` segmentation (`全文|検|索`) vs `en_stem`.
+    // Compound Japanese query uses context-independent CJK bigrams (`全文|文検|検索`) so every
+    // Japanese query token matches concepts containing `全文検索` (`ja-1.md`), while `検索` also
+    // matches `ja-2.md`.
     let compound_ja = run_okfq(
         ["search", "--explain", "--bundle", &bundle_str, "全文検索"],
         None,
@@ -2875,7 +2877,7 @@ fn search_explain_outputs_tokenization_and_hit_counts_respects_quiet_and_rejecte
     assert_eq!(compound_ja.code, Some(0));
     assert_eq!(
         compound_ja.stderr,
-        "tokens(ja): 全文|検|索\ntokens(en): 全文検索\nhits(ja): 全文=1|検=1|索=1\nhits(en): 全文検索=1\nokfq search: 1 results (index: up to date)\n"
+        "tokens(ja): 全文|文検|検索\ntokens(en): 全文検索\nhits(ja): 全文=1|文検=1|検索=2\nhits(en): 全文検索=1\nokfq search: 2 results (index: up to date)\n"
     );
 
     // Stdout and ranking without `--explain` are byte-for-byte identical.
@@ -3133,30 +3135,32 @@ fn bm25_scores_remain_unchanged_against_base_for_fixed_multilingual_bundle() {
     );
     let bundle_str = bundle_dir.display().to_string();
 
-    // Exact BM25 scores verified against base commit `32a8bbd` (pre-#151) for this fixed bundle.
+    // Exact BM25 scores for the fixed multilingual bundle under context-independent Japanese CJK
+    // bigram/unigram tokenization (`ja_cjk_bigram:v1+en_stem:v1`), verifying score invariance
+    // between `--explain` and non-`--explain` runs and `title` > `headings` > `body` ordering.
     let expected_by_query: [(&str, [(&str, f64); 3]); 3] = [
         (
             "quartz",
             [
-                ("z_title.md", 5.884_975),
-                ("m_heading.md", 4.197_1),
-                ("a_body.md", 0.868_914_25),
+                ("z_title.md", 5.385_307_3),
+                ("m_heading.md", 3.941_294_7),
+                ("a_body.md", 0.858_780_1),
             ],
         ),
         (
             "検索",
             [
-                ("z_title.md", 5.884_975),
-                ("m_heading.md", 4.197_1),
-                ("a_body.md", 0.868_914_25),
+                ("z_title.md", 5.385_307_3),
+                ("m_heading.md", 3.941_294_7),
+                ("a_body.md", 0.858_780_1),
             ],
         ),
         (
             "quartz 検索",
             [
-                ("z_title.md", 11.769_95),
-                ("m_heading.md", 8.394_2),
-                ("a_body.md", 1.737_828_5),
+                ("z_title.md", 10.770_615),
+                ("m_heading.md", 7.882_589_3),
+                ("a_body.md", 1.717_560_2),
             ],
         ),
     ];
@@ -3182,4 +3186,240 @@ fn bm25_scores_remain_unchanged_against_base_for_fixed_multilingual_bundle() {
             }
         }
     }
+}
+
+#[test]
+fn japanese_compound_query_matches_all_tokens_highlights_full_term_and_rebuilds_legacy_signature() {
+    let temp = TempDir::new("search-cli-issue-268-ja-compound");
+    let cache = IsolatedCache::new(&temp);
+    let handbook = temp.child("handbook");
+
+    // Reproduces the exact `全文検索では…` example from #268 (together with `第12章`, `2026年`,
+    // and vertical kana repeat marks `〳〵`) alongside a fragment-only concept (`全文` only) and a
+    // single-character-sharing concept (`検証` and `索引`).
+    write_file(
+        &handbook.join("concepts/search-index.md"),
+        "---\ntype: Concept\ntitle: 検索インデックス\n---\n\n検索インデックスは概念を索引化する。全文検索では第12章と2026年と〳〵を扱う。\n",
+    );
+    write_file(
+        &handbook.join("concepts/full-text-only.md"),
+        "---\ntype: Concept\ntitle: 全文の記録\n---\n\n全文だけを含む別の概念で、ほかの語は含まない。\n",
+    );
+    write_file(
+        &handbook.join("concepts/verify-only.md"),
+        "---\ntype: Concept\ntitle: 検証と索引\n---\n\n検証と索引だけを扱う概念。\n",
+    );
+    let handbook_str = handbook.display().to_string();
+
+    // 1. Sub-term query `検索` matches `concepts/search-index.md` and marks both occurrences.
+    let single = run_okfq(
+        ["search", "--explain", "--bundle", &handbook_str, "検索"],
+        None,
+        &cache,
+    );
+    assert_eq!(single.code, Some(0));
+    let single_hits = parse_result_lines(&single.stdout);
+    assert_eq!(single_hits.len(), 1);
+    assert_eq!(single_hits[0].0, "concepts/search-index.md");
+    assert_eq!(
+        single_hits[0].1,
+        "[[検索]]インデックスは概念を索引化する。全文[[検索]]では第12章と2026年と〳〵を扱う。"
+    );
+    assert_eq!(
+        single.stderr,
+        "tokens(ja): 検索\ntokens(en): 検索\nhits(ja): 検索=1\nhits(en): 検索=0\nokfq search: 1 results (index: built)\n"
+    );
+
+    // 2. Compound query `全文検索` matches every Japanese query token with nonzero hits, highlights
+    //    the full `[[全文検索]]` term in the snippet, ranks `concepts/search-index.md` strictly
+    //    above the fragment-only `concepts/full-text-only.md`, and does not match `verify-only.md`.
+    let compound = run_okfq(
+        ["search", "--explain", "--bundle", &handbook_str, "全文検索"],
+        None,
+        &cache,
+    );
+    assert_eq!(compound.code, Some(0));
+    let compound_hits = parse_result_lines(&compound.stdout);
+    assert_eq!(compound_hits.len(), 2);
+    assert_eq!(compound_hits[0].0, "concepts/search-index.md");
+    assert_eq!(
+        compound_hits[0].1,
+        "[[検索]]インデックスは概念を索引化する。[[全文検索]]では第12章と2026年と〳〵を扱う。"
+    );
+    assert_eq!(compound_hits[1].0, "concepts/full-text-only.md");
+    assert_eq!(
+        compound.stderr,
+        "tokens(ja): 全文|文検|検索\ntokens(en): 全文検索\nhits(ja): 全文=2|文検=1|検索=1\nhits(en): 全文検索=0\nokfq search: 2 results (index: up to date)\n"
+    );
+
+    // 3. Single-character verbatim Japanese CJK queries (`検`, vertical kana repeat mark `〳`)
+    //    and complete mixed CJK+number queries (`第12章`, `2026年`) match every emitted token;
+    //    queries splitting a multi-character number mid-run (`第1`, `26年`) reflect the
+    //    documented non-CJK whole-word boundary.
+    let unigram = run_okfq(
+        ["search", "--explain", "--bundle", &handbook_str, "検"],
+        None,
+        &cache,
+    );
+    assert_eq!(unigram.code, Some(0));
+    let unigram_hits = parse_result_lines(&unigram.stdout);
+    assert_eq!(unigram_hits.len(), 2);
+    assert_eq!(
+        unigram.stderr,
+        "tokens(ja): 検\ntokens(en): 検\nhits(ja): 検=2\nhits(en): 検=0\nokfq search: 2 results (index: up to date)\n"
+    );
+
+    let repeat_mark = run_okfq(
+        ["search", "--explain", "--bundle", &handbook_str, "〳"],
+        None,
+        &cache,
+    );
+    assert_eq!(repeat_mark.code, Some(0));
+    let repeat_hits = parse_result_lines(&repeat_mark.stdout);
+    assert_eq!(repeat_hits.len(), 1);
+    assert_eq!(repeat_hits[0].0, "concepts/search-index.md");
+    assert!(repeat_hits[0].1.contains("[[〳]]〵"));
+    assert_eq!(
+        repeat_mark.stderr,
+        "tokens(ja): 〳\ntokens(en): 〳\nhits(ja): 〳=1\nhits(en): 〳=0\nokfq search: 1 results (index: up to date)\n"
+    );
+
+    let full_chapter = run_okfq(
+        ["search", "--explain", "--bundle", &handbook_str, "第12章"],
+        None,
+        &cache,
+    );
+    assert_eq!(full_chapter.code, Some(0));
+    assert_eq!(
+        full_chapter.stderr,
+        "tokens(ja): 第|12|章\ntokens(en): 第12章\nhits(ja): 第=1|12=1|章=1\nhits(en): 第12章=0\nokfq search: 1 results (index: up to date)\n"
+    );
+
+    let full_year = run_okfq(
+        ["search", "--explain", "--bundle", &handbook_str, "2026年"],
+        None,
+        &cache,
+    );
+    assert_eq!(full_year.code, Some(0));
+    assert_eq!(
+        full_year.stderr,
+        "tokens(ja): 2026|年\ntokens(en): 2026年\nhits(ja): 2026=1|年=1\nhits(en): 2026年=0\nokfq search: 1 results (index: up to date)\n"
+    );
+
+    let partial_chapter = run_okfq(
+        ["search", "--explain", "--bundle", &handbook_str, "第1"],
+        None,
+        &cache,
+    );
+    assert_eq!(partial_chapter.code, Some(0));
+    assert_eq!(
+        partial_chapter.stderr,
+        "tokens(ja): 第|1\ntokens(en): 第1\nhits(ja): 第=1|1=0\nhits(en): 第1=0\nokfq search: 1 results (index: up to date)\n"
+    );
+
+    let partial_year = run_okfq(
+        ["search", "--explain", "--bundle", &handbook_str, "26年"],
+        None,
+        &cache,
+    );
+    assert_eq!(partial_year.code, Some(0));
+    assert_eq!(
+        partial_year.stderr,
+        "tokens(ja): 26|年\ntokens(en): 26年\nhits(ja): 26=0|年=1\nhits(en): 26年=0\nokfq search: 1 results (index: up to date)\n"
+    );
+
+    // 3b. Supplementary Japanese CJK ranges via CLI: Kana Extended-B (`𚿰𚿱`, U+1AFF0), CJK
+    //     Unified Ideographs Extension J (`𲎰𲎱`, U+323B0), Kanbun (`㆒㆓`, U+3192), and CJK
+    //     Compatibility Ideographs Supplement (`丽丸`, U+2F800).
+    let ext_bundle = temp.child("cjk-extensions");
+    write_file(
+        &ext_bundle.join("concepts/cjk-ext.md"),
+        "---\ntype: Concept\ntitle: CJK Extensions\n---\n\n\u{1AFF0}\u{1AFF1} \u{323B0}\u{323B1} \u{3192}\u{3193} \u{2F800}\u{2F801}\n",
+    );
+    let ext_bundle_str = ext_bundle.display().to_string();
+    for (idx, (probe, expected_index_state)) in [
+        ("\u{1AFF0}", "built"),
+        ("\u{323B0}", "up to date"),
+        ("\u{3192}", "up to date"),
+        ("\u{2F800}", "up to date"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let out = run_okfq(
+            ["search", "--explain", "--bundle", &ext_bundle_str, probe],
+            None,
+            &cache,
+        );
+        assert_eq!(out.code, Some(0), "probe #{idx} {probe:?}");
+        let hits = parse_result_lines(&out.stdout);
+        assert_eq!(hits.len(), 1, "probe #{idx} {probe:?}");
+        assert_eq!(hits[0].0, "concepts/cjk-ext.md");
+        assert!(
+            hits[0].1.contains(&format!("[[{probe}]]")),
+            "expected marked snippet to highlight {probe:?}, got {:?}",
+            hits[0].1
+        );
+        assert_eq!(
+            out.stderr,
+            format!(
+                "tokens(ja): {probe}\ntokens(en): {probe}\nhits(ja): {probe}=1\nhits(en): {probe}=0\nokfq search: 1 results (index: {expected_index_state})\n"
+            ),
+            "probe #{idx} {probe:?}"
+        );
+    }
+
+    // 4. An existing schema-version-2 cache carrying the legacy Vaporetto tokenizer signature is
+    //    rejected under `--no-index` (exit 2) and automatically rebuilt in default mode with the
+    //    updated `ja_cjk_bigram:v1+en_stem:v1` signature.
+    let idx_dir = cache.expected_index_dir(&handbook);
+    let meta_path = idx_dir.join(INDEX_METADATA_FILENAME);
+    let mut meta_val: serde_json::Value =
+        serde_json::from_slice(&fs::read(&meta_path).expect("read meta")).expect("parse meta");
+    assert_eq!(meta_val["schema_version"], 2);
+    assert_eq!(
+        meta_val["tokenizer_signature"],
+        "ja_cjk_bigram:v1+en_stem:v1"
+    );
+    meta_val["tokenizer_signature"] =
+        serde_json::Value::String("vaporetto:bccwj-suw_c1.0+en_stem:v1".to_owned());
+    let mut legacy_bytes = serde_json::to_vec(&meta_val).expect("serialize legacy meta");
+    legacy_bytes.push(b'\n');
+    fs::write(&meta_path, legacy_bytes).expect("write legacy meta");
+
+    let no_idx_legacy = run_okfq(
+        [
+            "search",
+            "--no-index",
+            "--bundle",
+            &handbook_str,
+            "全文検索",
+        ],
+        None,
+        &cache,
+    );
+    assert_operational_error(
+        &no_idx_legacy,
+        &[&idx_dir.display().to_string(), "incompatible"],
+    );
+
+    let rebuilt = run_okfq(
+        ["search", "--explain", "--bundle", &handbook_str, "全文検索"],
+        None,
+        &cache,
+    );
+    assert_eq!(rebuilt.code, Some(0));
+    assert_eq!(rebuilt.stdout, compound.stdout);
+    assert_eq!(
+        rebuilt.stderr,
+        "tokens(ja): 全文|文検|検索\ntokens(en): 全文検索\nhits(ja): 全文=2|文検=1|検索=1\nhits(en): 全文検索=0\nokfq search: 2 results (index: rebuilt)\n"
+    );
+    let rebuilt_meta: serde_json::Value =
+        serde_json::from_slice(&fs::read(&meta_path).expect("read rebuilt meta"))
+            .expect("parse rebuilt meta");
+    assert_eq!(rebuilt_meta["schema_version"], 2);
+    assert_eq!(
+        rebuilt_meta["tokenizer_signature"],
+        "ja_cjk_bigram:v1+en_stem:v1"
+    );
 }

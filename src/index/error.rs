@@ -77,7 +77,8 @@ pub enum IndexError {
         /// Underlying I/O error when canonicalizing a symbolic link failed.
         source: Option<io::Error>,
     },
-    /// Initializing the embedded Japanese (`vaporetto`) or English (`en_stem`) tokenizer failed.
+    /// Initializing the Japanese (schema slot `"vaporetto"`) or English (`"en_stem"`) tokenizer
+    /// failed.
     TokenizerInit {
         /// Registered tokenizer identifier that failed to initialize (`"vaporetto"` or
         /// `"en_stem"`).

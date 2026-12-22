@@ -439,7 +439,7 @@ fn subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands() {
                 "okfq index: <K> indexes",
                 "okfq index: <R> removed",
                 "okfq index: <P> pruned, <K> kept",
-                "vaporetto",
+                "CJK bigram",
                 "en_stem",
                 "cache directory",
                 "-h, --help",

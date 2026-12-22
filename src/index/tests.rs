@@ -150,7 +150,7 @@ fn schema_fields_and_offline_tokenizers_register_cleanly() {
     assert!(err.is_rebuildable());
 
     // Offline tokenizer registration and tokenization behavior.
-    let tokenizers = SearchTokenizers::new().expect("embedded vaporetto + en_stem load offline");
+    let tokenizers = SearchTokenizers::new().expect("offline Japanese bigram + en_stem init");
     let ram_index = Index::create_in_ram(schema.clone());
     tokenizers.register_on(&ram_index);
     assert!(
@@ -161,9 +161,24 @@ fn schema_fields_and_offline_tokenizers_register_cleanly() {
     );
     assert!(ram_index.tokenizers().get(ENGLISH_TOKENIZER_NAME).is_some());
 
-    // Japanese compound segmentation + space/punctuation/NUL handling.
+    // Context-independent Japanese CJK bigram/unigram + space/punctuation/NUL handling.
     let ja_compound = tokenizers.tokenize_terms(SearchLanguage::Japanese, "東京特許許可局");
-    assert_eq!(ja_compound, vec!["東京", "特許", "許可", "局"]);
+    assert_eq!(
+        ja_compound,
+        vec!["東京", "京特", "特許", "許許", "許可", "可局"]
+    );
+    assert_eq!(
+        tokenizers.tokenize_terms(SearchLanguage::Japanese, "全文検索"),
+        vec!["全文", "文検", "検索"]
+    );
+    assert_eq!(
+        tokenizers.tokenize_terms(SearchLanguage::Japanese, "局"),
+        vec!["局"]
+    );
+    assert_eq!(
+        tokenizers.tokenize_terms(SearchLanguage::Japanese, "BM25検索"),
+        vec!["bm25", "検索"]
+    );
 
     let ja_mixed = tokenizers.tokenize_terms(SearchLanguage::Japanese, "検索 engine tables");
     assert_eq!(ja_mixed, vec!["検索", "engine", "tables"]);
@@ -239,11 +254,15 @@ fn japanese_english_stemming_and_mixed_language_queries_match_accurately() {
     assert!(en_paths.contains(&"en/tables.md"));
     assert!(en_paths.contains(&"mixed/hybrid.md"));
 
-    // Mixed-language query matches all three concepts and ranks the hybrid concept above
-    // single-language body matches.
+    // Mixed-language query matches all three concepts: `ja/search.md` matches `検索` in its
+    // `title: 全文検索` (weight 3.0) and body, outranking `mixed/hybrid.md` (heading `検索` +
+    // body `table`), which outranks `en/tables.md` (body `table` only).
     let mixed_hits = index.search("検索 tables", 10).expect("search mixed");
-    assert_eq!(mixed_hits.len(), 3);
-    assert_eq!(mixed_hits[0].path, "mixed/hybrid.md");
+    let mixed_paths: Vec<&str> = mixed_hits.iter().map(|h| h.path.as_str()).collect();
+    assert_eq!(
+        mixed_paths,
+        vec!["ja/search.md", "mixed/hybrid.md", "en/tables.md"]
+    );
 
     // Frontmatter `tags` and `description` are never indexed.
     let tag_hits = index
@@ -1708,7 +1727,7 @@ fn search_populates_marked_snippets_field_matches_and_explain_query() {
 
     // 4. `explain_query` reports deduplicated Japanese & English tokens with distinct-concept
     //    hit counts across all three indexed fields (a concept matching in title + heading + body
-    //    counts once, not three times), surfacing exact `vaporetto` compound segmentation.
+    //    counts once, not three times), surfacing context-independent CJK bigram tokenization.
     assert_eq!(
         index.explain_query("全文 検索").expect("explain ja spaced"),
         QueryExplanation {
@@ -1745,11 +1764,11 @@ fn search_populates_marked_snippets_field_matches_and_explain_query() {
                     hits: 1,
                 },
                 TokenHitCount {
-                    token: "検".to_owned(),
+                    token: "文検".to_owned(),
                     hits: 1,
                 },
                 TokenHitCount {
-                    token: "索".to_owned(),
+                    token: "検索".to_owned(),
                     hits: 1,
                 },
             ],
@@ -1813,5 +1832,219 @@ fn search_populates_marked_snippets_field_matches_and_explain_query() {
             japanese: Vec::new(),
             english: Vec::new(),
         }
+    );
+}
+
+#[test]
+fn japanese_verbatim_substrings_match_all_tokens_rank_compounds_and_rebuild_legacy_signature() {
+    let tokenizers = SearchTokenizers::new().expect("init tokenizers");
+
+    let docs = vec![
+        doc_from_markdown(
+            "concepts/search-index.md",
+            "---\ntype: Concept\ntitle: 検索インデックス\n---\n\n検索インデックスは概念を索引化する。全文検索では第12章と2026年と〳〵を扱う。図書館長やデータ構造論、BM25検索、多くの人々、期待値を調べる。\n",
+            None,
+        ),
+        doc_from_markdown(
+            "concepts/fragment-only.md",
+            "---\ntype: Concept\ntitle: 全文の記録\n---\n\n全文だけを含む別の概念で、ほかの語は含まない。\n",
+            None,
+        ),
+        doc_from_markdown(
+            "concepts/verify-only.md",
+            "---\ntype: Concept\ntitle: 検証と索引\n---\n\n検証と索引だけを扱う概念。\n",
+            None,
+        ),
+    ];
+
+    let index = build_index_in_ram(&docs, &tokenizers).expect("build ram index");
+
+    // Issue #268 verbatim example: every Japanese query token matches `concepts/search-index.md`
+    // and the full compound highlights `[[全文検索]]` while outranking the fragment-only concept.
+    let compound_explain = index.explain_query("全文検索").expect("explain 全文検索");
+    assert_eq!(
+        compound_explain.japanese,
+        vec![
+            TokenHitCount {
+                token: "全文".to_owned(),
+                hits: 2,
+            },
+            TokenHitCount {
+                token: "文検".to_owned(),
+                hits: 1,
+            },
+            TokenHitCount {
+                token: "検索".to_owned(),
+                hits: 1,
+            },
+        ]
+    );
+    let compound_hits = index.search("全文検索", 10).expect("search 全文検索");
+    let compound_paths: Vec<&str> = compound_hits.iter().map(|h| h.path.as_str()).collect();
+    assert_eq!(
+        compound_paths,
+        vec!["concepts/search-index.md", "concepts/fragment-only.md"]
+    );
+    assert!(compound_hits[0].score > compound_hits[1].score);
+    assert!(compound_hits[0].marked_snippet.contains("[[全文検索]]"));
+    assert!(compound_hits[0].marked_snippet.contains("[[検索]]"));
+
+    // Every verbatim Japanese CJK substring (1-char, 2-char, 3-char, 4-char, katakana, hiragana,
+    // kanji+okurigana, iteration/repeat marks including `〳`/`〳〵`, and queries whose non-CJK runs
+    // align with complete runs such as `第12章`, `2026年`, `BM25検索`) yields nonzero hits for every
+    // emitted `tokens(ja)` token.
+    for verbatim_query in [
+        "検",
+        "値",
+        "〳",
+        "〳〵",
+        "検索",
+        "全文",
+        "図書館",
+        "全文検索",
+        "全文検索では",
+        "第12章",
+        "2026年",
+        "インデックス",
+        "データ",
+        "データ構造論",
+        "調べる",
+        "人々",
+        "BM25検索",
+    ] {
+        let explanation = index
+            .explain_query(verbatim_query)
+            .expect("explain verbatim query");
+        assert!(
+            !explanation.japanese.is_empty(),
+            "expected Japanese tokens for {verbatim_query:?}"
+        );
+        for entry in &explanation.japanese {
+            assert!(
+                entry.hits >= 1,
+                "verbatim query {verbatim_query:?} produced zero-hit token {entry:?}"
+            );
+        }
+        let hits = index.search(verbatim_query, 10).expect("search verbatim");
+        assert!(
+            hits.iter().any(|h| h.path == "concepts/search-index.md"),
+            "expected concepts/search-index.md to match verbatim query {verbatim_query:?}"
+        );
+    }
+
+    // Documented non-CJK whole-word boundary: queries that split a multi-character number mid-run
+    // (`第1` inside `第12章`, `26年` inside `2026年`) match their Japanese CJK token (`第`, `年`)
+    // while the partial non-CJK token (`1`, `26`) does not match the longer whole-word token
+    // (`12`, `2026`).
+    assert_eq!(
+        index.explain_query("第1").expect("explain 第1").japanese,
+        vec![
+            TokenHitCount {
+                token: "第".to_owned(),
+                hits: 1,
+            },
+            TokenHitCount {
+                token: "1".to_owned(),
+                hits: 0,
+            },
+        ]
+    );
+    assert_eq!(
+        index.explain_query("26年").expect("explain 26年").japanese,
+        vec![
+            TokenHitCount {
+                token: "26".to_owned(),
+                hits: 0,
+            },
+            TokenHitCount {
+                token: "年".to_owned(),
+                hits: 1,
+            },
+        ]
+    );
+
+    // Supplementary Japanese CJK ranges: Kana Extended-B (`U+1AFF0`..`U+1AFF1`), CJK Unified
+    // Ideographs Extension J (`U+323B0`..`U+323B1`), Kanbun (`U+3192`..`U+3193`), and CJK
+    // Compatibility Ideographs Supplement (`U+2F800`..`U+2F801`) match single-character and
+    // bigram verbatim queries inside multi-character runs.
+    let ext_docs = vec![doc_from_markdown(
+        "concepts/cjk-extensions.md",
+        "---\ntype: Concept\ntitle: CJK Extensions\n---\n\n\u{1AFF0}\u{1AFF1}と\u{323B0}\u{323B1}と\u{3192}\u{3193}と\u{2F800}\u{2F801}。\n",
+        None,
+    )];
+    let ext_index = build_index_in_ram(&ext_docs, &tokenizers).expect("build ext ram index");
+    for ext_query in [
+        "\u{1AFF0}",
+        "\u{1AFF0}\u{1AFF1}",
+        "\u{323B0}",
+        "\u{323B0}\u{323B1}",
+        "\u{3192}",
+        "\u{3192}\u{3193}",
+        "\u{2F800}",
+        "\u{2F800}\u{2F801}",
+    ] {
+        let explanation = ext_index
+            .explain_query(ext_query)
+            .expect("explain extended CJK query");
+        assert_eq!(
+            explanation.japanese,
+            vec![TokenHitCount {
+                token: ext_query.to_owned(),
+                hits: 1,
+            }],
+            "expected nonzero hit for extended CJK query {ext_query:?}"
+        );
+        let hits = ext_index
+            .search(ext_query, 10)
+            .expect("search extended CJK query");
+        assert_eq!(hits.len(), 1, "expected 1 hit for {ext_query:?}");
+        assert_eq!(hits[0].path, "concepts/cjk-extensions.md");
+    }
+
+    // Legacy schema-v2 metadata with the prior Vaporetto tokenizer signature is treated as stale
+    // (`TokenizerMismatch`) and automatically rebuilt while keeping `INDEX_SCHEMA_VERSION == 2`.
+    let temp = TestTempDir::new("legacy-tokenizer-rebuild");
+    let bundle_dir = temp.path().join("bundle");
+    fs::create_dir_all(&bundle_dir).expect("create bundle dir");
+    let cache_root = temp.path().join("cache");
+    let root = BundleRoot::new(&bundle_dir).expect("bundle root");
+    let idx_dir = IndexDirectory::new_in(&cache_root, &root).expect("index dir");
+    let built_meta = idx_dir
+        .build_with_tokenizers(&docs, &tokenizers)
+        .expect("build initial index");
+    assert_eq!(built_meta.schema_version, 2);
+    assert_eq!(built_meta.tokenizer_signature, CURRENT_TOKENIZER_SIGNATURE);
+
+    let legacy_meta = IndexMetadata {
+        tokenizer_signature: "vaporetto:bccwj-suw_c1.0+en_stem:v1".to_owned(),
+        ..built_meta.clone()
+    };
+    assert_eq!(
+        compare_freshness(&legacy_meta, &docs),
+        IndexFreshness::Stale(StaleReason::TokenizerMismatch {
+            expected: CURRENT_TOKENIZER_SIGNATURE.to_owned(),
+            found: "vaporetto:bccwj-suw_c1.0+en_stem:v1".to_owned(),
+        })
+    );
+    let legacy_bytes = legacy_meta
+        .to_json_bytes(idx_dir.path())
+        .expect("encode legacy meta");
+    fs::write(idx_dir.path().join(INDEX_METADATA_FILENAME), legacy_bytes)
+        .expect("write legacy meta");
+
+    let open_err = idx_dir
+        .open_with_tokenizers(&tokenizers)
+        .expect_err("open rejects legacy tokenizer signature");
+    assert!(matches!(open_err, IndexError::IncompatibleSchema { .. }));
+    assert!(open_err.is_rebuildable());
+
+    let (rebuilt_index, state) = idx_dir
+        .open_or_build_with_tokenizers(&docs, &tokenizers)
+        .expect("auto-rebuild from legacy tokenizer signature");
+    assert_eq!(state, IndexState::Rebuilt);
+    assert_eq!(rebuilt_index.metadata().schema_version, 2);
+    assert_eq!(
+        rebuilt_index.metadata().tokenizer_signature,
+        CURRENT_TOKENIZER_SIGNATURE
     );
 }

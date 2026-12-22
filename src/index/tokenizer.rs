@@ -1,48 +1,53 @@
-//! Offline Japanese (`vaporetto`) and English (`en_stem`) Tantivy tokenizers
-//! (`docs/behaviors/build-index.md`, `docs/behaviors/search.md`).
+//! Offline context-independent Japanese CJK character-bigram/unigram and English (`en_stem`)
+//! Tantivy tokenizers (`docs/behaviors/build-index.md`, `docs/behaviors/search.md`).
 //!
-//! Embeds the dual-licensed MIT / Apache-2.0 `bccwj-suw_c1.0.model.zst` Vaporetto model directly
-//! into the crate so index construction and search require zero network access or external model
-//! files.
+//! Japanese fields use a context-independent tokenizer registered under
+//! [`JAPANESE_TOKENIZER_NAME`] (`"vaporetto"`): contiguous Japanese CJK alphanumeric runs
+//! (alphanumeric characters in CJK Symbols and Punctuation `U+3005..=U+303F`, Hiragana
+//! `U+3040..=U+309F`, Katakana `U+30A0..=U+30FF`, Kanbun `U+3190..=U+319F`, Katakana Phonetic
+//! Extensions `U+31F0..=U+31FF`, CJK Unified Ideographs Extension A `U+3400..=U+4DBF`, CJK
+//! Unified Ideographs `U+4E00..=U+9FFF`, CJK Compatibility Ideographs `U+F900..=U+FAFF`,
+//! Halfwidth Katakana `U+FF66..=U+FF9F`, Kana Extended-B `U+1AFF0..=U+1AFFF`, Kana Supplement /
+//! Extended-A / Small Kana Extension `U+1B000..=U+1B16F`, and the Supplementary and Tertiary
+//! Ideographic Planes `U+20000..=U+3FFFF`, covering CJK Unified Ideographs Extensions B–J and
+//! CJK Compatibility Ideographs Supplement) emit overlapping character bigrams and
+//! single-character unigrams at index time, and overlapping character bigrams for runs of
+//! length `>= 2` (or a single unigram for length `1`) at query time, while contiguous non-CJK
+//! alphanumeric runs are emitted as lowercased whole words with English stop-word filtering.
+//! Because Japanese CJK token boundaries depend only on each character's class and never on
+//! surrounding context, every emitted Japanese CJK query token matches whenever the query string
+//! occurs verbatim in an indexed field (and non-CJK alphanumeric tokens match when aligned with
+//! complete non-CJK runs in the indexed field).
 
 use std::collections::BTreeSet;
 use std::fmt;
-use std::io::Read;
 
 use tantivy::Index;
 use tantivy::tokenizer::{
     Language, LowerCaser, RemoveLongFilter, SimpleTokenizer, Stemmer, StopWordFilter, TextAnalyzer,
     Token, TokenStream, Tokenizer,
 };
-use vaporetto::Model;
-use vaporetto_tantivy::VaporettoTokenizer;
 
 use crate::core::{
     ENGLISH_TOKENIZER_NAME, JAPANESE_TOKENIZER_NAME, MatchedField, MatchedTermSpan, SearchLanguage,
 };
 use crate::index::error::IndexError;
 
-/// Embedded `daac-tools/vaporetto` v0.7.0 `bccwj-suw_c1.0.model.zst` (MIT OR Apache-2.0).
-const EMBEDDED_VAPORETTO_MODEL_ZST: &[u8] = include_bytes!("models/bccwj-suw_c1.0.model.zst");
-
-/// Vaporetto `wsconst` keeping contiguous digits (`D`), grapheme clusters (`G`), and Roman
-/// characters (`R`) unsplit.
-const VAPORETTO_WSCONST: &str = "DGR";
-
-/// Maximum UTF-8 byte length for a Japanese token (~42 CJK characters).
+/// Maximum UTF-8 byte length for a Japanese-pipeline token (applies to non-CJK runs; CJK bigrams
+/// are at most 8 UTF-8 bytes).
 const JAPANESE_MAX_TOKEN_BYTES: usize = 128;
 
 /// Maximum UTF-8 byte length for an English token (matching Tantivy's `en_stem` default).
 const ENGLISH_MAX_TOKEN_BYTES: usize = 40;
 
-/// Pre-built Japanese (`vaporetto`) and English (`en_stem`) Tantivy [`TextAnalyzer`] pipelines.
+/// Pre-built Japanese (context-independent CJK character-bigram/unigram, registered under
+/// [`JAPANESE_TOKENIZER_NAME`]) and English (`en_stem`) Tantivy [`TextAnalyzer`] pipelines.
 ///
-/// Cloning is inexpensive because the underlying Vaporetto predictor and stop-word set are shared
-/// via `Arc`. Constructing an instance once and passing it to repeated index operations avoids
-/// reloading the embedded model without using global mutable state.
+/// Cloning is inexpensive because the underlying stop-word filter is shared via `Arc`.
 #[derive(Clone)]
 pub struct SearchTokenizers {
-    japanese: TextAnalyzer,
+    japanese_index: TextAnalyzer,
+    japanese_query: TextAnalyzer,
     english: TextAnalyzer,
 }
 
@@ -56,29 +61,26 @@ impl fmt::Debug for SearchTokenizers {
 }
 
 impl SearchTokenizers {
-    /// Decompresses the embedded MIT/Apache-2.0 Vaporetto model offline and builds both the
-    /// Japanese (`"vaporetto"`) and English (`"en_stem"`) Tantivy analyzers.
+    /// Builds both the Japanese (context-independent CJK bigram/unigram, registered under
+    /// [`JAPANESE_TOKENIZER_NAME`]) and English (`"en_stem"`) Tantivy analyzers completely offline.
     ///
     /// # Errors
     ///
-    /// Returns [`IndexError::TokenizerInit`] if decompressing or loading the embedded Vaporetto
-    /// model or constructing either analyzer fails.
+    /// Returns [`IndexError::TokenizerInit`] if constructing either analyzer fails.
     pub fn new() -> Result<Self, IndexError> {
-        let model = load_embedded_vaporetto_model()?;
-        let vaporetto = VaporettoTokenizer::new(model, VAPORETTO_WSCONST).map_err(|err| {
-            IndexError::TokenizerInit {
-                tokenizer: JAPANESE_TOKENIZER_NAME,
-                message: format!("failed to create VaporettoTokenizer: {err}"),
-            }
-        })?;
-
         let stop_words =
             StopWordFilter::new(Language::English).ok_or_else(|| IndexError::TokenizerInit {
                 tokenizer: ENGLISH_TOKENIZER_NAME,
                 message: "English stop-word list is unavailable in tantivy".to_owned(),
             })?;
 
-        let japanese = TextAnalyzer::builder(SafeVaporettoTokenizer::new(vaporetto))
+        let japanese_index = TextAnalyzer::builder(JapaneseBigramTokenizer::for_indexing())
+            .filter(RemoveLongFilter::limit(JAPANESE_MAX_TOKEN_BYTES))
+            .filter(LowerCaser)
+            .filter(stop_words.clone())
+            .build();
+
+        let japanese_query = TextAnalyzer::builder(JapaneseBigramTokenizer::for_query())
             .filter(RemoveLongFilter::limit(JAPANESE_MAX_TOKEN_BYTES))
             .filter(LowerCaser)
             .filter(stop_words.clone())
@@ -91,33 +93,42 @@ impl SearchTokenizers {
             .filter(Stemmer::new(Language::English))
             .build();
 
-        Ok(Self { japanese, english })
+        Ok(Self {
+            japanese_index,
+            japanese_query,
+            english,
+        })
     }
 
-    /// Registers both the Japanese (`"vaporetto"`) and English (`"en_stem"`) analyzers on `index`.
+    /// Registers both the Japanese (indexing bigram+unigram analyzer under
+    /// [`JAPANESE_TOKENIZER_NAME`]) and English (`"en_stem"`) analyzers on `index`.
     pub fn register_on(&self, index: &Index) {
         index
             .tokenizers()
-            .register(JAPANESE_TOKENIZER_NAME, self.japanese.clone());
+            .register(JAPANESE_TOKENIZER_NAME, self.japanese_index.clone());
         index
             .tokenizers()
             .register(ENGLISH_TOKENIZER_NAME, self.english.clone());
     }
 
-    /// Returns a cloned [`TextAnalyzer`] for `language`.
+    /// Returns a cloned indexing [`TextAnalyzer`] for `language` (used for document indexing and
+    /// matching document spans against query terms).
     #[must_use]
     pub fn analyzer(&self, language: SearchLanguage) -> TextAnalyzer {
         match language {
-            SearchLanguage::Japanese => self.japanese.clone(),
+            SearchLanguage::Japanese => self.japanese_index.clone(),
             SearchLanguage::English => self.english.clone(),
         }
     }
 
-    /// Tokenizes `text` using the analyzer for `language`, returning deduplicated normalized
-    /// terms in deterministic order of first appearance.
+    /// Tokenizes query `text` using the query analyzer for `language`, returning deduplicated
+    /// normalized terms in deterministic order of first appearance.
     #[must_use]
     pub fn tokenize_terms(&self, language: SearchLanguage, text: &str) -> Vec<String> {
-        let mut analyzer = self.analyzer(language);
+        let mut analyzer = match language {
+            SearchLanguage::Japanese => self.japanese_query.clone(),
+            SearchLanguage::English => self.english.clone(),
+        };
         let mut stream = analyzer.token_stream(text);
         let mut seen = BTreeSet::new();
         let mut terms = Vec::new();
@@ -130,8 +141,8 @@ impl SearchTokenizers {
         terms
     }
 
-    /// Collects all UTF-8 byte spans in `text` whose normalized tokens match `ja_terms` (under
-    /// `"vaporetto"`) or `en_terms` (under `"en_stem"`), tagged with `field`.
+    /// Collects all UTF-8 byte spans in `text` whose indexed tokens match `ja_terms` (under the
+    /// Japanese bigram/unigram analyzer) or `en_terms` (under `"en_stem"`), tagged with `field`.
     pub(crate) fn collect_matched_spans(
         &self,
         field: MatchedField,
@@ -176,94 +187,130 @@ impl SearchTokenizers {
     }
 }
 
-fn load_embedded_vaporetto_model() -> Result<Model, IndexError> {
-    let mut decoder =
-        zstd::stream::read::Decoder::new(EMBEDDED_VAPORETTO_MODEL_ZST).map_err(|err| {
-            IndexError::TokenizerInit {
-                tokenizer: JAPANESE_TOKENIZER_NAME,
-                message: format!("failed to initialize zstd decoder for embedded model: {err}"),
-            }
-        })?;
-    let mut decompressed = Vec::new();
-    decoder
-        .read_to_end(&mut decompressed)
-        .map_err(|err| IndexError::TokenizerInit {
-            tokenizer: JAPANESE_TOKENIZER_NAME,
-            message: format!("failed to decompress embedded model: {err}"),
-        })?;
-    Model::read(decompressed.as_slice()).map_err(|err| IndexError::TokenizerInit {
-        tokenizer: JAPANESE_TOKENIZER_NAME,
-        message: format!("failed to parse embedded Vaporetto model: {err}"),
-    })
+/// Context-independent Japanese tokenizer that splits text into maximal contiguous runs of:
+/// 1. Japanese CJK characters (Kanji/Han, Hiragana, Katakana, prolonged sound mark `ー`, and
+///    Japanese iteration marks):
+///    - At index time (`emit_unigrams == true`): emits every overlapping 2-character bigram
+///      together with every single-character unigram (at monotonically non-decreasing positions).
+///    - At query time (`emit_unigrams == false`): emits every overlapping 2-character bigram for
+///      runs of length `>= 2`, and the single unigram for runs of length `1`.
+/// 2. Non-CJK Unicode alphanumeric characters: emitted as single contiguous whole-word tokens.
+///
+/// All non-alphanumeric characters (whitespace, punctuation, symbols, and NUL `'\0'`) act as
+/// run boundaries without panicking and while preserving exact UTF-8 byte offsets into the input.
+#[derive(Clone, Copy)]
+struct JapaneseBigramTokenizer {
+    emit_unigrams: bool,
 }
 
-/// Wrapper around [`VaporettoTokenizer`] that:
-/// 1. Splits input on Unicode whitespace and NUL (`'\0'`) characters so `VaporettoTokenizer`
-///    never panics on NUL bytes and never glues spaces onto adjacent Latin tokens.
-/// 2. Trims leading and trailing non-alphanumeric punctuation from each segmented token while
-///    preserving exact UTF-8 byte offsets into the original input text.
-/// 3. Assigns sequential token positions with `position_length = 1`.
-#[derive(Clone)]
-struct SafeVaporettoTokenizer {
-    inner: VaporettoTokenizer,
-}
+impl JapaneseBigramTokenizer {
+    const fn for_indexing() -> Self {
+        Self {
+            emit_unigrams: true,
+        }
+    }
 
-impl SafeVaporettoTokenizer {
-    const fn new(inner: VaporettoTokenizer) -> Self {
-        Self { inner }
+    const fn for_query() -> Self {
+        Self {
+            emit_unigrams: false,
+        }
     }
 }
 
-struct SafeVaporettoTokenStream {
+struct JapaneseBigramTokenStream {
     tokens: std::vec::IntoIter<Token>,
     current: Token,
 }
 
-impl Tokenizer for SafeVaporettoTokenizer {
-    type TokenStream<'a> = SafeVaporettoTokenStream;
+enum ActiveRun {
+    Japanese(Vec<(usize, usize)>),
+    NonCjk { start: usize, end: usize },
+}
+
+impl Tokenizer for JapaneseBigramTokenizer {
+    type TokenStream<'a> = JapaneseBigramTokenStream;
 
     fn token_stream<'a>(&'a mut self, text: &'a str) -> Self::TokenStream<'a> {
         let mut tokens = Vec::new();
         let mut next_position: usize = 0;
+        let mut active: Option<ActiveRun> = None;
 
-        for (chunk_start, chunk) in non_whitespace_non_nul_chunks(text) {
-            let mut stream = self.inner.token_stream(chunk);
-            while stream.advance() {
-                let raw = stream.token();
-                let Some((trim_start, trim_end)) = trim_non_alnum_byte_bounds(&raw.text) else {
-                    continue;
-                };
-                let Some(trimmed_text) = raw.text.get(trim_start..trim_end) else {
-                    continue;
-                };
-                let offset_from = chunk_start
-                    .saturating_add(raw.offset_from)
-                    .saturating_add(trim_start);
-                let offset_to = chunk_start
-                    .saturating_add(raw.offset_from)
-                    .saturating_add(trim_end);
-                if offset_from >= offset_to || text.get(offset_from..offset_to).is_none() {
-                    continue;
+        for (start, ch) in text.char_indices() {
+            let end = start.saturating_add(ch.len_utf8());
+            if !ch.is_alphanumeric() {
+                if let Some(run) = active.take() {
+                    flush_run(
+                        text,
+                        run,
+                        self.emit_unigrams,
+                        &mut tokens,
+                        &mut next_position,
+                    );
                 }
-                tokens.push(Token {
-                    offset_from,
-                    offset_to,
-                    position: next_position,
-                    text: trimmed_text.to_owned(),
-                    position_length: 1,
-                });
-                next_position = next_position.saturating_add(1);
+                continue;
+            }
+
+            if is_japanese_cjk_char(ch) {
+                match &mut active {
+                    Some(ActiveRun::Japanese(chars)) => chars.push((start, end)),
+                    Some(ActiveRun::NonCjk { .. }) => {
+                        if let Some(run) = active.take() {
+                            flush_run(
+                                text,
+                                run,
+                                self.emit_unigrams,
+                                &mut tokens,
+                                &mut next_position,
+                            );
+                        }
+                        active = Some(ActiveRun::Japanese(vec![(start, end)]));
+                    }
+                    None => {
+                        active = Some(ActiveRun::Japanese(vec![(start, end)]));
+                    }
+                }
+            } else {
+                match &mut active {
+                    Some(ActiveRun::NonCjk { end: run_end, .. }) => {
+                        *run_end = end;
+                    }
+                    Some(ActiveRun::Japanese(_)) => {
+                        if let Some(run) = active.take() {
+                            flush_run(
+                                text,
+                                run,
+                                self.emit_unigrams,
+                                &mut tokens,
+                                &mut next_position,
+                            );
+                        }
+                        active = Some(ActiveRun::NonCjk { start, end });
+                    }
+                    None => {
+                        active = Some(ActiveRun::NonCjk { start, end });
+                    }
+                }
             }
         }
 
-        SafeVaporettoTokenStream {
+        if let Some(run) = active {
+            flush_run(
+                text,
+                run,
+                self.emit_unigrams,
+                &mut tokens,
+                &mut next_position,
+            );
+        }
+
+        JapaneseBigramTokenStream {
             tokens: tokens.into_iter(),
             current: Token::default(),
         }
     }
 }
 
-impl TokenStream for SafeVaporettoTokenStream {
+impl TokenStream for JapaneseBigramTokenStream {
     fn advance(&mut self) -> bool {
         match self.tokens.next() {
             Some(token) => {
@@ -283,51 +330,121 @@ impl TokenStream for SafeVaporettoTokenStream {
     }
 }
 
-/// Splits `text` into contiguous slices containing neither Unicode whitespace nor NUL (`'\0'`),
-/// yielding `(byte_offset, slice)` pairs using checked slicing only.
-fn non_whitespace_non_nul_chunks(text: &str) -> Vec<(usize, &str)> {
-    let mut chunks = Vec::new();
-    let mut chunk_start: Option<usize> = None;
-
-    for (idx, ch) in text.char_indices() {
-        let is_delim = ch.is_whitespace() || ch == '\0';
-        if is_delim {
-            if let Some(start) = chunk_start.take()
-                && let Some(slice) = text.get(start..idx)
-                && !slice.is_empty()
+fn flush_run(
+    text: &str,
+    run: ActiveRun,
+    emit_unigrams: bool,
+    tokens: &mut Vec<Token>,
+    next_position: &mut usize,
+) {
+    match run {
+        ActiveRun::NonCjk { start, end } => {
+            if start < end
+                && let Some(slice) = text.get(start..end)
             {
-                chunks.push((start, slice));
+                tokens.push(Token {
+                    offset_from: start,
+                    offset_to: end,
+                    position: *next_position,
+                    text: slice.to_owned(),
+                    position_length: 1,
+                });
+                *next_position = next_position.saturating_add(1);
             }
-        } else if chunk_start.is_none() {
-            chunk_start = Some(idx);
+        }
+        ActiveRun::Japanese(chars) => {
+            if chars.len() == 1 {
+                if let Some(&(start, end)) = chars.first()
+                    && start < end
+                    && let Some(slice) = text.get(start..end)
+                {
+                    tokens.push(Token {
+                        offset_from: start,
+                        offset_to: end,
+                        position: *next_position,
+                        text: slice.to_owned(),
+                        position_length: 1,
+                    });
+                    *next_position = next_position.saturating_add(1);
+                }
+            } else if emit_unigrams {
+                for (idx, &(start, end)) in chars.iter().enumerate() {
+                    if let Some(&(_, next_end)) = chars.get(idx.saturating_add(1))
+                        && start < next_end
+                        && let Some(bigram) = text.get(start..next_end)
+                    {
+                        tokens.push(Token {
+                            offset_from: start,
+                            offset_to: next_end,
+                            position: *next_position,
+                            text: bigram.to_owned(),
+                            position_length: 2,
+                        });
+                    }
+                    if start < end
+                        && let Some(unigram) = text.get(start..end)
+                    {
+                        tokens.push(Token {
+                            offset_from: start,
+                            offset_to: end,
+                            position: *next_position,
+                            text: unigram.to_owned(),
+                            position_length: 1,
+                        });
+                    }
+                    *next_position = next_position.saturating_add(1);
+                }
+            } else {
+                for pair in chars.windows(2) {
+                    if let (Some(&(start, _)), Some(&(_, end))) = (pair.first(), pair.get(1))
+                        && start < end
+                        && let Some(bigram) = text.get(start..end)
+                    {
+                        tokens.push(Token {
+                            offset_from: start,
+                            offset_to: end,
+                            position: *next_position,
+                            text: bigram.to_owned(),
+                            position_length: 1,
+                        });
+                        *next_position = next_position.saturating_add(1);
+                    }
+                }
+            }
         }
     }
-
-    if let Some(start) = chunk_start
-        && let Some(slice) = text.get(start..text.len())
-        && !slice.is_empty()
-    {
-        chunks.push((start, slice));
-    }
-
-    chunks
 }
 
-/// Returns the `(start, end)` UTF-8 byte offsets of the maximal substring of `text` bounded by
-/// Unicode alphanumeric characters, or `None` when `text` contains no alphanumeric character.
-fn trim_non_alnum_byte_bounds(text: &str) -> Option<(usize, usize)> {
-    let mut first_start: Option<usize> = None;
-    let mut last_end: usize = 0;
-
-    for (idx, ch) in text.char_indices() {
-        if ch.is_alphanumeric() {
-            if first_start.is_none() {
-                first_start = Some(idx);
-            }
-            last_end = idx.saturating_add(ch.len_utf8());
-        }
+/// Returns `true` when `ch` is an alphanumeric Japanese/CJK character covered by the Japanese
+/// CJK bigram/unigram specification (`docs/behaviors/build-index.md`, `docs/behaviors/search.md`):
+///
+/// - Alphanumeric CJK Symbols and Punctuation (`U+3005..=U+303F`: `々`, `〆`, `〇`, `〱`–`〵`,
+///   `〻`, `〼`, and Hangzhou numerals)
+/// - Hiragana (`U+3040..=U+309F`), Katakana (`U+30A0..=U+30FF`), Kanbun (`U+3190..=U+319F`),
+///   Katakana Phonetic Extensions (`U+31F0..=U+31FF`), and Halfwidth Katakana (`U+FF66..=U+FF9F`)
+/// - Kana Extended-B (`U+1AFF0..=U+1AFFF`) and Kana Supplement / Extended-A / Small Kana
+///   Extension (`U+1B000..=U+1B16F`)
+/// - CJK Unified Ideographs (`U+4E00..=U+9FFF`), Extension A (`U+3400..=U+4DBF`), Compatibility
+///   Ideographs (`U+F900..=U+FAFF`), and Supplementary/Tertiary Ideographic Planes
+///   (`U+20000..=U+3FFFF`: Extensions B–J including Extension J `U+323B0..=U+3347F`, plus CJK
+///   Compatibility Ideographs Supplement `U+2F800..=U+2FA1F`)
+fn is_japanese_cjk_char(ch: char) -> bool {
+    if !ch.is_alphanumeric() {
+        return false;
     }
-
-    let start = first_start?;
-    (start < last_end).then_some((start, last_end))
+    matches!(
+        ch as u32,
+        0x3005..=0x303F
+            | 0x3040..=0x309F
+            | 0x30A0..=0x30FF
+            | 0x3190..=0x319F
+            | 0x31F0..=0x31FF
+            | 0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xF900..=0xFAFF
+            | 0xFF66..=0xFF9F
+            | 0x1AFF0..=0x1AFFF
+            | 0x1B000..=0x1B16F
+            | 0x20000..=0x3FFFF
+    )
 }
