@@ -1,7 +1,7 @@
 ---
 type: Use Case
 title: Index an OKF Bundle
-description: Scenarios in which Developer builds, updates, lists, or prunes per-bundle Japanese and English BM25 full-text search indexes for OKF bundles under the platform cache directory by running build-index.
+description: Scenarios in which Developer builds, updates, lists, removes, or prunes per-bundle Japanese and English BM25 full-text search indexes for OKF bundles under the platform cache directory by running build-index.
 tags:
   - okfq
   - use-case
@@ -394,3 +394,75 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`build-index`](
   - `exit status` = `2`
   - `standard output` = `empty`
   - `standard error` = `operational error diagnostic`
+
+### Remove the cached index of a named bundle while leaving the bundle untouched
+
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `mixed-language concepts (index up to date)`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`build-index`](../behaviors/build-index.md) with `index options` = `--remove`, `--format` = `text`.
+- **Expected ending state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `mixed-language concepts (index absent)`
+  - `exit status` = `0`
+  - `standard output` = `remove report`
+  - `standard error` = `summary line`
+
+### Remove the cached index of a named bundle when no cached index exists
+
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `mixed-language concepts (index absent)`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`build-index`](../behaviors/build-index.md) with `index options` = `--remove`, `--format` = `text`.
+- **Expected ending state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `mixed-language concepts (index absent)`
+  - `exit status` = `0`
+  - `standard output` = `empty`
+  - `standard error` = `summary line`
+
+### Remove the cached index of a named bundle quietly in JSON mode
+
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `mixed-language concepts (index up to date)`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`build-index`](../behaviors/build-index.md) with `index options` = `--remove --quiet`, `--format` = `json`.
+- **Expected ending state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `mixed-language concepts (index absent)`
+  - `exit status` = `0`
+  - `standard output` = `JSON remove report`
+  - `standard error` = `empty`
+
+### Reject `--remove` combined with `--prune` as invalid usage
+
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `not applicable`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`build-index`](../behaviors/build-index.md) with `index options` = `invalid usage`, `--format` = `json`.
+- **Expected ending state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `not applicable`
+  - `exit status` = `2`
+  - `standard output` = `empty`
+  - `standard error` = `JSON error object`

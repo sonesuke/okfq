@@ -1553,3 +1553,69 @@ fn index_directory_rebuilds_legacy_v1_schema_metadata_and_persists_v2_fields() {
         Some(root.canonical_path().to_string_lossy().as_ref())
     );
 }
+
+#[test]
+fn index_directory_remove_deletes_only_target_index_and_respects_boundaries() {
+    let temp = TempDir::new("index-dir-remove");
+    let cache_root = temp.child("cache");
+    let bundle_a = temp.child("bundle-a");
+    let bundle_b = temp.child("bundle-b");
+    populate_sample_bundle(&bundle_a);
+    write_file(
+        &bundle_b.join("only.md"),
+        "---\ntype: Concept\ntitle: Sibling\n---\n\nSibling content.\n",
+    );
+
+    let root_a = BundleRoot::new(&bundle_a).expect("root_a");
+    let root_b = BundleRoot::new(&bundle_b).expect("root_b");
+    let dir_a = IndexDirectory::new_in(&cache_root, &root_a).expect("dir_a");
+    let dir_b = IndexDirectory::new_in(&cache_root, &root_b).expect("dir_b");
+
+    // 1. Removing when no cache or index exists returns Ok(false) and creates no directories.
+    assert!(!dir_a.remove().expect("remove absent succeeds"));
+    assert!(!cache_root.exists());
+
+    // 2. Build both indexes, then remove only `dir_a`; `bundle_a`, `bundle_b`, and `dir_b` stay intact.
+    let docs_a = extract_search_documents(&load_bundle(&root_a).expect("load a"));
+    let docs_b = extract_search_documents(&load_bundle(&root_b).expect("load b"));
+    dir_a.build(&docs_a).expect("build a");
+    dir_b.build(&docs_b).expect("build b");
+
+    let bundle_a_fp = fingerprint_tree(&bundle_a);
+    let bundle_b_fp = fingerprint_tree(&bundle_b);
+    let dir_b_fp = fingerprint_tree(dir_b.path());
+
+    assert!(dir_a.remove().expect("remove existing returns true"));
+    assert!(!dir_a.path().exists());
+    assert!(dir_b.path().is_dir());
+    assert_eq!(fingerprint_tree(&bundle_a), bundle_a_fp);
+    assert_eq!(fingerprint_tree(&bundle_b), bundle_b_fp);
+    assert_eq!(fingerprint_tree(dir_b.path()), dir_b_fp);
+
+    // 3. Second remove is idempotent.
+    assert!(!dir_a.remove().expect("second remove returns false"));
+
+    // 4. Internal symlink inside the target index directory is rejected before any deletions.
+    #[cfg(unix)]
+    {
+        dir_a.build(&docs_a).expect("rebuild a");
+        let external = temp.child("external-do-not-delete");
+        write_file(&external.join("keep.txt"), "intact\n");
+        let external_fp = fingerprint_tree(&external);
+        symlink(&external, &dir_a.path().join("escape"));
+
+        let err = dir_a
+            .remove()
+            .expect_err("internal symlink rejected on remove");
+        assert!(matches!(
+            err,
+            IndexError::BoundaryViolation {
+                reason: IndexPathRejection::EscapesCacheRoot,
+                ..
+            }
+        ));
+        assert!(dir_a.path().join(INDEX_METADATA_FILENAME).is_file());
+        assert_eq!(fingerprint_tree(&external), external_fp);
+        assert_eq!(fingerprint_tree(&bundle_a), bundle_a_fp);
+    }
+}

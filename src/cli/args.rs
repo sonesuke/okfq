@@ -6,6 +6,7 @@
 //! `okfq toc [--bundle <path>] [<subdir>] [--depth <n>] [--quiet] [--format <fmt>]`,
 //! `okfq index [--bundle <path> | <bundle>] [--force] [--quiet] [--format <fmt>]`,
 //! `okfq index --list [--quiet] [--format <fmt>]`,
+//! `okfq index --remove <bundle> [--quiet] [--format <fmt>]`,
 //! `okfq index --prune [--quiet] [--format <fmt>]`,
 //! `okfq search [--bundle <path> | <bundle>] <query> [--limit <n>] [--no-index] [--explain] [--quiet] [--format <fmt>]`,
 //! `okfq help [<subcommand>]` / `--help` / `-h`,
@@ -50,6 +51,9 @@ pub enum IndexMode {
     },
     /// List cached per-bundle search indexes under `<cache_dir>/index/` strictly read-only.
     List,
+    /// Remove the cached per-bundle search index under `<cache_dir>/index/<bundle-key>/` for
+    /// one named `bundle`, leaving the bundle directory untouched.
+    Remove { bundle: PathBuf },
     /// Remove cached per-bundle search indexes under `<cache_dir>/index/` whose recorded canonical
     /// bundle path no longer exists on disk or whose metadata cannot be read.
     Prune,
@@ -113,9 +117,9 @@ pub enum Command {
         quiet: bool,
         format: OutputFormat,
     },
-    /// Build, update, list (`--list`), or prune (`--prune`) per-bundle Japanese/English BM25
-    /// search indexes under the platform cache directory, suppressing the stderr summary when
-    /// `quiet == true`.
+    /// Build, update, list (`--list`), remove (`--remove <bundle>`), or prune (`--prune`)
+    /// per-bundle Japanese/English BM25 search indexes under the platform cache directory,
+    /// suppressing the stderr summary when `quiet == true`.
     Index {
         mode: IndexMode,
         quiet: bool,
@@ -472,6 +476,7 @@ fn is_value_flag_for(command: &str, arg: &OsStr) -> bool {
         ),
         "links" => matches!(arg.to_str(), Some("--depth" | "--direction" | "--edge")),
         "toc" => arg == OsStr::new("--depth"),
+        "index" => arg == OsStr::new("--remove"),
         "search" => arg == OsStr::new("--limit"),
         _ => false,
     }
@@ -976,6 +981,7 @@ where
     let mut bundle = BundleSlot::None;
     let mut force = false;
     let mut list = false;
+    let mut remove: Option<PathBuf> = None;
     let mut prune = false;
     let mut quiet = false;
     let mut format: Option<OutputFormat> = None;
@@ -990,6 +996,23 @@ where
         {
             continue;
         }
+        if arg == OsStr::new("--remove") {
+            if remove.is_some() {
+                return Err(UsageError::DuplicateFlag { flag: "--remove" });
+            }
+            let Some(path) = iter.next() else {
+                return Err(UsageError::MissingFlagValue { flag: "--remove" });
+            };
+            remove = Some(PathBuf::from(path));
+            continue;
+        }
+        if let Some(path) = strip_flag_equals_prefix(&arg, "--remove=").map(PathBuf::from) {
+            if remove.is_some() {
+                return Err(UsageError::DuplicateFlag { flag: "--remove" });
+            }
+            remove = Some(path);
+            continue;
+        }
         bundle.assign_positional(arg)?;
     }
 
@@ -999,9 +1022,25 @@ where
             second: "--prune",
         });
     }
+    let cache_mode = if list {
+        Some(("--list", IndexMode::List))
+    } else if prune {
+        Some(("--prune", IndexMode::Prune))
+    } else {
+        None
+    };
+    let cache_mode = match (cache_mode, remove) {
+        (Some((first, _)), Some(_)) => {
+            return Err(UsageError::ConflictingOptions {
+                first,
+                second: "--remove",
+            });
+        }
+        (None, Some(bundle)) => Some(("--remove", IndexMode::Remove { bundle })),
+        (mode, None) => mode,
+    };
 
-    let mode = if list || prune {
-        let mode_flag = if list { "--list" } else { "--prune" };
+    let mode = if let Some((mode_flag, mode)) = cache_mode {
         match &bundle {
             BundleSlot::Flag(_) => {
                 return Err(UsageError::ConflictingOptions {
@@ -1023,11 +1062,7 @@ where
                 second: "--force",
             });
         }
-        if list {
-            IndexMode::List
-        } else {
-            IndexMode::Prune
-        }
+        mode
     } else {
         IndexMode::Build {
             bundle: bundle.into_option(),
@@ -3618,6 +3653,33 @@ mod tests {
             })
         );
         assert_eq!(
+            parse_args(os_args(&["okfq", "index", "--remove", "docs"])),
+            Ok(Command::Index {
+                mode: IndexMode::Remove {
+                    bundle: PathBuf::from("docs"),
+                },
+                quiet: false,
+                format: OutputFormat::Text,
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&[
+                "okfq",
+                "index",
+                "--quiet",
+                "--remove=docs",
+                "--format",
+                "json"
+            ])),
+            Ok(Command::Index {
+                mode: IndexMode::Remove {
+                    bundle: PathBuf::from("docs"),
+                },
+                quiet: true,
+                format: OutputFormat::Json,
+            })
+        );
+        assert_eq!(
             parse_args(os_args(&[
                 "okfq",
                 "index",
@@ -3683,6 +3745,57 @@ mod tests {
         assert_eq!(
             parse_args(os_args(&["okfq", "index", "--prune", "--prune"])),
             Err(UsageError::DuplicateFlag { flag: "--prune" })
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "index", "--remove"])),
+            Err(UsageError::MissingFlagValue { flag: "--remove" })
+        );
+        assert_eq!(
+            parse_args(os_args(&[
+                "okfq", "index", "--remove", "a", "--remove", "b"
+            ])),
+            Err(UsageError::DuplicateFlag { flag: "--remove" })
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "index", "--remove=a", "--remove=b"])),
+            Err(UsageError::DuplicateFlag { flag: "--remove" })
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "index", "--list", "--remove", "docs"])),
+            Err(UsageError::ConflictingOptions {
+                first: "--list",
+                second: "--remove",
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "index", "--prune", "--remove", "docs"])),
+            Err(UsageError::ConflictingOptions {
+                first: "--prune",
+                second: "--remove",
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&[
+                "okfq", "index", "--remove", "docs", "--bundle", "docs"
+            ])),
+            Err(UsageError::ConflictingOptions {
+                first: "--remove",
+                second: "--bundle",
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "index", "--remove", "docs", "other"])),
+            Err(UsageError::ConflictingOptions {
+                first: "--remove",
+                second: "positional <bundle>",
+            })
+        );
+        assert_eq!(
+            parse_args(os_args(&["okfq", "index", "--remove", "docs", "--force"])),
+            Err(UsageError::ConflictingOptions {
+                first: "--remove",
+                second: "--force",
+            })
         );
         assert_eq!(
             parse_args(os_args(&["okfq", "index", "--list", "--prune"])),
