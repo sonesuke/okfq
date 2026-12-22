@@ -65,14 +65,14 @@ This trial evaluates whether the specified persona can reach the goal on their o
 - **Executor:** an AI agent role-playing `alice` (`Developer`), independent of the implementer, given only the persona, the goal and the starting state, never the scenario steps, command scripts or flag names. It stands in for a human `Developer`, so its clock readings are not human costs and support no cost or reversal claim.
 - **Implementation:** the `v0.1.1` `aarch64-darwin` release binary.
 - **Starting state:** a formatted bilingual six-concept bundle (one concept written in Japanese) with an isolated, empty cache.
-- **Actions chosen, in order** (recorded by a logging wrapper around `okfq`):
+- **Actions chosen, in order** (recorded by a logging wrapper around `okfq`; arguments in POSIX shell quoting, so each quoted string is one argument):
   1. `okfq --help` (exit `0`)
   2. `okfq help search` (exit `0`)
   3. `okfq search handbook 全文検索` (exit `0`)
-  4. `okfq search handbook compiled artifacts` (exit `0`)
+  4. `okfq search handbook 'compiled artifacts'` (exit `0`)
   5. `okfq search --explain handbook kubernetes` (exit `0`)
   6. `okfq search --explain handbook 全文検索` (exit `0`)
-  7. `okfq search --explain handbook compiled artifacts` (exit `0`)
+  7. `okfq search --explain handbook 'compiled artifacts'` (exit `0`)
 - **Gave up:** no.
 - **Observed result:** `search handbook 全文検索` ranked `concepts/search-index.md` first, `search handbook "compiled artifacts"` ranked `concepts/cache.md` first, and `search --explain handbook kubernetes` showed the Japanese token `kubernetes` and English stem `kubernet` with zero hits each, which the executor used to conclude the term is absent. All matched the expected results; the bundle hashes were unchanged.
 - **Verdict:** achieved, judged from the observed state against the success basis above.

@@ -54,14 +54,14 @@ This trial evaluates whether the specified persona can reach the goal on their o
 - **Executor:** an AI agent role-playing `alice` (`Developer`), independent of the implementer, given only the persona, the goal and the starting state, never the scenario steps, command scripts or flag names. It stands in for a human `Developer`, so its clock readings are not human costs and support no cost or reversal claim.
 - **Implementation:** the `v0.1.1` `aarch64-darwin` release binary.
 - **Starting state:** a formatted six-concept bundle in which `guides/setup.md` links to `concepts/cache.md` and `guides/deploy.md`, is linked from `concepts/release.md` by a body link and from `reference/cli/flags.md` by a `sources[].resource` path field, and reaches `concepts/search-index.md` only at two hops.
-- **Actions chosen, in order** (recorded by a logging wrapper around `okfq`):
+- **Actions chosen, in order** (recorded by a logging wrapper around `okfq`; arguments in POSIX shell quoting, so each quoted string is one argument):
   1. `okfq --help` (exit `0`)
   2. `okfq help links` (exit `0`)
-  3. `okfq links --bundle handbook guides/setup.md --direction in` (exit `2`)
-  4. `okfq links --bundle handbook guides/setup.md --direction out` (exit `2`)
-  5. `okfq links --bundle handbook guides/setup.md --direction in --edge path-field` (exit `2`)
-  6. `okfq links --bundle handbook guides/setup.md --direction in --edge link` (exit `2`)
-  7. `okfq links --bundle handbook guides/setup.md --depth 2` (exit `2`)
+  3. `okfq links --bundle handbook guides/setup.md '--direction in'` (exit `2`)
+  4. `okfq links --bundle handbook guides/setup.md '--direction out'` (exit `2`)
+  5. `okfq links --bundle handbook guides/setup.md '--direction in --edge path-field'` (exit `2`)
+  6. `okfq links --bundle handbook guides/setup.md '--direction in --edge link'` (exit `2`)
+  7. `okfq links --bundle handbook guides/setup.md '--depth 2'` (exit `2`)
   8. `okfq links --bundle handbook guides/setup.md --format json` (exit `0`)
   9. `okfq links --bundle handbook guides/setup.md --direction in` (exit `0`)
   10. `okfq links --bundle handbook guides/setup.md --direction out` (exit `0`)
@@ -80,7 +80,7 @@ This trial evaluates whether the specified persona can reach the goal on their o
 - **Clock (seconds from the first `okfq` call):** learned 2.5, started 5.3, achieved 10.5 (action 14).
 - **Friction observed:**
   - Output shows neither edge kind, direction nor hop distance, so answering required one filtered query per question and reconstructing hops by hand.
-  - The first five calls exited `2` because the executor's shell passed `--direction in` as one argument; okfq's message quoted the whole argument, which revealed the cause.
+  - Actions 3–7 exited `2` because the executor's shell passed each option together with its value as one argument (`'--direction in'`, `'--direction out'`, `'--direction in --edge path-field'`, `'--direction in --edge link'` and `'--depth 2'`). okfq answered `error: unexpected argument '--direction in'` (and likewise for the others), quoting the whole argument, which revealed the cause; actions 9–12 and 14 are the same queries with separate arguments.
 
 ## Judgement
 

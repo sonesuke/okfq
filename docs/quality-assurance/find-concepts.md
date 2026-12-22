@@ -61,7 +61,7 @@ This trial evaluates whether the specified persona can reach the goal on their o
 - **Executor:** an AI agent role-playing `alice` (`Developer`), independent of the implementer, given only the persona, the goal and the starting state, never the scenario steps, command scripts or flag names. It stands in for a human `Developer`, so its clock readings are not human costs and support no cost or reversal claim.
 - **Implementation:** the `v0.1.1` `aarch64-darwin` release binary.
 - **Starting state:** a formatted, conformant six-concept bundle with types `Concept` (3), `Guide` (2) and `Reference` (1), tags, `stable`/`draft`/`deprecated` statuses and AI-generated and human-verified provenance.
-- **Actions chosen, in order** (recorded by a logging wrapper around `okfq`):
+- **Actions chosen, in order** (recorded by a logging wrapper around `okfq`; arguments in POSIX shell quoting, so each quoted string is one argument):
   1. `okfq --help` (exit `0`)
   2. `okfq help find` (exit `0`)
   3. `okfq find handbook --list-types` (exit `0`)
