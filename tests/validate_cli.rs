@@ -3055,3 +3055,602 @@ fn bundle_root_without_index_md_notes_nearest_ancestor_declaring_okf_version() {
         omitted.stderr
     );
 }
+
+// -----------------------------------------------------------------------------
+// Coverage gaps closed for #289 (leaf 1/8 of #265): the 16 rows once listed under `## Uncovered`
+// of `docs/quality-assurance/validate.md` and the explicit `--format text`, `JSON error object`,
+// positional and `omitted` spellings. Every test passes `--bundle <path>` (`existing directory`)
+// unless it states another `--bundle path` level, and asserts `exit status`, `standard output` and
+// `standard error`.
+// -----------------------------------------------------------------------------
+
+const HELP_HINT_LINE: &str =
+    "Run 'okfq help' for the full synopsis, or 'okfq help <subcommand>' for details.\n";
+const CLEAN_CONCEPT: &str = "---\ntype: Concept\ntitle: Clean\n---\n\n# Clean\n";
+const NON_CONCEPT_FINDING: &str = "README.md:1: warning: non-concept .md file: frontmatter: non-reserved .md file has no frontmatter\n";
+const INVALID_YAML_FINDING: &str = "bad.md:3: error: invalid YAML frontmatter: frontmatter: invalid YAML 1.2 frontmatter: while parsing a flow sequence, expected ',' or ']'\n";
+
+/// `conformant`: one clean concept.
+fn conformant_fixture(temp: &TempDir) -> PathBuf {
+    let dir = temp.child("conformant");
+    write_file(&dir.join("ok.md"), CLEAN_CONCEPT);
+    dir
+}
+
+/// `non-concept .md file` only: no other warning level and no concept.
+fn non_concept_fixture(temp: &TempDir) -> PathBuf {
+    let dir = temp.child("non-concept");
+    write_file(&dir.join("README.md"), "# Plain\n");
+    dir
+}
+
+/// `invalid YAML frontmatter` only.
+fn invalid_yaml_fixture(temp: &TempDir) -> PathBuf {
+    let dir = temp.child("invalid-yaml");
+    write_file(&dir.join("bad.md"), "---\ntype: [unclosed\n---\n");
+    dir
+}
+
+/// `conformance error and warning`: one `non-concept .md file` warning and one error.
+fn error_and_warning_fixture(temp: &TempDir) -> PathBuf {
+    let dir = temp.child("error-and-warning");
+    write_file(&dir.join("README.md"), "# Plain\n");
+    write_file(&dir.join("bad.md"), "---\ntype: [unclosed\n---\n");
+    dir
+}
+
+fn run_validate_with(bundle: &Path, flags: &[&str]) -> CliOutput {
+    let mut args = vec![
+        OsStr::new("validate"),
+        OsStr::new("--bundle"),
+        bundle.as_os_str(),
+    ];
+    args.extend(flags.iter().map(OsStr::new));
+    run_okfq(args, None)
+}
+
+fn assert_run(output: &CliOutput, code: i32, stdout: &str, stderr: &str) {
+    assert_eq!(
+        output.code,
+        Some(code),
+        "stdout={:?}, stderr={:?}",
+        output.stdout,
+        output.stderr
+    );
+    assert_eq!(output.stdout, stdout);
+    assert_eq!(output.stderr, stderr);
+}
+
+fn json_report(output: &CliOutput, expected_status: &str, expected_findings: usize) {
+    assert!(output.stdout.ends_with('\n') && output.stdout.lines().count() == 1);
+    let value: serde_json::Value =
+        serde_json::from_str(&output.stdout).expect("stdout must be a JSON report");
+    assert_eq!(value["schema"], 1);
+    assert_eq!(value["command"], "validate");
+    assert_eq!(value["status"], expected_status);
+    assert_eq!(
+        value["findings"].as_array().expect("findings array").len(),
+        expected_findings
+    );
+}
+
+fn json_error(output: &CliOutput, kind: &str, path: Option<&str>) -> serde_json::Value {
+    assert_eq!(
+        output.code,
+        Some(2),
+        "stdout={:?}, stderr={:?}",
+        output.stdout,
+        output.stderr
+    );
+    assert!(
+        output.stdout.is_empty(),
+        "stdout must be empty, got {:?}",
+        output.stdout
+    );
+    assert!(output.stderr.ends_with('\n') && output.stderr.lines().count() == 1);
+    let value: serde_json::Value =
+        serde_json::from_str(&output.stderr).expect("stderr must be a JSON error object");
+    assert_eq!(value["schema"], 1);
+    assert_eq!(value["command"], "validate");
+    assert_eq!(value["status"], "error");
+    assert_eq!(value["error"]["kind"], kind);
+    assert!(value["error"]["message"].is_string());
+    if let Some(path) = path {
+        assert_eq!(value["error"]["path"], path);
+    }
+    value
+}
+
+/// Rows 6, 7 and 8 (`existing directory` with `invalid --format` and `invalid usage`).
+/// Nearest runs: `invalid_cli_usage_exits_2_without_panicking` (omitted) and
+/// `format_json_fixture_round_trips_counts_and_emits_structured_errors` (positional).
+#[test]
+fn argument_errors_with_existing_directory_exit_2_with_diagnostic_or_json_error_object() {
+    let temp = TempDir::new("validate-argument-errors");
+    let bundle = conformant_fixture(&temp);
+
+    // Row 6: `invalid --format`.
+    assert_run(
+        &run_validate_with(&bundle, &["--format", "yaml"]),
+        2,
+        "",
+        &format!(
+            "error: invalid --format value 'yaml': expected 'text' or 'json'\n{HELP_HINT_LINE}"
+        ),
+    );
+    assert_run(
+        &run_validate_with(&bundle, &["--format=yaml"]),
+        2,
+        "",
+        &format!(
+            "error: invalid --format value 'yaml': expected 'text' or 'json'\n{HELP_HINT_LINE}"
+        ),
+    );
+
+    // Row 7: `invalid usage` under `text`, with and without `--format text`, never suppressed by `--quiet`.
+    for flags in [
+        &["--unknown"][..],
+        &["--unknown", "--format", "text"],
+        &["--format=text", "--unknown"],
+        &["--quiet", "--unknown"],
+    ] {
+        assert_run(
+            &run_validate_with(&bundle, flags),
+            2,
+            "",
+            &format!("error: unexpected argument '--unknown'\n{HELP_HINT_LINE}"),
+        );
+    }
+
+    // Row 8: `invalid usage` under `json` (`JSON error object`), in either argument order and under `--quiet`.
+    for flags in [
+        &["--unknown", "--format", "json"][..],
+        &["--format=json", "--unknown"],
+        &["--format", "json", "--quiet", "--unknown"],
+    ] {
+        let output = run_validate_with(&bundle, flags);
+        let value = json_error(&output, "usage", None);
+        assert_eq!(value["error"]["message"], "unexpected argument '--unknown'");
+        assert!(value["error"].get("path").is_none());
+    }
+}
+
+/// Rows 35 and 36 (`--strict`), the `non-concept .md file` level carried alone.
+/// Nearest run: `strict_fails_on_warnings_only_passes_on_clean_and_quiet_suppresses_summary_only`.
+#[test]
+fn strict_with_explicit_bundle_exits_0_on_conformant_and_1_on_non_concept_md_file() {
+    let temp = TempDir::new("validate-strict-explicit");
+    let clean = conformant_fixture(&temp);
+    let warn = non_concept_fixture(&temp);
+    let before = fingerprint_tree(&warn);
+
+    assert_run(
+        &run_validate_with(&clean, &["--strict"]),
+        0,
+        "",
+        "okfq validate: 1 concept, 0 errors, 0 warnings (--strict: warnings fail)\n",
+    );
+    assert_run(
+        &run_validate_with(&warn, &["--strict"]),
+        1,
+        NON_CONCEPT_FINDING,
+        "okfq validate: 0 concepts, 0 errors, 1 warning (--strict: warnings fail)\n",
+    );
+    assert_eq!(
+        fingerprint_tree(&warn),
+        before,
+        "validate must leave the bundle unchanged"
+    );
+}
+
+/// Rows 38, 39, 40 and 41 (`--quiet`, `--strict --quiet`).
+/// Nearest run: `strict_fails_on_warnings_only_passes_on_clean_and_quiet_suppresses_summary_only`.
+#[test]
+fn quiet_and_strict_quiet_with_explicit_bundle_suppress_only_the_summary_line() {
+    let temp = TempDir::new("validate-quiet-explicit");
+    let clean = conformant_fixture(&temp);
+    let warn = non_concept_fixture(&temp);
+    let err = invalid_yaml_fixture(&temp);
+    let before = fingerprint_tree(&warn);
+
+    assert_run(&run_validate_with(&clean, &["--quiet"]), 0, "", "");
+    assert_run(
+        &run_validate_with(&warn, &["--quiet"]),
+        0,
+        NON_CONCEPT_FINDING,
+        "",
+    );
+    assert_run(
+        &run_validate_with(&err, &["--quiet"]),
+        1,
+        INVALID_YAML_FINDING,
+        "",
+    );
+    assert_run(
+        &run_validate_with(&warn, &["--strict", "--quiet"]),
+        1,
+        NON_CONCEPT_FINDING,
+        "",
+    );
+    assert_run(
+        &run_validate_with(&warn, &["--quiet", "--strict"]),
+        1,
+        NON_CONCEPT_FINDING,
+        "",
+    );
+    assert_run(
+        &run_validate_with(&clean, &["--strict", "--quiet"]),
+        0,
+        "",
+        "",
+    );
+    assert_eq!(
+        fingerprint_tree(&warn),
+        before,
+        "validate must leave the bundle unchanged"
+    );
+}
+
+/// Rows 42, 43, 44, 45 and 46 (`--format json` at `existing directory`).
+/// Nearest run: `format_json_fixture_round_trips_counts_and_emits_structured_errors` (positional).
+#[test]
+fn format_json_with_explicit_bundle_reports_status_and_summary_line_per_level() {
+    let temp = TempDir::new("validate-json-explicit");
+    let clean = conformant_fixture(&temp);
+    let warn = non_concept_fixture(&temp);
+    let mixed = error_and_warning_fixture(&temp);
+    let before = fingerprint_tree(&mixed);
+    let canonical = |dir: &Path| {
+        std::fs::canonicalize(dir)
+            .expect("fixture canonicalizes")
+            .to_string_lossy()
+            .into_owned()
+    };
+
+    // Row 42.
+    let row42 = run_validate_with(&clean, &["--format", "json"]);
+    assert_eq!(row42.code, Some(0));
+    assert_eq!(
+        row42.stderr,
+        "okfq validate: 1 concept, 0 errors, 0 warnings\n"
+    );
+    json_report(&row42, "ok", 0);
+    assert_eq!(
+        row42.stdout,
+        format!(
+            "{{\"schema\":1,\"command\":\"validate\",\"bundle\":{},\"status\":\"ok\",\"findings\":[]}}\n",
+            serde_json::to_string(&canonical(&clean)).expect("path serializes")
+        )
+    );
+
+    // Row 43.
+    let row43 = run_validate_with(&warn, &["--format=json"]);
+    assert_eq!(row43.code, Some(0));
+    assert_eq!(
+        row43.stderr,
+        "okfq validate: 0 concepts, 0 errors, 1 warning\n"
+    );
+    json_report(&row43, "ok", 1);
+
+    // Row 44.
+    let row44 = run_validate_with(&warn, &["--strict", "--format", "json"]);
+    assert_eq!(row44.code, Some(1));
+    assert_eq!(
+        row44.stderr,
+        "okfq validate: 0 concepts, 0 errors, 1 warning (--strict: warnings fail)\n"
+    );
+    json_report(&row44, "findings", 1);
+
+    // Row 45.
+    let row45 = run_validate_with(&mixed, &["--format", "json"]);
+    assert_eq!(row45.code, Some(1));
+    assert_eq!(
+        row45.stderr,
+        "okfq validate: 0 concepts, 1 error, 1 warning\n"
+    );
+    json_report(&row45, "findings", 2);
+
+    // Row 46: `--quiet` leaves the `JSON report` unchanged and `standard error` empty.
+    let row46 = run_validate_with(&mixed, &["--format", "json", "--quiet"]);
+    assert_eq!(row46.code, Some(1));
+    assert_eq!(row46.stderr, "");
+    assert_eq!(row46.stdout, row45.stdout);
+    assert_eq!(
+        fingerprint_tree(&mixed),
+        before,
+        "validate must leave the bundle unchanged"
+    );
+}
+
+/// Rows 52 and 53 (`positional existing directory`, `default` + `text`).
+/// Nearest runs: `positional_bundle_matches_explicit_bundle_and_rejects_conflict_with_two_line_diagnostic`
+/// and the `err_quiet` run of `strict_fails_on_warnings_only_passes_on_clean_and_quiet_suppresses_summary_only`.
+#[test]
+fn positional_bundle_default_text_on_conformant_and_invalid_yaml_frontmatter() {
+    let temp = TempDir::new("validate-positional-default");
+    let clean = conformant_fixture(&temp);
+    let err = invalid_yaml_fixture(&temp);
+
+    assert_run(
+        &run_okfq([OsStr::new("validate"), clean.as_os_str()], None),
+        0,
+        "",
+        "okfq validate: 1 concept, 0 errors, 0 warnings\n",
+    );
+    assert_run(
+        &run_okfq([OsStr::new("validate"), err.as_os_str()], None),
+        1,
+        INVALID_YAML_FINDING,
+        "okfq validate: 0 concepts, 1 error, 0 warnings\n",
+    );
+}
+
+/// `--format text` and `--format=text` passed explicitly are byte-identical to the omitted
+/// `--format` at every `exit status`. Nearest run: each level's own `default` + `text` test.
+#[test]
+fn explicit_format_text_matches_omitted_format_at_every_exit_status() {
+    let temp = TempDir::new("validate-explicit-text");
+    let fixtures = [
+        (conformant_fixture(&temp), 0),
+        (non_concept_fixture(&temp), 0),
+        (invalid_yaml_fixture(&temp), 1),
+        (error_and_warning_fixture(&temp), 1),
+    ];
+    for (bundle, code) in &fixtures {
+        for options in [
+            &[][..],
+            &["--strict"],
+            &["--quiet"],
+            &["--strict", "--quiet"],
+        ] {
+            let omitted = run_validate_with(bundle, options);
+            for spelling in [&["--format", "text"][..], &["--format=text"]] {
+                let mut flags: Vec<&str> = options.to_vec();
+                flags.extend_from_slice(spelling);
+                let explicit = run_validate_with(bundle, &flags);
+                assert_eq!(explicit.code, omitted.code, "{bundle:?} {flags:?}");
+                assert_eq!(explicit.stdout, omitted.stdout, "{bundle:?} {flags:?}");
+                assert_eq!(explicit.stderr, omitted.stderr, "{bundle:?} {flags:?}");
+            }
+            if options.is_empty() {
+                assert_eq!(omitted.code, Some(*code));
+            }
+        }
+    }
+
+    // `exit status` `2`: the diagnostic stays text and names `--bundle path`.
+    let missing = temp.child("no-such");
+    for spelling in [&["--format", "text"][..], &["--format=text"]] {
+        let output = run_validate_with(&missing, spelling);
+        assert_operational_error(
+            &output,
+            &["error:", "--bundle path", &missing.display().to_string()],
+        );
+        assert!(!output.stderr.starts_with('{'));
+    }
+}
+
+/// `positional existing directory` and `omitted` give the `existing directory` result for every
+/// `validate options` level and both `--format` levels. Nearest run: `assert_explicit_matches_omitted`.
+#[test]
+fn positional_and_omitted_spellings_match_explicit_bundle_for_every_option_and_format_level() {
+    let temp = TempDir::new("validate-spellings");
+    let fixtures = [
+        conformant_fixture(&temp),
+        non_concept_fixture(&temp),
+        invalid_yaml_fixture(&temp),
+        error_and_warning_fixture(&temp),
+    ];
+    let option_levels: [&[&str]; 8] = [
+        &[],
+        &["--strict"],
+        &["--quiet"],
+        &["--strict", "--quiet"],
+        &["--format", "json"],
+        &["--strict", "--format", "json"],
+        &["--quiet", "--format", "json"],
+        &["--strict", "--quiet", "--format=json"],
+    ];
+    for (index, bundle) in fixtures.iter().enumerate() {
+        for flags in option_levels {
+            let explicit = run_validate_with(bundle, flags);
+            let mut positional_args = vec![OsStr::new("validate"), bundle.as_os_str()];
+            positional_args.extend(flags.iter().map(OsStr::new));
+            let positional = run_okfq(positional_args, None);
+            let mut omitted_args = vec![OsStr::new("validate")];
+            omitted_args.extend(flags.iter().map(OsStr::new));
+            let omitted = run_okfq(omitted_args, Some(bundle));
+            for (name, run) in [("positional", &positional), ("omitted", &omitted)] {
+                assert_eq!(run.code, explicit.code, "{name} {bundle:?} {flags:?}");
+                assert_eq!(run.stdout, explicit.stdout, "{name} {bundle:?} {flags:?}");
+                assert_eq!(run.stderr, explicit.stderr, "{name} {bundle:?} {flags:?}");
+            }
+            let strict = flags.contains(&"--strict");
+            let quiet = flags.contains(&"--quiet");
+            // Fixture order: conformant, non-concept, invalid YAML, error and warning.
+            let has_warning = index == 1 || index == 3;
+            let has_error = index >= 2;
+            let expected_code = i32::from(has_error || (strict && has_warning));
+            assert_eq!(explicit.code, Some(expected_code), "{bundle:?} {flags:?}");
+            assert_eq!(explicit.stderr.is_empty(), quiet, "{bundle:?} {flags:?}");
+            assert_eq!(
+                explicit.stderr.contains("(--strict: warnings fail)"),
+                strict && !quiet,
+                "{bundle:?} {flags:?}"
+            );
+        }
+    }
+}
+
+/// `JSON error object` on `exit status` `2` for the exit-`2` levels not observed before:
+/// `non-directory path`, `conflicting --bundle and positional <bundle>`, further `invalid usage`
+/// cases, a non-UTF-8 `.md` (filesystem I/O failure), never suppressed by `--quiet`.
+/// Nearest run: the `missing_json` and `usage_json` runs of
+/// `format_json_fixture_round_trips_counts_and_emits_structured_errors`.
+#[test]
+fn json_error_object_on_exit_2_for_non_directory_conflict_usage_and_io_failure() {
+    let temp = TempDir::new("validate-json-error-object");
+    let bundle = conformant_fixture(&temp);
+    let readme = temp.child("README.md");
+    write_file(&readme, "# Not a bundle directory\n");
+    let readme_str = readme.display().to_string();
+
+    // `non-directory path`.
+    for flags in [&["--format", "json"][..], &["--format=json", "--quiet"]] {
+        let output = run_validate_with(&readme, flags);
+        let value = json_error(&output, "bundle_not_directory", Some(&readme_str));
+        assert!(
+            value["error"]["message"]
+                .as_str()
+                .expect("message")
+                .contains("--bundle path")
+        );
+    }
+    let positional = run_okfq(
+        [
+            OsStr::new("validate"),
+            readme.as_os_str(),
+            OsStr::new("--format"),
+            OsStr::new("json"),
+        ],
+        None,
+    );
+    json_error(&positional, "bundle_not_directory", Some(&readme_str));
+
+    // `conflicting --bundle and positional <bundle>`, in both argument orders.
+    for args in [
+        vec![
+            OsStr::new("validate"),
+            OsStr::new("--bundle"),
+            bundle.as_os_str(),
+            bundle.as_os_str(),
+            OsStr::new("--format"),
+            OsStr::new("json"),
+        ],
+        vec![
+            OsStr::new("validate"),
+            OsStr::new("--format=json"),
+            bundle.as_os_str(),
+            OsStr::new("--bundle"),
+            bundle.as_os_str(),
+        ],
+    ] {
+        let output = run_okfq(args, None);
+        let value = json_error(&output, "usage", None);
+        assert!(
+            value["error"]["message"]
+                .as_str()
+                .expect("message")
+                .contains("cannot specify both --bundle")
+        );
+    }
+
+    // Further `invalid usage` cases.
+    for (flags, needle) in [
+        (
+            &["--format", "json", "--strict", "--strict"][..],
+            "duplicate --strict",
+        ),
+        (
+            &["--format", "json", "--quiet", "--quiet"],
+            "duplicate --quiet",
+        ),
+        (
+            &["--format", "json", "--format", "json"],
+            "duplicate --format",
+        ),
+        (
+            &["--format", "json", "--bundle", "other"],
+            "duplicate --bundle",
+        ),
+        (
+            &["--format", "json", "--strict=true"],
+            "unexpected argument",
+        ),
+    ] {
+        let output = run_validate_with(&bundle, flags);
+        let value = json_error(&output, "usage", None);
+        assert!(
+            value["error"]["message"]
+                .as_str()
+                .expect("message")
+                .contains(needle)
+        );
+    }
+    let missing_value = run_okfq(["validate", "--format", "json", "--bundle"], None);
+    json_error(&missing_value, "usage", None);
+
+    // Filesystem I/O failure: non-UTF-8 `.md`, with `--bundle` and with `--bundle` omitted.
+    let io_bundle = temp.child("non-utf8");
+    let bad_md = io_bundle.join("bad.md");
+    write_file(&bad_md, [0xff_u8, 0xfe, 0xfd]);
+    let bad_str = bad_md.display().to_string();
+    let explicit = run_validate_with(&io_bundle, &["--format", "json", "--quiet"]);
+    let value = json_error(&explicit, "file_not_utf8", Some(&bad_str));
+    assert!(
+        value["error"]["message"]
+            .as_str()
+            .expect("message")
+            .contains("UTF-8")
+    );
+    let omitted = run_okfq(["validate", "--format", "json"], Some(&io_bundle));
+    let value = json_error(&omitted, "file_not_utf8", None);
+    assert!(
+        value["error"]["message"]
+            .as_str()
+            .expect("message")
+            .contains("bad.md")
+    );
+}
+
+/// `JSON error object` for `omitted (unresolvable current working directory)` and for an
+/// unreadable bundle root. Nearest runs: `omitted_bundle_with_removed_current_working_directory_exits_2`
+/// and `unreadable_bundle_root_file_and_inaccessible_cwd_exit_2`.
+#[cfg(unix)]
+#[test]
+fn json_error_object_on_exit_2_for_unresolvable_cwd_and_unreadable_root() {
+    let temp = TempDir::new("validate-json-error-cwd");
+    let doomed_dir = temp.child("doomed");
+    create_dir(&doomed_dir);
+
+    let mut command = Command::new("sh");
+    command
+        .arg("-c")
+        .arg(r#"cd "$1" && rmdir "$1" && exec "$2" validate --format json --quiet"#)
+        .arg("sh")
+        .arg(&doomed_dir)
+        .arg(OKFQ_BIN);
+    let raw_output = output_under_lock(&mut command).expect("shell helper must execute okfq");
+    let output = CliOutput {
+        code: raw_output.status.code(),
+        stdout: String::from_utf8(raw_output.stdout).expect("stdout must be UTF-8"),
+        stderr: String::from_utf8(raw_output.stderr).expect("stderr must be UTF-8"),
+    };
+    let value = json_error(&output, "current_dir_unresolvable", None);
+    assert!(
+        value["error"]["message"]
+            .as_str()
+            .expect("message")
+            .contains("current working directory")
+    );
+
+    if !permission_bits_are_enforced() {
+        return;
+    }
+    let locked = temp.child("locked-bundle");
+    create_dir(&locked);
+    let _guard = UnreadableGuard::new(locked.clone(), 0o700);
+    let output = run_validate_with(&locked, &["--format", "json"]);
+    assert_eq!(output.code, Some(2));
+    assert!(output.stdout.is_empty());
+    let value: serde_json::Value =
+        serde_json::from_str(&output.stderr).expect("stderr must be a JSON error object");
+    assert_eq!(value["status"], "error");
+    assert_eq!(value["command"], "validate");
+    assert!(
+        value["error"]["message"]
+            .as_str()
+            .expect("message")
+            .contains("--bundle path")
+    );
+}
