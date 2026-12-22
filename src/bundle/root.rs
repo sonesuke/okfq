@@ -7,6 +7,15 @@ use std::path::{Component, Path, PathBuf};
 
 use crate::bundle::error::{NotDirectoryKind, OperationalError};
 use crate::core::bundle::is_dot_path_segment;
+use crate::core::frontmatter::declares_okf_version;
+
+/// Canonical path of the nearest ancestor directory whose `index.md` declares `okf_version`,
+/// found by [`BundleRoot::find_ancestor_declaring_okf_version`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AncestorBundleHint {
+    /// Canonical ancestor directory holding the `index.md`.
+    pub directory: PathBuf,
+}
 
 /// Result of resolving a caller-supplied host filesystem path against a validated [`BundleRoot`].
 ///
@@ -98,6 +107,44 @@ impl BundleRoot {
     #[must_use]
     pub fn canonical_path(&self) -> &Path {
         &self.canonical_path
+    }
+
+    /// Finds the nearest ancestor directory whose `index.md` declares `okf_version`, when this
+    /// bundle root has no `index.md` of its own (`docs/rules/bundle-root-path-isolation.md`).
+    ///
+    /// OKF v0.3 makes the bundle-root `index.md` optional, so a directory without one is a
+    /// valid bundle root; an ancestor that declares `okf_version` is nevertheless a sign that the
+    /// caller selected a subdirectory instead of the bundle root. Walks the canonical ancestors
+    /// from the nearest upwards and returns the first one whose `index.md` is a readable regular
+    /// file with a valid frontmatter mapping declaring `okf_version`. As the sole scoped read
+    /// outside the canonical bundle root, only that direct `index.md` of each ancestor is read
+    /// (never traversed); unreadable, non-regular, or malformed files are skipped. Returns `None`
+    /// when this bundle root has an `index.md` or no ancestor qualifies.
+    #[must_use]
+    pub fn find_ancestor_declaring_okf_version(&self) -> Option<AncestorBundleHint> {
+        if self.has_index_md(&self.canonical_path) {
+            return None;
+        }
+        self.canonical_path
+            .ancestors()
+            .skip(1)
+            .filter(|ancestor| ancestor.parent().is_some())
+            .find(|ancestor| self.index_md_declares_okf_version(ancestor))
+            .map(|directory| AncestorBundleHint {
+                directory: directory.to_path_buf(),
+            })
+    }
+
+    fn has_index_md(&self, directory: &Path) -> bool {
+        fs::metadata(directory.join("index.md")).is_ok_and(|meta| meta.is_file())
+    }
+
+    fn index_md_declares_okf_version(&self, directory: &Path) -> bool {
+        if !self.has_index_md(directory) {
+            return false;
+        }
+        fs::read_to_string(directory.join("index.md"))
+            .is_ok_and(|content| declares_okf_version(&content))
     }
 
     /// Returns `true` when `canonical_candidate` is the canonical bundle root or lies beneath it.
@@ -371,7 +418,7 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use super::{BundleRoot, HostPathResolution};
+    use super::{AncestorBundleHint, BundleRoot, HostPathResolution};
 
     static NEXT_TEMP_ID: AtomicUsize = AtomicUsize::new(0);
 
@@ -588,5 +635,70 @@ mod tests {
             ),
             PathBuf::from("docs/sublink")
         );
+    }
+
+    #[test]
+    fn finds_nearest_ancestor_index_md_declaring_okf_version_only_when_root_has_none() {
+        let temp = TempDir::new("ancestor");
+        let bundle_dir = temp.0.join("bundle");
+        let handbook = bundle_dir.join("handbook");
+        let guides_dir = handbook.join("guides");
+        fs::create_dir_all(&guides_dir).expect("nested dirs");
+        fs::write(
+            guides_dir.join("validate-bundle.md"),
+            "---\ntype: Use Case\ntitle: Validate Bundle\n---\n",
+        )
+        .expect("concept file");
+        let guides = BundleRoot::new(&guides_dir).expect("guides root valid");
+
+        // No ancestor declares `okf_version`: no hint.
+        assert_eq!(guides.find_ancestor_declaring_okf_version(), None);
+
+        // An ancestor `index.md` without frontmatter or with a non-mapping block is not a hint.
+        fs::write(handbook.join("index.md"), "# Handbook\n").expect("plain index");
+        assert_eq!(guides.find_ancestor_declaring_okf_version(), None);
+        fs::write(handbook.join("index.md"), "---\n- okf_version\n---\n").expect("bad index");
+        assert_eq!(guides.find_ancestor_declaring_okf_version(), None);
+
+        // An ancestor `index.md` declaring `okf_version` is the hint; the nearest one wins.
+        fs::write(
+            bundle_dir.join("index.md"),
+            "---\nokf_version: '0.3'\n---\n# Bundle\n",
+        )
+        .expect("bundle index");
+        assert_eq!(
+            guides.find_ancestor_declaring_okf_version(),
+            Some(AncestorBundleHint {
+                directory: bundle_dir.canonicalize().expect("bundle canonical"),
+            })
+        );
+        fs::write(
+            handbook.join("index.md"),
+            "---\nokf_version: '0.3'\ntitle: Handbook\n---\n",
+        )
+        .expect("handbook index");
+        assert_eq!(
+            guides.find_ancestor_declaring_okf_version(),
+            Some(AncestorBundleHint {
+                directory: handbook.canonicalize().expect("handbook canonical"),
+            })
+        );
+        // A directory named `index.md` is not an `index.md` file.
+        fs::remove_file(handbook.join("index.md")).expect("remove handbook index");
+        fs::create_dir(handbook.join("index.md")).expect("index.md dir");
+        assert_eq!(
+            guides.find_ancestor_declaring_okf_version(),
+            Some(AncestorBundleHint {
+                directory: bundle_dir.canonicalize().expect("bundle canonical"),
+            })
+        );
+        fs::remove_dir(handbook.join("index.md")).expect("remove index.md dir");
+
+        // A bundle root that has its own `index.md` never yields a hint.
+        fs::write(handbook.join("index.md"), "# Handbook\n").expect("plain index again");
+        let handbook_root = BundleRoot::new(&handbook).expect("handbook root valid");
+        assert_eq!(handbook_root.find_ancestor_declaring_okf_version(), None);
+        let aliased = BundleRoot::new(handbook.join(".")).expect("alias");
+        assert_eq!(aliased.find_ancestor_declaring_okf_version(), None);
     }
 }

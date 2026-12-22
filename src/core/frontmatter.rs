@@ -582,6 +582,19 @@ pub fn parse_frontmatter(content: &str) -> Result<Option<(YamlMapping, &str)>, F
     }
 }
 
+/// Returns `true` when the frontmatter block of `content` is a valid YAML 1.2 mapping that
+/// declares the optional OKF v0.3 bundle metadata key `okf_version` (any value).
+///
+/// Returns `false` when `content` has no frontmatter block or its frontmatter is malformed; a
+/// malformed ancestor `index.md` is not a usable hint for a bundle root.
+#[must_use]
+pub fn declares_okf_version(content: &str) -> bool {
+    matches!(
+        parse_frontmatter(content),
+        Ok(Some((mapping, _))) if mapping.get("okf_version").is_some()
+    )
+}
+
 /// Returns `true` when `mapping` contains a non-empty string `type` key (`SPEC.md` Section 3.2, Section 4.1).
 ///
 /// Callers must separately check that the file ends in `.md`, is not a reserved filename
@@ -1462,5 +1475,29 @@ sources:
         let non_map = parse_frontmatter("---\n- seq\n---\n").expect_err("not a mapping");
         assert_eq!(non_map.line(), 1);
         assert_eq!(non_map.column(), 1);
+    }
+
+    #[test]
+    fn declares_okf_version_requires_a_valid_mapping_with_the_key() {
+        assert!(super::declares_okf_version(
+            "---\nokf_version: '0.3'\ntitle: Bundle\n---\n# Bundle\n"
+        ));
+        assert!(super::declares_okf_version("---\nokf_version:\n---\n"));
+        assert!(super::declares_okf_version(
+            "---\r\nokf_version: \"0.3\"\r\n---\r\n"
+        ));
+        // Nested `okf_version` and the key in the body do not count.
+        assert!(!super::declares_okf_version(
+            "---\nmeta:\n  okf_version: '0.3'\n---\n"
+        ));
+        assert!(!super::declares_okf_version("# okf_version: '0.3'\n"));
+        // No frontmatter, a non-mapping, duplicate keys, or an unclosed block do not count.
+        assert!(!super::declares_okf_version(""));
+        assert!(!super::declares_okf_version("# Title\n"));
+        assert!(!super::declares_okf_version("---\n- okf_version\n---\n"));
+        assert!(!super::declares_okf_version(
+            "---\nokf_version: '0.3'\nokf_version: '0.3'\n---\n"
+        ));
+        assert!(!super::declares_okf_version("---\nokf_version: '0.3'\n"));
     }
 }
