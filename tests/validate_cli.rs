@@ -3654,3 +3654,73 @@ fn json_error_object_on_exit_2_for_unresolvable_cwd_and_unreadable_root() {
             .contains("--bundle path")
     );
 }
+
+/// `JSON error object` for an unreadable `.md` file and an unreadable `.schema/` directory
+/// (filesystem I/O failures, Unix, permission-gated), with `--bundle <path>` and `--bundle`
+/// omitted, never suppressed by `--quiet`. Nearest runs:
+/// `unreadable_bundle_root_file_and_inaccessible_cwd_exit_2` (unreadable `.md`) and the second block
+/// of `schema_io_failures_and_broken_stdout_exit_2_naming_failing_paths` (unreadable `.schema/`).
+#[cfg(unix)]
+#[test]
+fn json_error_object_on_exit_2_for_unreadable_markdown_file_and_unreadable_schema_directory() {
+    if !permission_bits_are_enforced() {
+        return;
+    }
+
+    // Unreadable in-bundle `.md` file.
+    {
+        let temp = TempDir::new("validate-json-unreadable-md");
+        let bundle_dir = temp.child("bundle");
+        let locked_md = bundle_dir.join("locked.md");
+        write_file(&locked_md, "---\ntype: Concept\n---\n# Locked\n");
+        let _guard = UnreadableGuard::new(locked_md.clone(), 0o600);
+        let locked_str = locked_md.display().to_string();
+
+        let explicit = run_validate_with(&bundle_dir, &["--format", "json", "--quiet"]);
+        let value = json_error(&explicit, "file_unreadable", Some(&locked_str));
+        assert!(
+            value["error"]["message"]
+                .as_str()
+                .expect("message")
+                .contains("locked.md")
+        );
+
+        let omitted = run_okfq(["validate", "--format=json"], Some(&bundle_dir));
+        let value = json_error(&omitted, "file_unreadable", None);
+        assert!(
+            value["error"]["message"]
+                .as_str()
+                .expect("message")
+                .contains("locked.md")
+        );
+    }
+
+    // Unreadable `.schema/` directory.
+    {
+        let temp = TempDir::new("validate-json-unreadable-schema-dir");
+        let bundle_dir = temp.child("docs");
+        let schema_dir = bundle_dir.join(".schema");
+        create_dir(&schema_dir);
+        write_file(&bundle_dir.join("index.md"), "# Bundle\n");
+        let _guard = UnreadableGuard::new(schema_dir.clone(), 0o700);
+        let schema_str = schema_dir.display().to_string();
+
+        let explicit = run_validate_with(&bundle_dir, &["--format", "json", "--quiet"]);
+        let value = json_error(&explicit, "directory_unreadable", Some(&schema_str));
+        assert!(
+            value["error"]["message"]
+                .as_str()
+                .expect("message")
+                .contains("cannot read directory")
+        );
+
+        let omitted = run_okfq(["validate", "--format=json"], Some(&bundle_dir));
+        let value = json_error(&omitted, "directory_unreadable", None);
+        assert!(
+            value["error"]["message"]
+                .as_str()
+                .expect("message")
+                .contains(".schema")
+        );
+    }
+}
