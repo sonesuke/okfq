@@ -2,14 +2,17 @@
 //! Tantivy tokenizers (`docs/behaviors/build-index.md`, `docs/behaviors/search.md`).
 //!
 //! Japanese fields use a context-independent tokenizer registered under
-//! [`JAPANESE_TOKENIZER_NAME`] (`"vaporetto"`): contiguous Japanese character runs (Kanji/Han,
-//! Hiragana, Katakana, prolonged sound mark `ー`, and Japanese iteration marks) emit overlapping
-//! character bigrams and single-character unigrams at index time, and overlapping character
-//! bigrams for runs of length `>= 2` (or a single unigram for length `1`) at query time, while
-//! contiguous non-CJK alphanumeric runs are emitted as lowercased whole words with English
-//! stop-word filtering. Because token boundaries depend only on each character's class and never
-//! on surrounding context, any Japanese query string occurring verbatim in an indexed field matches
-//! every emitted Japanese query token.
+//! [`JAPANESE_TOKENIZER_NAME`] (`"vaporetto"`): contiguous Japanese CJK alphanumeric runs
+//! (Kanji/Han ideographs, Hiragana, Katakana, halfwidth Katakana, prolonged sound marks `ー`/`ｰ`,
+//! and alphanumeric CJK symbols and iteration/repeat marks `U+3005..=U+303F`, including `々`,
+//! `〆`, `〇`, `〱`–`〵`, `〻`, `〼`, `ゝ`–`ゞ`, and `ヽ`–`ヾ`) emit overlapping character bigrams
+//! and single-character unigrams at index time, and overlapping character bigrams for runs of
+//! length `>= 2` (or a single unigram for length `1`) at query time, while contiguous non-CJK
+//! alphanumeric runs are emitted as lowercased whole words with English stop-word filtering.
+//! Because Japanese CJK token boundaries depend only on each character's class and never on
+//! surrounding context, every emitted Japanese CJK query token matches whenever the query string
+//! occurs verbatim in an indexed field (and non-CJK alphanumeric tokens match when aligned with
+//! complete non-CJK runs in the indexed field).
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -408,16 +411,16 @@ fn flush_run(
 }
 
 /// Returns `true` when `ch` is an alphanumeric Japanese/CJK character (Kanji/Han ideographs,
-/// Hiragana, Katakana, halfwidth Katakana, prolonged sound mark `ー`, or Japanese iteration
-/// marks) that should be tokenized with overlapping character bigrams.
+/// Hiragana, Katakana, halfwidth Katakana, prolonged sound marks `ー`/`ｰ`, or alphanumeric CJK
+/// symbols and iteration/repeat marks in `U+3005..=U+303F` such as `々`, `〆`, `〇`, `〱`–`〵`,
+/// `〻`, and `〼`) that should be tokenized with overlapping character bigrams.
 fn is_japanese_cjk_char(ch: char) -> bool {
     if !ch.is_alphanumeric() {
         return false;
     }
     matches!(
         ch as u32,
-        0x3005..=0x3007
-            | 0x303B
+        0x3005..=0x303F
             | 0x3040..=0x309F
             | 0x30A0..=0x30FF
             | 0x31F0..=0x31FF

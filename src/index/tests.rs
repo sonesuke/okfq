@@ -1842,7 +1842,7 @@ fn japanese_verbatim_substrings_match_all_tokens_rank_compounds_and_rebuild_lega
     let docs = vec![
         doc_from_markdown(
             "concepts/search-index.md",
-            "---\ntype: Concept\ntitle: 検索インデックス\n---\n\n検索インデックスは概念を索引化する。全文検索では図書館長やデータ構造論、BM25検索、多くの人々、期待値を調べる。\n",
+            "---\ntype: Concept\ntitle: 検索インデックス\n---\n\n検索インデックスは概念を索引化する。全文検索では第12章と2026年と〳〵を扱う。図書館長やデータ構造論、BM25検索、多くの人々、期待値を調べる。\n",
             None,
         ),
         doc_from_markdown(
@@ -1889,17 +1889,22 @@ fn japanese_verbatim_substrings_match_all_tokens_rank_compounds_and_rebuild_lega
     assert!(compound_hits[0].marked_snippet.contains("[[全文検索]]"));
     assert!(compound_hits[0].marked_snippet.contains("[[検索]]"));
 
-    // Every verbatim Japanese substring (1-char, 2-char, 3-char, 4-char, katakana, hiragana,
-    // kanji+okurigana, iteration mark, mixed ASCII+Japanese) yields nonzero hits for every
-    // Japanese query token.
+    // Every verbatim Japanese CJK substring (1-char, 2-char, 3-char, 4-char, katakana, hiragana,
+    // kanji+okurigana, iteration/repeat marks including `〳`/`〳〵`, and queries whose non-CJK runs
+    // align with complete runs such as `第12章`, `2026年`, `BM25検索`) yields nonzero hits for every
+    // emitted `tokens(ja)` token.
     for verbatim_query in [
         "検",
         "値",
+        "〳",
+        "〳〵",
         "検索",
         "全文",
         "図書館",
         "全文検索",
         "全文検索では",
+        "第12章",
+        "2026年",
         "インデックス",
         "データ",
         "データ構造論",
@@ -1926,6 +1931,37 @@ fn japanese_verbatim_substrings_match_all_tokens_rank_compounds_and_rebuild_lega
             "expected concepts/search-index.md to match verbatim query {verbatim_query:?}"
         );
     }
+
+    // Documented non-CJK whole-word boundary: queries that split a multi-character number mid-run
+    // (`第1` inside `第12章`, `26年` inside `2026年`) match their Japanese CJK token (`第`, `年`)
+    // while the partial non-CJK token (`1`, `26`) does not match the longer whole-word token
+    // (`12`, `2026`).
+    assert_eq!(
+        index.explain_query("第1").expect("explain 第1").japanese,
+        vec![
+            TokenHitCount {
+                token: "第".to_owned(),
+                hits: 1,
+            },
+            TokenHitCount {
+                token: "1".to_owned(),
+                hits: 0,
+            },
+        ]
+    );
+    assert_eq!(
+        index.explain_query("26年").expect("explain 26年").japanese,
+        vec![
+            TokenHitCount {
+                token: "26".to_owned(),
+                hits: 0,
+            },
+            TokenHitCount {
+                token: "年".to_owned(),
+                hits: 1,
+            },
+        ]
+    );
 
     // Legacy schema-v2 metadata with the prior Vaporetto tokenizer signature is treated as stale
     // (`TokenizerMismatch`) and automatically rebuilt while keeping `INDEX_SCHEMA_VERSION == 2`.

@@ -3194,11 +3194,12 @@ fn japanese_compound_query_matches_all_tokens_highlights_full_term_and_rebuilds_
     let cache = IsolatedCache::new(&temp);
     let handbook = temp.child("handbook");
 
-    // Reproduces the exact `全文検索では…` example from #268 alongside a fragment-only concept
-    // (`全文` only) and a single-character-sharing concept (`検証` and `索引`).
+    // Reproduces the exact `全文検索では…` example from #268 (together with `第12章`, `2026年`,
+    // and vertical kana repeat marks `〳〵`) alongside a fragment-only concept (`全文` only) and a
+    // single-character-sharing concept (`検証` and `索引`).
     write_file(
         &handbook.join("concepts/search-index.md"),
-        "---\ntype: Concept\ntitle: 検索インデックス\n---\n\n検索インデックスは概念を索引化する。全文検索ではすべての語が一致する。\n",
+        "---\ntype: Concept\ntitle: 検索インデックス\n---\n\n検索インデックスは概念を索引化する。全文検索では第12章と2026年と〳〵を扱う。\n",
     );
     write_file(
         &handbook.join("concepts/full-text-only.md"),
@@ -3222,7 +3223,7 @@ fn japanese_compound_query_matches_all_tokens_highlights_full_term_and_rebuilds_
     assert_eq!(single_hits[0].0, "concepts/search-index.md");
     assert_eq!(
         single_hits[0].1,
-        "[[検索]]インデックスは概念を索引化する。全文[[検索]]ではすべての語が一致する。"
+        "[[検索]]インデックスは概念を索引化する。全文[[検索]]では第12章と2026年と〳〵を扱う。"
     );
     assert_eq!(
         single.stderr,
@@ -3243,7 +3244,7 @@ fn japanese_compound_query_matches_all_tokens_highlights_full_term_and_rebuilds_
     assert_eq!(compound_hits[0].0, "concepts/search-index.md");
     assert_eq!(
         compound_hits[0].1,
-        "[[検索]]インデックスは概念を索引化する。[[全文検索]]ではすべての語が一致する。"
+        "[[検索]]インデックスは概念を索引化する。[[全文検索]]では第12章と2026年と〳〵を扱う。"
     );
     assert_eq!(compound_hits[1].0, "concepts/full-text-only.md");
     assert_eq!(
@@ -3251,8 +3252,10 @@ fn japanese_compound_query_matches_all_tokens_highlights_full_term_and_rebuilds_
         "tokens(ja): 全文|文検|検索\ntokens(en): 全文検索\nhits(ja): 全文=2|文検=1|検索=1\nhits(en): 全文検索=0\nokfq search: 2 results (index: up to date)\n"
     );
 
-    // 3. Single-character verbatim Japanese query `検` matches concepts containing `検` inside
-    //    longer compounds (`検索`, `全文検索`, `検証`).
+    // 3. Single-character verbatim Japanese CJK queries (`検`, vertical kana repeat mark `〳`)
+    //    and complete mixed CJK+number queries (`第12章`, `2026年`) match every emitted token;
+    //    queries splitting a multi-character number mid-run (`第1`, `26年`) reflect the
+    //    documented non-CJK whole-word boundary.
     let unigram = run_okfq(
         ["search", "--explain", "--bundle", &handbook_str, "検"],
         None,
@@ -3264,6 +3267,65 @@ fn japanese_compound_query_matches_all_tokens_highlights_full_term_and_rebuilds_
     assert_eq!(
         unigram.stderr,
         "tokens(ja): 検\ntokens(en): 検\nhits(ja): 検=2\nhits(en): 検=0\nokfq search: 2 results (index: up to date)\n"
+    );
+
+    let repeat_mark = run_okfq(
+        ["search", "--explain", "--bundle", &handbook_str, "〳"],
+        None,
+        &cache,
+    );
+    assert_eq!(repeat_mark.code, Some(0));
+    let repeat_hits = parse_result_lines(&repeat_mark.stdout);
+    assert_eq!(repeat_hits.len(), 1);
+    assert_eq!(repeat_hits[0].0, "concepts/search-index.md");
+    assert!(repeat_hits[0].1.contains("[[〳]]〵"));
+    assert_eq!(
+        repeat_mark.stderr,
+        "tokens(ja): 〳\ntokens(en): 〳\nhits(ja): 〳=1\nhits(en): 〳=0\nokfq search: 1 results (index: up to date)\n"
+    );
+
+    let full_chapter = run_okfq(
+        ["search", "--explain", "--bundle", &handbook_str, "第12章"],
+        None,
+        &cache,
+    );
+    assert_eq!(full_chapter.code, Some(0));
+    assert_eq!(
+        full_chapter.stderr,
+        "tokens(ja): 第|12|章\ntokens(en): 第12章\nhits(ja): 第=1|12=1|章=1\nhits(en): 第12章=0\nokfq search: 1 results (index: up to date)\n"
+    );
+
+    let full_year = run_okfq(
+        ["search", "--explain", "--bundle", &handbook_str, "2026年"],
+        None,
+        &cache,
+    );
+    assert_eq!(full_year.code, Some(0));
+    assert_eq!(
+        full_year.stderr,
+        "tokens(ja): 2026|年\ntokens(en): 2026年\nhits(ja): 2026=1|年=1\nhits(en): 2026年=0\nokfq search: 1 results (index: up to date)\n"
+    );
+
+    let partial_chapter = run_okfq(
+        ["search", "--explain", "--bundle", &handbook_str, "第1"],
+        None,
+        &cache,
+    );
+    assert_eq!(partial_chapter.code, Some(0));
+    assert_eq!(
+        partial_chapter.stderr,
+        "tokens(ja): 第|1\ntokens(en): 第1\nhits(ja): 第=1|1=0\nhits(en): 第1=0\nokfq search: 1 results (index: up to date)\n"
+    );
+
+    let partial_year = run_okfq(
+        ["search", "--explain", "--bundle", &handbook_str, "26年"],
+        None,
+        &cache,
+    );
+    assert_eq!(partial_year.code, Some(0));
+    assert_eq!(
+        partial_year.stderr,
+        "tokens(ja): 26|年\ntokens(en): 26年\nhits(ja): 26=0|年=1\nhits(en): 26年=0\nokfq search: 1 results (index: up to date)\n"
     );
 
     // 4. An existing schema-version-2 cache carrying the legacy Vaporetto tokenizer signature is
