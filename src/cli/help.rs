@@ -415,7 +415,7 @@ Usage:
   okfq search <--help|-h>
 
 Summary:
-  Runs a weighted Japanese (vaporetto) and English (en_stem) BM25 full-text
+  Runs a weighted Japanese (CJK bigram) and English (en_stem) BM25 full-text
   search against the per-bundle search index under the platform cache
   directory without modifying any file under the bundle root. By default,
   automatically builds or rebuilds the per-bundle index when it is missing or
