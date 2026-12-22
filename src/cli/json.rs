@@ -11,7 +11,8 @@ use std::path::Path;
 
 use okfq::{
     CachedIndexEntry, DeadLinkFinding, IndexError, IndexState, LinksQueryError, OperationalError,
-    PruneReport, SearchHit, TocNode, TocQueryError, TypeCount, ValidationFinding,
+    PathField, PruneReport, ReachedConcept, SearchHit, TocNode, TocQueryError, TypeCount,
+    ValidationFinding,
 };
 use serde::Serialize;
 
@@ -117,12 +118,22 @@ struct FindTypesReport<'a> {
 }
 
 #[derive(Serialize)]
+struct LinksJsonResult<'a> {
+    path: &'a str,
+    hops: usize,
+    direction: &'static str,
+    kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    field: Option<&'static str>,
+}
+
+#[derive(Serialize)]
 struct LinksReport<'a> {
     schema: u32,
     command: &'static str,
     bundle: String,
     status: &'static str,
-    results: Vec<PathResult<'a>>,
+    results: Vec<LinksJsonResult<'a>>,
 }
 
 #[derive(Serialize)]
@@ -432,17 +443,21 @@ pub(crate) fn serialize_find_types(
 /// Serializes `okfq links --format json` stdout payload as compact single-line JSON.
 pub(crate) fn serialize_links(
     bundle: &Path,
-    paths: &[String],
+    results: &[ReachedConcept],
 ) -> Result<String, serde_json::Error> {
     let report = LinksReport {
         schema: JSON_SCHEMA_VERSION,
         command: "links",
         bundle: path_to_string(bundle),
         status: STATUS_OK,
-        results: paths
+        results: results
             .iter()
-            .map(|path| PathResult {
-                path: path.as_str(),
+            .map(|entry| LinksJsonResult {
+                path: entry.path.as_str(),
+                hops: entry.hops,
+                direction: entry.direction.as_str(),
+                kind: entry.edge.kind().as_str(),
+                field: entry.edge.field().map(PathField::as_str),
             })
             .collect(),
     };
