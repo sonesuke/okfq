@@ -42,16 +42,15 @@ use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use okfq::bundle::{BundleWriteError, HostPathResolution, write_formatted_bundle};
-use okfq::core::deadlinks::{DeadLinkDiagnostic, diagnose_deadlinks};
 use okfq::{
-    AbsentFilterValue, BundleRoot, BundleSnapshot, CachedIndexEntry, ConceptGraph, FindQuery,
-    FindQueryError, FormatCheckFinding, FormatError, FormattedBundle, IndexCache, IndexDirectory,
-    IndexError, IndexState, LinksQuery, LinksQueryError, OperationalError, PruneReport,
-    QueryExplanation, ReachedConcept, SearchHit, TocNode, TocQuery, TocQueryError,
-    TocSubdirErrorKind, TypeCount, UnknownConceptReason, UtcTimestamp, ValidationFinding,
-    build_toc, compare_freshness, evaluate_find, evaluate_links, extract_search_documents,
-    format_bundle, load_bundle, render_toc, resolve_starting_concept, resolve_toc_subdir,
-    validate_bundle,
+    AbsentFilterValue, BundleRoot, BundleSnapshot, CachedIndexEntry, ConceptGraph,
+    DeadLinkDiagnostic, FindQuery, FindQueryError, FormatCheckFinding, FormatError,
+    FormattedBundle, IndexCache, IndexDirectory, IndexError, IndexState, LinksQuery,
+    LinksQueryError, OperationalError, PruneReport, QueryExplanation, ReachedConcept, SearchHit,
+    TocNode, TocQuery, TocQueryError, TocSubdirErrorKind, TypeCount, UnknownConceptReason,
+    UtcTimestamp, ValidationFinding, build_toc, compare_freshness, diagnose_deadlinks,
+    evaluate_find, evaluate_links, extract_search_documents, format_bundle, load_bundle,
+    render_toc, resolve_starting_concept, resolve_toc_subdir, validate_bundle,
 };
 
 use crate::cli::args::{

@@ -9,10 +9,10 @@
 use std::io::{self, Write};
 use std::path::Path;
 
-use okfq::core::deadlinks::DeadLinkDiagnostic;
 use okfq::{
-    CachedIndexEntry, IndexError, IndexState, LinksQueryError, OperationalError, PathField,
-    PruneReport, ReachedConcept, SearchHit, TocNode, TocQueryError, TypeCount, ValidationFinding,
+    CachedIndexEntry, DeadLinkDiagnostic, IndexError, IndexState, LinksQueryError,
+    OperationalError, PathField, PruneReport, ReachedConcept, SearchHit, TocNode, TocQueryError,
+    TypeCount, ValidationFinding,
 };
 use serde::Serialize;
 

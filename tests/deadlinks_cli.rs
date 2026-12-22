@@ -1138,6 +1138,24 @@ fn quiet_suppresses_stderr_summary_preserves_findings_and_errors_and_rejects_inv
     }
 }
 
+// -----------------------------------------------------------------------------
+// Public API surface of the diagnostic (`src/core/mod.rs`, `src/lib.rs`)
+// -----------------------------------------------------------------------------
+
+/// `DeadLinkDiagnostic` and `diagnose_deadlinks` are re-exported flat at `okfq::core` and at the
+/// crate root like every other public item of `src/core/*`; the assignments compile only when both
+/// spellings denote one type and one function.
+#[test]
+fn dead_link_diagnostic_and_diagnose_deadlinks_resolve_at_the_crate_root_and_core() {
+    use okfq::{BundleSnapshot, DeadLinkDiagnostic, core};
+
+    let diagnostic: fn(&core::DeadLinkDiagnostic) = |_: &DeadLinkDiagnostic| {};
+    let diagnose_root: fn(&BundleSnapshot) -> Vec<core::DeadLinkDiagnostic> =
+        okfq::diagnose_deadlinks;
+    let diagnose_core: fn(&BundleSnapshot) -> Vec<DeadLinkDiagnostic> = core::diagnose_deadlinks;
+    let _ = (diagnostic, diagnose_root, diagnose_core);
+}
+
 #[test]
 fn format_json_fixture_round_trips_counts_and_emits_structured_errors() {
     let temp = TempDir::new("deadlinks-json-fixture");
