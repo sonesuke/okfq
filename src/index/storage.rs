@@ -73,6 +73,9 @@ pub fn derive_bundle_key(root: &BundleRoot) -> String {
 ///   `<cache_dir>/index/<bundle-key>/` when a build or rebuild is required, and write the fresh
 ///   Tantivy index and `okfq-index-meta.json` there without ever modifying `&BundleRoot` (and
 ///   performing zero writes when an existing valid index is already up to date).
+/// - [`Self::remove`] deletes the verified non-symlink per-bundle index directory
+///   `<cache_dir>/index/<bundle-key>/` if it exists, creating no cache directories and never
+///   modifying `&BundleRoot`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IndexDirectory {
     cache_dir: PathBuf,
@@ -482,6 +485,47 @@ impl IndexDirectory {
     ) -> Result<(SearchIndex, IndexState), IndexError> {
         let plan = self.plan_auto_refresh(documents)?;
         self.execute_auto_refresh(plan, documents, tokenizers, Some(built_at))
+    }
+
+    /// Deletes the verified non-symlink per-bundle index directory
+    /// (`<cache_dir>/index/<bundle-key>/`) for this bundle if it exists, without creating any
+    /// cache directories and without modifying any file or directory under `&BundleRoot`
+    /// (`docs/behaviors/build-index.md`, `docs/rules/bundle-root-path-isolation.md`).
+    ///
+    /// Returns `Ok(true)` when an existing cached index directory for this bundle was removed, or
+    /// `Ok(false)` when no cached index directory existed for this bundle.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IndexError::BoundaryViolation`] when `<cache_dir>/index`, `<bundle-key>`, or any
+    /// entry inside it is a symbolic link, escapes containment, or overlaps `&BundleRoot`
+    /// (rejected before any deletions occur); [`IndexError::NotADirectory`] when an existing
+    /// component is not a directory; or [`IndexError::Io`] when inspecting or removing the index
+    /// directory fails.
+    pub fn remove(&self) -> Result<bool, IndexError> {
+        let Some(canonical_dir) = self.validate_existing_index_dir_readonly()? else {
+            return Ok(false);
+        };
+
+        // Pass 1: inspect every existing entry strictly read-only before removing anything so a
+        // malicious or unexpected symlink inside the directory is rejected without partial deletes.
+        verify_entries_contained(
+            &canonical_dir,
+            &canonical_dir,
+            &self.path,
+            &self.bundle_canonical_path,
+        )?;
+
+        // Pass 2: remove verified existing entries strictly inside `canonical_dir`, then remove
+        // `canonical_dir` itself.
+        clear_verified_directory_contents(&canonical_dir, &self.path)?;
+        fs::remove_dir(&canonical_dir).map_err(|source| IndexError::Io {
+            path: self.path.clone(),
+            operation: "remove index directory",
+            source,
+        })?;
+
+        Ok(true)
     }
 
     fn is_metadata_fresh(&self, metadata: &IndexMetadata, documents: &[SearchDocument]) -> bool {
