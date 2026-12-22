@@ -390,6 +390,37 @@ struct LoadedBundle {
     root: BundleRoot,
     snapshot: BundleSnapshot,
     used_default_cwd: bool,
+    /// One-line `note:` naming the nearest ancestor directory whose `index.md` declares
+    /// `okf_version` when the selected bundle root has no `index.md` (the bundle root resolution
+    /// shared by every bundle-reading subcommand).
+    root_note: Option<String>,
+}
+
+/// A successfully executed subcommand paired with the bundle-root note to write to `stderr`.
+struct ExecutedCommand {
+    /// The outcome to render.
+    outcome: CommandOutcome,
+    root_note: Option<String>,
+}
+
+impl CommandOutcome {
+    /// Returns whether `--quiet` is active for this subcommand (`false` for `help` and `version`).
+    fn quiet(&self) -> bool {
+        match self {
+            Self::Deadlinks { quiet, .. }
+            | Self::Validate { quiet, .. }
+            | Self::Format { quiet, .. }
+            | Self::Find { quiet, .. }
+            | Self::Links { quiet, .. }
+            | Self::Toc { quiet, .. }
+            | Self::Index { quiet, .. }
+            | Self::IndexList { quiet, .. }
+            | Self::IndexRemove { quiet, .. }
+            | Self::IndexPrune { quiet, .. } => *quiet,
+            Self::Search(outcome) => outcome.quiet,
+            Self::Help(_) | Self::Version(_) => false,
+        }
+    }
 }
 
 /// Operational failure while converting the host system clock into a [`UtcTimestamp`].
@@ -615,8 +646,8 @@ where
     WOut: Write,
     WErr: Write,
 {
-    let outcome = match execute(args, deps) {
-        Ok(outcome) => outcome,
+    let executed = match execute(args, deps) {
+        Ok(executed) => executed,
         Err(failure) => {
             match (failure.format, failure.command) {
                 (OutputFormat::Json, Some(command)) => {
@@ -630,6 +661,12 @@ where
             return Ok(ExitCode::from(EXIT_OPERATIONAL_ERROR));
         }
     };
+    let ExecutedCommand { outcome, root_note } = executed;
+
+    if let Some(note) = root_note.as_deref().filter(|_| !outcome.quiet()) {
+        writeln!(stderr, "{note}")?;
+        stderr.flush()?;
+    }
 
     match outcome {
         CommandOutcome::Deadlinks {
@@ -1010,7 +1047,7 @@ where
 fn execute<I, FCwd, FNow, FIndexDir, FIndexCache, FWriteBundle>(
     args: I,
     deps: CliDeps<FCwd, FNow, FIndexDir, FIndexCache, FWriteBundle>,
-) -> Result<CommandOutcome, CliFailure>
+) -> Result<ExecutedCommand, CliFailure>
 where
     I: IntoIterator<Item = OsString>,
     FCwd: FnOnce() -> io::Result<PathBuf>,
@@ -1036,7 +1073,7 @@ where
 fn execute_command<FCwd, FNow, FIndexDir, FIndexCache, FWriteBundle>(
     command: Command,
     deps: CliDeps<FCwd, FNow, FIndexDir, FIndexCache, FWriteBundle>,
-) -> Result<CommandOutcome, CliError>
+) -> Result<ExecutedCommand, CliError>
 where
     FCwd: FnOnce() -> io::Result<PathBuf>,
     FNow: FnOnce() -> Result<UtcTimestamp, SystemClockError>,
@@ -1059,12 +1096,15 @@ where
         } => {
             let loaded = load_command_bundle(bundle, get_cwd)?;
             let concept_count = ConceptGraph::build(&loaded.snapshot).node_count();
-            Ok(CommandOutcome::Deadlinks {
-                bundle: loaded.root.canonical_path().to_path_buf(),
-                findings: diagnose_deadlinks(&loaded.snapshot),
-                concept_count,
-                quiet,
-                format,
+            Ok(ExecutedCommand {
+                outcome: CommandOutcome::Deadlinks {
+                    bundle: loaded.root.canonical_path().to_path_buf(),
+                    findings: diagnose_deadlinks(&loaded.snapshot),
+                    concept_count,
+                    quiet,
+                    format,
+                },
+                root_note: loaded.root_note,
             })
         }
         Command::Validate {
@@ -1075,13 +1115,16 @@ where
         } => {
             let loaded = load_command_bundle(bundle, get_cwd)?;
             let concept_count = ConceptGraph::build(&loaded.snapshot).node_count();
-            Ok(CommandOutcome::Validate {
-                bundle: loaded.root.canonical_path().to_path_buf(),
-                findings: validate_bundle(&loaded.snapshot),
-                concept_count,
-                strict,
-                quiet,
-                format,
+            Ok(ExecutedCommand {
+                outcome: CommandOutcome::Validate {
+                    bundle: loaded.root.canonical_path().to_path_buf(),
+                    findings: validate_bundle(&loaded.snapshot),
+                    concept_count,
+                    strict,
+                    quiet,
+                    format,
+                },
+                root_note: loaded.root_note,
             })
         }
         Command::Format {
@@ -1119,19 +1162,22 @@ where
                     findings.push(FormatFinding::Error(error));
                 }
                 findings.sort_by(|left, right| left.path().cmp(right.path()));
-                Ok(CommandOutcome::Format {
-                    bundle: bundle_canonical,
-                    changed,
-                    unchanged,
-                    invalid,
-                    findings,
-                    summary: FormatSummary::Check {
-                        formatted: already_formatted,
-                        need_formatting,
-                        invalid: invalid_count,
+                Ok(ExecutedCommand {
+                    outcome: CommandOutcome::Format {
+                        bundle: bundle_canonical,
+                        changed,
+                        unchanged,
+                        invalid,
+                        findings,
+                        summary: FormatSummary::Check {
+                            formatted: already_formatted,
+                            need_formatting,
+                            invalid: invalid_count,
+                        },
+                        quiet,
+                        format,
                     },
-                    quiet,
-                    format,
+                    root_note: loaded.root_note,
                 })
             } else {
                 let written = if formatted.has_errors() {
@@ -1159,19 +1205,22 @@ where
                     .into_iter()
                     .map(FormatFinding::Error)
                     .collect();
-                Ok(CommandOutcome::Format {
-                    bundle: bundle_canonical,
-                    changed: written,
-                    unchanged,
-                    invalid,
-                    findings,
-                    summary: FormatSummary::Write {
-                        formatted: formatted_count,
-                        unchanged: unchanged_count,
-                        invalid: invalid_count,
+                Ok(ExecutedCommand {
+                    outcome: CommandOutcome::Format {
+                        bundle: bundle_canonical,
+                        changed: written,
+                        unchanged,
+                        invalid,
+                        findings,
+                        summary: FormatSummary::Write {
+                            formatted: formatted_count,
+                            unchanged: unchanged_count,
+                            invalid: invalid_count,
+                        },
+                        quiet,
+                        format,
                     },
-                    quiet,
-                    format,
+                    root_note: loaded.root_note,
                 })
             }
         }
@@ -1198,12 +1247,15 @@ where
                 .into_iter()
                 .map(AbsentFilterNote)
                 .collect();
-            Ok(CommandOutcome::Find {
-                bundle: loaded.root.canonical_path().to_path_buf(),
-                output,
-                notes,
-                quiet,
-                format,
+            Ok(ExecutedCommand {
+                outcome: CommandOutcome::Find {
+                    bundle: loaded.root.canonical_path().to_path_buf(),
+                    output,
+                    notes,
+                    quiet,
+                    format,
+                },
+                root_note: loaded.root_note,
             })
         }
         Command::Links {
@@ -1218,11 +1270,14 @@ where
             let loaded = load_command_bundle(bundle, get_cwd)?;
             let query = resolve_links_query(&loaded, query)?;
             let results = evaluate_links(&loaded.snapshot, &query).map_err(CliError::LinksQuery)?;
-            Ok(CommandOutcome::Links {
-                bundle: loaded.root.canonical_path().to_path_buf(),
-                results,
-                quiet,
-                format,
+            Ok(ExecutedCommand {
+                outcome: CommandOutcome::Links {
+                    bundle: loaded.root.canonical_path().to_path_buf(),
+                    results,
+                    quiet,
+                    format,
+                },
+                root_note: loaded.root_note,
             })
         }
         Command::Toc {
@@ -1249,13 +1304,16 @@ where
             } else {
                 count_toc_concepts(&nodes)
             };
-            Ok(CommandOutcome::Toc {
-                bundle: loaded.root.canonical_path().to_path_buf(),
-                nodes,
-                concept_count: shown_count,
-                hidden_count: concept_count.saturating_sub(shown_count),
-                quiet,
-                format,
+            Ok(ExecutedCommand {
+                outcome: CommandOutcome::Toc {
+                    bundle: loaded.root.canonical_path().to_path_buf(),
+                    nodes,
+                    concept_count: shown_count,
+                    hidden_count: concept_count.saturating_sub(shown_count),
+                    quiet,
+                    format,
+                },
+                root_note: loaded.root_note,
             })
         }
         Command::Index {
@@ -1270,15 +1328,18 @@ where
             let (metadata, state) = index_dir
                 .sync_at(&documents, force, built_at)
                 .map_err(CliError::Index)?;
-            Ok(CommandOutcome::Index {
-                bundle: loaded.root.canonical_path().to_path_buf(),
-                outcome: IndexOutcome {
-                    indexed_count: metadata.documents.len(),
-                    index_path: index_dir.path().to_path_buf(),
-                    state,
+            Ok(ExecutedCommand {
+                outcome: CommandOutcome::Index {
+                    bundle: loaded.root.canonical_path().to_path_buf(),
+                    outcome: IndexOutcome {
+                        indexed_count: metadata.documents.len(),
+                        index_path: index_dir.path().to_path_buf(),
+                        state,
+                    },
+                    quiet,
+                    format,
                 },
-                quiet,
-                format,
+                root_note: loaded.root_note,
             })
         }
         Command::Index {
@@ -1288,11 +1349,11 @@ where
         } => {
             let cache = resolve_index_cache().map_err(CliError::Index)?;
             let entries = cache.list_indexes().map_err(CliError::Index)?;
-            Ok(CommandOutcome::IndexList {
+            Ok(without_root_note(CommandOutcome::IndexList {
                 entries,
                 quiet,
                 format,
-            })
+            }))
         }
         Command::Index {
             mode: IndexMode::Remove { bundle },
@@ -1302,14 +1363,14 @@ where
             let root = BundleRoot::new(&bundle).map_err(CliError::Bundle)?;
             let index_dir = resolve_index_dir(&root).map_err(CliError::Index)?;
             let removed = index_dir.remove().map_err(CliError::Index)?;
-            Ok(CommandOutcome::IndexRemove {
+            Ok(without_root_note(CommandOutcome::IndexRemove {
                 bundle: root.canonical_path().to_path_buf(),
                 bundle_key: index_dir.bundle_key().to_owned(),
                 index_path: index_dir.path().to_path_buf(),
                 removed,
                 quiet,
                 format,
-            })
+            }))
         }
         Command::Index {
             mode: IndexMode::Prune,
@@ -1318,11 +1379,11 @@ where
         } => {
             let cache = resolve_index_cache().map_err(CliError::Index)?;
             let report = cache.prune_indexes().map_err(CliError::Index)?;
-            Ok(CommandOutcome::IndexPrune {
+            Ok(without_root_note(CommandOutcome::IndexPrune {
                 report,
                 quiet,
                 format,
-            })
+            }))
         }
         Command::Search {
             bundle,
@@ -1360,18 +1421,28 @@ where
             } else {
                 None
             };
-            Ok(CommandOutcome::Search(SearchOutcome {
-                bundle: loaded.root.canonical_path().to_path_buf(),
-                hits,
-                explanation,
-                index_state,
-                bundle_key: index_dir.bundle_key().to_owned(),
-                quiet,
-                format,
-            }))
+            Ok(ExecutedCommand {
+                outcome: CommandOutcome::Search(SearchOutcome {
+                    bundle: loaded.root.canonical_path().to_path_buf(),
+                    hits,
+                    explanation,
+                    index_state,
+                    bundle_key: index_dir.bundle_key().to_owned(),
+                    quiet,
+                    format,
+                }),
+                root_note: loaded.root_note,
+            })
         }
-        Command::Help { topic } => Ok(CommandOutcome::Help(render_help(topic))),
-        Command::Version => Ok(CommandOutcome::Version(VERSION_OUTPUT)),
+        Command::Help { topic } => Ok(without_root_note(CommandOutcome::Help(render_help(topic)))),
+        Command::Version => Ok(without_root_note(CommandOutcome::Version(VERSION_OUTPUT))),
+    }
+}
+
+fn without_root_note(outcome: CommandOutcome) -> ExecutedCommand {
+    ExecutedCommand {
+        outcome,
+        root_note: None,
     }
 }
 
@@ -1682,11 +1753,25 @@ where
     let root =
         BundleRoot::new(&bundle_path).map_err(|error| map_bundle_error(error, used_default_cwd))?;
     let snapshot = load_bundle(&root).map_err(|error| map_bundle_error(error, used_default_cwd))?;
+    let root_note = root
+        .find_ancestor_declaring_okf_version()
+        .map(|hint| bundle_root_note(&root, &hint.directory));
     Ok(LoadedBundle {
         root,
         snapshot,
         used_default_cwd,
+        root_note,
     })
+}
+
+fn bundle_root_note(root: &BundleRoot, ancestor: &Path) -> String {
+    format!(
+        "note: bundle root '{}' has no index.md; ancestor '{}' has an index.md declaring \
+         okf_version; use --bundle '{}' if that is the bundle root",
+        root.canonical_path().display(),
+        ancestor.display(),
+        ancestor.display()
+    )
 }
 
 fn map_bundle_error(error: OperationalError, used_default_cwd: bool) -> CliError {

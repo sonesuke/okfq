@@ -50,6 +50,85 @@ impl Drop for TempDir {
     }
 }
 
+#[allow(dead_code)]
+/// A bundle whose root `index.md` declares `okf_version`, holding one concept under
+/// `handbook/guides/`, for checking the bundle-root note of the bundle-reading subcommands.
+///
+/// `bundle_root` is `bundle` (it has the `index.md`), `handbook` is `bundle/handbook` and
+/// `guides` is `bundle/handbook/guides`; neither `handbook` nor `guides` has an `index.md`, so
+/// selecting either as the bundle root yields the note naming `bundle_root`.
+pub struct AncestorBundleFixture {
+    /// Bundle root whose `index.md` declares `okf_version`.
+    pub bundle_root: PathBuf,
+    /// First-level subdirectory without an `index.md`.
+    pub handbook: PathBuf,
+    /// Second-level subdirectory without an `index.md`, holding the concept.
+    pub guides: PathBuf,
+}
+
+impl AncestorBundleFixture {
+    #[allow(dead_code)]
+    /// Returns `bundle_root` as `&str` for passing it as a CLI argument.
+    pub fn bundle_root_str(&self) -> &str {
+        path_str(&self.bundle_root)
+    }
+
+    #[allow(dead_code)]
+    /// Returns `handbook` as `&str` for passing it as a CLI argument.
+    pub fn handbook_str(&self) -> &str {
+        path_str(&self.handbook)
+    }
+
+    #[allow(dead_code)]
+    /// Returns `guides` as `&str` for passing it as a CLI argument.
+    pub fn guides_str(&self) -> &str {
+        path_str(&self.guides)
+    }
+}
+
+#[allow(dead_code)]
+/// Returns `path` as `&str`, panicking when the temporary path is not UTF-8.
+pub fn path_str(path: &Path) -> &str {
+    path.to_str().expect("test path must be UTF-8")
+}
+
+#[allow(dead_code)]
+/// Writes [`AncestorBundleFixture`] under `temp` and returns its non-canonical paths.
+pub fn write_ancestor_bundle_fixture(temp: &TempDir) -> AncestorBundleFixture {
+    let bundle_root = temp.child("bundle");
+    let handbook = bundle_root.join("handbook");
+    let guides = handbook.join("guides");
+    write_file(
+        &bundle_root.join("index.md"),
+        "---\nokf_version: \"0.3\"\ntitle: Bundle\n---\n\n# Bundle\n",
+    );
+    write_file(
+        &guides.join("validate-bundle.md"),
+        "---\ntype: Use Case\ntitle: Validate Bundle\n---\n\nValidate the bundle.\n",
+    );
+    AncestorBundleFixture {
+        bundle_root,
+        handbook,
+        guides,
+    }
+}
+
+#[allow(dead_code)]
+/// Returns the exact one-line bundle-root note `okfq` writes to standard error when `selected` is
+/// the bundle root and `ancestor` is the nearest ancestor whose `index.md` declares `okf_version`
+/// (both canonicalized, as the CLI prints canonical paths).
+pub fn expected_ancestor_note(selected: &Path, ancestor: &Path) -> String {
+    let selected = fs::canonicalize(selected).expect("selected bundle root canonicalizable");
+    let ancestor = fs::canonicalize(ancestor).expect("ancestor directory canonicalizable");
+    format!(
+        "note: bundle root '{}' has no index.md; ancestor '{}' has an index.md declaring \
+         okf_version; use --bundle '{}' if that is the bundle root\n",
+        selected.display(),
+        ancestor.display(),
+        ancestor.display()
+    )
+}
+
 /// RAII guard that removes permissions from a path and restores them on drop so temporary
 /// directories always clean up cleanly even when a test assertion fails.
 #[cfg(unix)]

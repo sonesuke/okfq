@@ -29,7 +29,10 @@ use okfq::{
     strip_snippet_markers,
 };
 
-use crate::common::{TempDir, create_dir, fingerprint_tree, write_file};
+use crate::common::{
+    TempDir, create_dir, expected_ancestor_note, fingerprint_tree, write_ancestor_bundle_fixture,
+    write_file,
+};
 #[cfg(unix)]
 use crate::common::{UnreadableGuard, permission_bits_are_enforced, symlink};
 
@@ -3417,5 +3420,58 @@ fn japanese_compound_query_matches_all_tokens_highlights_full_term_and_rebuilds_
     assert_eq!(
         rebuilt_meta["tokenizer_signature"],
         "ja_cjk_bigram:v1+en_stem:v1"
+    );
+}
+
+#[test]
+fn bundle_root_without_index_md_notes_nearest_ancestor_declaring_okf_version() {
+    let temp = TempDir::new("search-ancestor-note");
+    let cache = IsolatedCache::new(&temp);
+    let fixture = write_ancestor_bundle_fixture(&temp);
+    let note = expected_ancestor_note(&fixture.guides, &fixture.bundle_root);
+
+    let output = run_okfq(
+        ["search", "--bundle", fixture.guides_str(), "validate"],
+        None,
+        &cache,
+    );
+    assert_eq!(output.code, Some(0));
+    assert!(
+        output.stderr.starts_with(&note),
+        "stdout={:?} stderr={:?}",
+        output.stdout,
+        output.stderr
+    );
+
+    let quiet = run_okfq(
+        [
+            "search",
+            "--bundle",
+            fixture.guides_str(),
+            "validate",
+            "--quiet",
+        ],
+        None,
+        &cache,
+    );
+    assert_eq!(quiet.code, Some(0));
+    assert!(
+        quiet.stderr.is_empty(),
+        "stdout={:?} stderr={:?}",
+        quiet.stdout,
+        quiet.stderr
+    );
+
+    let root = run_okfq(
+        ["search", "--bundle", fixture.bundle_root_str(), "validate"],
+        None,
+        &cache,
+    );
+    assert_eq!(root.code, Some(0));
+    assert!(
+        !root.stderr.contains("note:"),
+        "stdout={:?} stderr={:?}",
+        root.stdout,
+        root.stderr
     );
 }

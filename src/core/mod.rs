@@ -41,8 +41,8 @@ pub use crate::core::find::{
     evaluate_find, find_concepts, is_concept_stale, list_concept_types,
 };
 pub use crate::core::frontmatter::{
-    FrontmatterError, FrontmatterSplit, YamlMapping, YamlValue, is_concept_frontmatter,
-    parse_frontmatter, parse_frontmatter_yaml, split_frontmatter,
+    FrontmatterError, FrontmatterSplit, YamlMapping, YamlValue, declares_okf_version,
+    is_concept_frontmatter, parse_frontmatter, parse_frontmatter_yaml, split_frontmatter,
 };
 pub use crate::core::frontmatter_format::{
     FormatError, FormatErrorCause, FormattedFrontmatter, extract_and_format_frontmatter,
