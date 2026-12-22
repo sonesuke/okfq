@@ -45,10 +45,11 @@ use okfq::{
     AbsentFilterValue, BundleRoot, BundleSnapshot, CachedIndexEntry, ConceptGraph, DeadLinkFinding,
     FindQuery, FindQueryError, FormatCheckFinding, FormatError, FormattedBundle, IndexCache,
     IndexDirectory, IndexError, IndexState, LinksQuery, LinksQueryError, OperationalError,
-    PruneReport, QueryExplanation, SearchHit, TocNode, TocQuery, TocQueryError, TocSubdirErrorKind,
-    TypeCount, UnknownConceptReason, UtcTimestamp, ValidationFinding, build_toc, check_deadlinks,
-    compare_freshness, evaluate_find, extract_search_documents, format_bundle, load_bundle,
-    render_toc, resolve_starting_concept, resolve_toc_subdir, traverse_links, validate_bundle,
+    PruneReport, QueryExplanation, ReachedConcept, SearchHit, TocNode, TocQuery, TocQueryError,
+    TocSubdirErrorKind, TypeCount, UnknownConceptReason, UtcTimestamp, ValidationFinding,
+    build_toc, check_deadlinks, compare_freshness, evaluate_find, evaluate_links,
+    extract_search_documents, format_bundle, load_bundle, render_toc, resolve_starting_concept,
+    resolve_toc_subdir, validate_bundle,
 };
 
 use crate::cli::args::{
@@ -326,7 +327,7 @@ enum CommandOutcome {
     },
     Links {
         bundle: PathBuf,
-        paths: Vec<String>,
+        results: Vec<ReachedConcept>,
         quiet: bool,
         format: OutputFormat,
     },
@@ -764,14 +765,14 @@ where
         } => emit_find_results(&bundle, &output, &notes, quiet, format, stdout, stderr),
         CommandOutcome::Links {
             bundle,
-            paths,
+            results,
             quiet,
             format,
         } => {
-            let summary = format!("okfq links: {} results", paths.len());
+            let summary = format!("okfq links: {} results", results.len());
             match format {
                 OutputFormat::Text => emit_lines_with_summary(
-                    &paths,
+                    &results,
                     EXIT_OK,
                     "concept paths",
                     &summary,
@@ -781,7 +782,7 @@ where
                 ),
                 OutputFormat::Json => emit_json_with_summary(
                     "links",
-                    json::serialize_links(&bundle, &paths),
+                    json::serialize_links(&bundle, &results),
                     EXIT_OK,
                     &summary,
                     quiet,
@@ -1141,10 +1142,10 @@ where
             let query = LinksQuery::from_raw(query).map_err(CliError::LinksQuery)?;
             let loaded = load_command_bundle(bundle, get_cwd)?;
             let query = resolve_links_query(&loaded, query)?;
-            let paths = traverse_links(&loaded.snapshot, &query).map_err(CliError::LinksQuery)?;
+            let results = evaluate_links(&loaded.snapshot, &query).map_err(CliError::LinksQuery)?;
             Ok(CommandOutcome::Links {
                 bundle: loaded.root.canonical_path().to_path_buf(),
-                paths,
+                results,
                 quiet,
                 format,
             })

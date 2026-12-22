@@ -48,8 +48,9 @@ pub use crate::core::frontmatter_format::{
 };
 pub use crate::core::hash::{sha256, sha256_hex};
 pub use crate::core::links::{
-    ConceptGraph, Depth, DepthErrorKind, EdgeFilter, EdgeKind, LinkDirection, LinksQuery,
-    LinksQueryError, RawLinksQuery, UnknownConceptReason, resolve_starting_concept, traverse_links,
+    ConceptGraph, Depth, DepthErrorKind, EdgeFilter, EdgeKind, EdgeLabel, LinkDirection,
+    LinksQuery, LinksQueryError, PathField, RawLinksQuery, ReachedConcept, StepDirection,
+    UnknownConceptReason, evaluate_links, resolve_starting_concept, traverse_links,
 };
 pub use crate::core::markdown_format::{display_width, format_markdown_body};
 pub use crate::core::reference::{
