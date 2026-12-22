@@ -2262,3 +2262,716 @@ fn bundle_root_without_index_md_notes_nearest_ancestor_declaring_okf_version() {
     let root = run_find_bundle(&fixture.bundle_root, &[]);
     assert_eq!(root.stderr, "okfq find: 1 result\n");
 }
+
+// -----------------------------------------------------------------------------
+// Levels first exercised at their own `--bundle path` spelling: `--format text` spellings,
+// `--quiet` without another filter, `JSON report`, `JSON error object` for every exit-2 level,
+// filtered `--list-types`, absent filter values with `--bundle <path>` (REQ-FIND-08,
+// REQ-FIND-09, REQ-FIND-11)
+// -----------------------------------------------------------------------------
+
+/// Asserts `exit status`, `standard output` and `standard error` of two runs are identical.
+fn assert_same_outputs(actual: &CliOutput, expected: &CliOutput) {
+    assert_eq!(
+        actual.code, expected.code,
+        "exit status differs; stdout={:?} stderr={:?}",
+        actual.stdout, actual.stderr
+    );
+    assert_eq!(actual.stdout, expected.stdout);
+    assert_eq!(actual.stderr, expected.stderr);
+}
+
+/// Writes a bundle holding one concept per type, tag and status so that `alpha` and `beta`
+/// occur as tags, `Actor`, `Behavior`, `Use Case` and `Rule` occur as types, and `stable`,
+/// `draft` and `deprecated` occur as statuses, while `NoSuchType`, `archived` and
+/// `human-reviewed` occur on no concept.
+fn write_mixed_bundle(temp: &TempDir) -> PathBuf {
+    let bundle_dir = temp.child("bundle");
+    write_file(
+        &bundle_dir.join("a/actor.md"),
+        "---\ntype: Actor\ntags: [alpha, marketing]\nstatus: stable\n---\n\n# Actor\n",
+    );
+    write_file(
+        &bundle_dir.join("b/behavior.md"),
+        "---\ntype: Behavior\ntags: [beta]\nstatus: draft\n---\n\n# Behavior\n",
+    );
+    write_file(
+        &bundle_dir.join("c/use-case.md"),
+        "---\ntype: Use Case\ntags: [alpha]\nstatus: deprecated\n---\n\n# Use Case\n",
+    );
+    write_file(
+        &bundle_dir.join("d/rule.md"),
+        "---\ntype: Rule\ntags: [beta]\nstatus: stable\n---\n\n# Rule\n",
+    );
+    bundle_dir
+}
+
+const MIXED_PATHS: &[&str] = &["a/actor.md", "b/behavior.md", "c/use-case.md", "d/rule.md"];
+
+const MIXED_TYPE_LINES: &[&str] = &["Actor\t1", "Behavior\t1", "Rule\t1", "Use Case\t1"];
+
+const NO_SUCH_TYPE_NOTE: &str =
+    "note: no concept has type 'NoSuchType'; see 'okfq find --list-types'.";
+
+/// Parses `standard error` as exactly one LF-terminated `JSON error object` and asserts its
+/// shape: `schema` `1`, `command` `find`, `status` `error`, `error.kind` `expected_kind`, an
+/// `error.message` holding every needle, and no key other than `kind`, `message` and `path`.
+fn assert_json_error_object(output: &CliOutput, expected_kind: &str, message_needles: &[&str]) {
+    assert_eq!(
+        output.code,
+        Some(2),
+        "expected exit 2; stdout={:?}, stderr={:?}",
+        output.stdout,
+        output.stderr
+    );
+    assert!(
+        output.stdout.is_empty(),
+        "JSON error object must leave stdout empty, got {:?}",
+        output.stdout
+    );
+    assert!(
+        output.stderr.ends_with('\n') && !output.stderr.contains('\r'),
+        "JSON error object must be LF-terminated, got {:?}",
+        output.stderr
+    );
+    assert_eq!(
+        output.stderr.lines().count(),
+        1,
+        "JSON error object must be one line, got {:?}",
+        output.stderr
+    );
+    let value: serde_json::Value = serde_json::from_str(output.stderr.trim_end_matches('\n'))
+        .unwrap_or_else(|error| {
+            panic!("standard error must be JSON: {error}: {:?}", output.stderr)
+        });
+    let object = value.as_object().expect("JSON error object is an object");
+    assert_eq!(object.len(), 4, "exactly four top-level keys: {object:?}");
+    assert_eq!(value["schema"], 1);
+    assert_eq!(value["command"], "find");
+    assert_eq!(value["status"], "error");
+    let error = value["error"].as_object().expect("error is an object");
+    assert_eq!(
+        error["kind"], expected_kind,
+        "standard error: {:?}",
+        output.stderr
+    );
+    let message = error["message"]
+        .as_str()
+        .unwrap_or_else(|| panic!("error.message must be a string: {error:?}"));
+    for needle in message_needles {
+        assert!(
+            message.contains(needle),
+            "expected error.message {:?} to contain {:?}",
+            message,
+            needle
+        );
+    }
+    for key in error.keys() {
+        assert!(
+            matches!(key.as_str(), "kind" | "message" | "path"),
+            "unexpected error key {key:?}"
+        );
+    }
+}
+
+/// Parses `standard output` as exactly one LF-terminated `JSON report` whose `results` are the
+/// `{"path"}` objects of `expected_paths` in order, and whose `bundle` is the canonical bundle
+/// root; `expected_stderr` is the exact `standard error`.
+fn assert_json_paths_report(
+    output: &CliOutput,
+    bundle: &Path,
+    expected_paths: &[&str],
+    expected_stderr: &str,
+) {
+    assert_eq!(
+        output.code,
+        Some(0),
+        "expected exit 0; stdout={:?}, stderr={:?}",
+        output.stdout,
+        output.stderr
+    );
+    assert_eq!(output.stderr, expected_stderr);
+    assert!(
+        output.stdout.ends_with('\n') && !output.stdout.contains('\r'),
+        "JSON report must be LF-terminated, got {:?}",
+        output.stdout
+    );
+    assert_eq!(output.stdout.lines().count(), 1, "one JSON report line");
+    let value: serde_json::Value = serde_json::from_str(output.stdout.trim_end_matches('\n'))
+        .unwrap_or_else(|error| panic!("standard output must be JSON: {error}"));
+    let object = value.as_object().expect("JSON report is an object");
+    assert_eq!(object.len(), 5, "exactly five top-level keys: {object:?}");
+    assert_eq!(value["schema"], 1);
+    assert_eq!(value["command"], "find");
+    assert_eq!(value["status"], "ok");
+    let canonical = std::fs::canonicalize(bundle).expect("bundle root canonicalizes");
+    assert_eq!(value["bundle"], canonical.to_string_lossy().as_ref());
+    let expected: Vec<serde_json::Value> = expected_paths
+        .iter()
+        .map(|path| serde_json::json!({ "path": path }))
+        .collect();
+    assert_eq!(value["results"], serde_json::Value::Array(expected));
+}
+
+/// Runs `okfq find` with the bundle as the positional `<bundle>` placed after every filter flag.
+fn run_find_positional(bundle: &Path, filter_args: &[&str]) -> CliOutput {
+    let mut args: Vec<OsString> = vec![OsString::from("find")];
+    args.extend(filter_args.iter().map(OsString::from));
+    args.push(bundle.as_os_str().to_os_string());
+    run_okfq(args, None)
+}
+
+#[test]
+fn explicit_format_text_spellings_match_omitted_format_at_every_bundle_spelling() {
+    // Nearest existing run: `format_json_fixture_round_trips_paths_and_list_types_and_emits_structured_errors`
+    // (`--format json` on a positional `docs`; every `text` run passes `--format` omitted).
+    let temp = TempDir::new("find-format-text");
+    let bundle_dir = write_mixed_bundle(&temp);
+    let before = fingerprint_tree(&bundle_dir);
+
+    for spelling in [
+        ["--format", "text"].as_slice(),
+        ["--format=text"].as_slice(),
+    ] {
+        let mut with_types = spelling.to_vec();
+        with_types.extend(["--list-types"]);
+        let mut with_absent = spelling.to_vec();
+        with_absent.extend(["--type", "NoSuchType"]);
+        let mut with_quiet = spelling.to_vec();
+        with_quiet.push("--quiet");
+
+        // `--bundle <path>`: unfiltered, `--list-types`, absent filter value and `--quiet`.
+        let paths = run_find_bundle(&bundle_dir, spelling);
+        assert_sorted_concept_paths(&paths, MIXED_PATHS);
+        assert_sorted_lines(&run_find_bundle(&bundle_dir, &with_types), MIXED_TYPE_LINES);
+        let absent = run_find_bundle(&bundle_dir, &with_absent);
+        assert_empty_with_notes(&absent, &[NO_SUCH_TYPE_NOTE]);
+        let quiet = run_find_bundle(&bundle_dir, &with_quiet);
+        assert_eq!(quiet.code, Some(0));
+        assert_eq!(quiet.stdout, paths.stdout);
+        assert!(quiet.stderr.is_empty(), "stderr={:?}", quiet.stderr);
+
+        // `positional existing directory` and `omitted` yield byte-identical outputs.
+        let positional = run_find_positional(&bundle_dir, spelling);
+        assert_same_outputs(&positional, &paths);
+        let omitted = run_find_omitted(&bundle_dir, spelling);
+        assert_same_outputs(&omitted, &paths);
+        let positional_types = run_find_positional(&bundle_dir, &with_types);
+        assert_same_outputs(
+            &positional_types,
+            &run_find_bundle(&bundle_dir, &with_types),
+        );
+        let positional_absent = run_find_positional(&bundle_dir, &with_absent);
+        assert_same_outputs(&positional_absent, &absent);
+        let positional_quiet = run_find_positional(&bundle_dir, &with_quiet);
+        assert_same_outputs(&positional_quiet, &quiet);
+        let omitted_quiet = run_find_omitted(&bundle_dir, &with_quiet);
+        assert_same_outputs(&omitted_quiet, &quiet);
+    }
+
+    // An empty bundle under both explicit spellings: empty stdout and the summary line.
+    let empty = temp.child("empty");
+    create_dir(&empty);
+    assert_no_concept_paths(&run_find_bundle(&empty, &["--format", "text"]));
+    assert_no_concept_paths(&run_find_bundle(&empty, &["--format=text"]));
+    assert_no_concept_paths(&run_find_positional(&empty, &["--format=text"]));
+
+    assert_eq!(fingerprint_tree(&bundle_dir), before);
+}
+
+#[test]
+fn quiet_at_existing_directory_without_filters_and_with_filters_keeps_results() {
+    // Nearest existing run: `quiet_suppresses_summary_and_absent_filter_notes_while_preserving_results_and_errors`
+    // (`docs --quiet --type Actor --type Use_Case`, on a positional bundle).
+    let temp = TempDir::new("find-quiet-existing");
+    let bundle_dir = write_mixed_bundle(&temp);
+    let before = fingerprint_tree(&bundle_dir);
+
+    // Row 56: `--quiet` alone keeps sorted concept paths and empties `standard error`.
+    let quiet = assert_explicit_matches_omitted(&bundle_dir, &["--quiet"]);
+    assert_eq!(quiet.code, Some(0));
+    assert_eq!(quiet.stdout, format!("{}\n", MIXED_PATHS.join("\n")));
+    assert!(quiet.stderr.is_empty(), "stderr={:?}", quiet.stderr);
+
+    // Row 57: `--quiet` with a repeated `--type` of which one value is absent.
+    let mixed = assert_explicit_matches_omitted(
+        &bundle_dir,
+        &["--quiet", "--type", "Actor", "--type", "NoSuchType"],
+    );
+    assert_eq!(mixed.code, Some(0));
+    assert_eq!(mixed.stdout, "a/actor.md\n");
+    assert!(mixed.stderr.is_empty(), "stderr={:?}", mixed.stderr);
+
+    // Row 58: `--quiet` with an absent `--type`, `--status` or `--trust` value.
+    for filter_args in [
+        vec!["--quiet", "--type", "NoSuchType"],
+        vec!["--quiet", "--status", "archived"],
+        vec!["--quiet", "--trust", "human-reviewed"],
+    ] {
+        let absent = assert_explicit_matches_omitted(&bundle_dir, &filter_args);
+        assert_eq!(absent.code, Some(0));
+        assert!(absent.stdout.is_empty(), "stdout={:?}", absent.stdout);
+        assert!(absent.stderr.is_empty(), "stderr={:?}", absent.stderr);
+    }
+
+    // Row 59: `--quiet` with `--list-types` keeps sorted type counts.
+    let types = assert_explicit_matches_omitted(&bundle_dir, &["--quiet", "--list-types"]);
+    assert_eq!(types.code, Some(0));
+    assert_eq!(types.stdout, format!("{}\n", MIXED_TYPE_LINES.join("\n")));
+    assert!(types.stderr.is_empty(), "stderr={:?}", types.stderr);
+
+    // `positional existing directory` and `--format text` spellings agree with `--bundle <path>`.
+    let positional = run_find_positional(&bundle_dir, &["--quiet"]);
+    assert_same_outputs(&positional, &quiet);
+    let explicit_text = run_find_bundle(&bundle_dir, &["--format=text", "--quiet"]);
+    assert_same_outputs(&explicit_text, &quiet);
+
+    // `--quiet` never suppresses an `unreadable file` diagnostic (Unix, permission-gated).
+    #[cfg(unix)]
+    if permission_bits_are_enforced() {
+        let locked_temp = TempDir::new("find-quiet-locked");
+        let locked_bundle = write_mixed_bundle(&locked_temp);
+        let locked_md = locked_bundle.join("concepts/locked.md");
+        write_file(&locked_md, "---\ntype: Concept\n---\n\n# Locked\n");
+        let _guard = UnreadableGuard::new(locked_md.clone(), 0o600);
+        let bundle_str = locked_bundle.display().to_string();
+        assert_operational_error(
+            &run_find_bundle(&locked_bundle, &["--quiet"]),
+            &["error:", &bundle_str, "concepts/locked.md"],
+        );
+    }
+
+    assert_eq!(fingerprint_tree(&bundle_dir), before);
+}
+
+#[test]
+fn json_report_at_existing_directory_for_unfiltered_empty_list_types_absent_and_quiet() {
+    // Nearest existing run: `format_json_fixture_round_trips_paths_and_list_types_and_emits_structured_errors`
+    // (`docs --type Behavior --format json`, on a positional bundle and at the `--type` level).
+    let temp = TempDir::new("find-json-existing");
+    let bundle_dir = write_mixed_bundle(&temp);
+    let before = fingerprint_tree(&bundle_dir);
+
+    // Row 60: unfiltered `--format json` with `filter arguments` `none`.
+    let json = run_find_bundle(&bundle_dir, &["--format", "json"]);
+    assert_json_paths_report(&json, &bundle_dir, MIXED_PATHS, "okfq find: 4 results\n");
+    let json_eq = run_find_bundle(&bundle_dir, &["--format=json"]);
+    assert_same_outputs(&json_eq, &json);
+    let positional = run_find_positional(&bundle_dir, &["--format", "json"]);
+    assert_same_outputs(&positional, &json);
+    let omitted = run_find_omitted(&bundle_dir, &["--format", "json"]);
+    assert_same_outputs(&omitted, &json);
+
+    // Row 61: `no concepts` under `--format json` reports `"results": []` and the summary line.
+    let empty = temp.child("empty");
+    create_dir(&empty);
+    let empty_json = run_find_bundle(&empty, &["--format", "json"]);
+    assert_json_paths_report(&empty_json, &empty, &[], "okfq find: 0 results\n");
+
+    // Row 62: `--list-types --format json` keeps the summary line.
+    let types_text = run_find_bundle(&bundle_dir, &["--list-types"]);
+    let types_json = run_find_bundle(&bundle_dir, &["--list-types", "--format", "json"]);
+    assert_eq!(types_json.code, Some(0));
+    assert_eq!(types_json.stderr, types_text.stderr);
+    assert_eq!(types_json.stderr, "okfq find: 4 types (4 concepts)\n");
+    assert!(types_json.stdout.ends_with('\n') && types_json.stdout.lines().count() == 1);
+    let types_value: serde_json::Value =
+        serde_json::from_str(types_json.stdout.trim_end_matches('\n')).expect("valid JSON");
+    assert_eq!(types_value["schema"], 1);
+    assert_eq!(types_value["command"], "find");
+    assert_eq!(types_value["status"], "ok");
+    let mut expected_types: Vec<serde_json::Value> = MIXED_TYPE_LINES
+        .iter()
+        .map(|line| {
+            let (kind, count) = line.split_once('\t').expect("type line has a tab");
+            serde_json::json!({ "type": kind, "count": count.parse::<u64>().expect("decimal") })
+        })
+        .collect();
+    expected_types.sort_by_key(|item| item["type"].as_str().expect("type string").to_owned());
+    assert_eq!(
+        types_value["results"],
+        serde_json::Value::Array(expected_types)
+    );
+
+    // Row 63: `--type NoSuchType --format json` keeps the note and the summary line on stderr.
+    let absent_json = run_find_bundle(&bundle_dir, &["--type", "NoSuchType", "--format", "json"]);
+    assert_json_paths_report(
+        &absent_json,
+        &bundle_dir,
+        &[],
+        &format!("{NO_SUCH_TYPE_NOTE}\nokfq find: 0 results\n"),
+    );
+
+    // Row 64: `--quiet --format json` with a matching query keeps the report and empties stderr.
+    let quiet_json = run_find_bundle(&bundle_dir, &["--quiet", "--format", "json"]);
+    assert_json_paths_report(&quiet_json, &bundle_dir, MIXED_PATHS, "");
+    assert_eq!(quiet_json.stdout, json.stdout);
+
+    assert_eq!(fingerprint_tree(&bundle_dir), before);
+}
+
+#[test]
+fn json_error_object_covers_every_exit_2_level_and_is_never_suppressed_by_quiet() {
+    // Nearest existing run: `format_json_fixture_round_trips_paths_and_list_types_and_emits_structured_errors`
+    // (fourth block: `docs --trust invalid --format json` and a positional missing path).
+    let temp = TempDir::new("find-json-errors");
+    let bundle_dir = write_mixed_bundle(&temp);
+    let before = fingerprint_tree(&bundle_dir);
+    let json: &[&str] = &["--format", "json"];
+    let json_quiet: &[&str] = &["--format", "json", "--quiet"];
+
+    // Rows 8, 10, 11 and 13: `invalid --where`, `--regex without --match`, `invalid regex`,
+    // `invalid --trust` and `invalid usage` with `--bundle <path>` are `JSON error object`.
+    let query_cases: &[(&[&str], &str, &[&str])] = &[
+        (
+            &["--where", "x-owner"],
+            "invalid_query",
+            &["--where", "x-owner"],
+        ),
+        (&["--regex"], "invalid_query", &["--regex", "--match"]),
+        (
+            &["--match", "(unclosed", "--regex"],
+            "invalid_query",
+            &["--match", "(unclosed"],
+        ),
+        (
+            &["--trust", "verified"],
+            "invalid_query",
+            &["--trust", "verified"],
+        ),
+        (&["--now", "2026-01-01T00:00:00Z"], "usage", &["--now"]),
+        (&["--list-types=true"], "usage", &["--list-types=true"]),
+        (&["--match", "a", "--match", "b"], "usage", &["--match"]),
+        (&["--stale", "--stale"], "usage", &["--stale"]),
+        (
+            &["--list-types", "--list-types"],
+            "usage",
+            &["--list-types"],
+        ),
+        (&["--quiet", "--quiet"], "usage", &["--quiet"]),
+    ];
+    for (filter_args, kind, needles) in query_cases {
+        for prefix in [json, json_quiet] {
+            let mut args: Vec<&str> = prefix.to_vec();
+            args.extend_from_slice(filter_args);
+            let output = run_find_bundle(&bundle_dir, &args);
+            assert_json_error_object(&output, kind, needles);
+            assert!(!output.stderr.contains("okfq find:"));
+            let omitted = run_find_omitted(&bundle_dir, &args);
+            assert_same_outputs(&omitted, &output);
+            let positional = run_find_positional(&bundle_dir, &args);
+            assert_same_outputs(&positional, &output);
+        }
+    }
+
+    // Row 5: `conflicting --bundle and positional <bundle>` and the extra positional argument.
+    for prefix in [json, json_quiet] {
+        let mut args: Vec<OsString> = vec![OsString::from("find")];
+        args.extend(prefix.iter().map(OsString::from));
+        args.push(OsString::from("--bundle"));
+        args.push(bundle_dir.as_os_str().to_os_string());
+        args.push(OsString::from("extra-positional"));
+        let conflict = run_okfq(args, None);
+        assert_json_error_object(
+            &conflict,
+            "usage",
+            &["cannot specify both --bundle", "extra-positional"],
+        );
+        let extra = run_find_omitted(
+            &bundle_dir,
+            &[prefix[0], prefix[1], ".", "extra-positional"],
+        );
+        assert_json_error_object(
+            &extra,
+            "usage",
+            &["at most one <bundle>", "extra-positional"],
+        );
+    }
+
+    // Row 6: `invalid --format` is a `JSON error object` when a valid `--format json` precedes
+    // the rejected form (a repeated flag); the other rejected forms carry no `json` format.
+    assert_json_error_object(
+        &run_find_bundle(&bundle_dir, &["--format", "json", "--format", "yaml"]),
+        "usage",
+        &["duplicate --format"],
+    );
+    assert_json_error_object(
+        &run_find_bundle(
+            &bundle_dir,
+            &["--format", "json", "--format", "yaml", "--quiet"],
+        ),
+        "usage",
+        &["duplicate --format"],
+    );
+
+    // Rows 1 to 4: `missing path`, `non-directory path` and `unreadable file` under `--format json`.
+    let missing = temp.child("no-such-bundle");
+    let missing_str = missing.display().to_string();
+    for prefix in [json, json_quiet] {
+        let mut args: Vec<&str> = vec!["find"];
+        args.extend_from_slice(prefix);
+        args.extend(["--bundle", &missing_str]);
+        let missing_output = run_okfq(args, None);
+        assert_json_error_object(
+            &missing_output,
+            "bundle_not_found",
+            &["--bundle path", &missing_str],
+        );
+        let missing_value: serde_json::Value =
+            serde_json::from_str(missing_output.stderr.trim_end_matches('\n')).expect("valid JSON");
+        assert_eq!(missing_value["error"]["path"], missing_str);
+    }
+
+    let readme = temp.child("README.md");
+    write_file(&readme, "# Not a bundle directory\n");
+    let readme_str = readme.display().to_string();
+    for prefix in [json, json_quiet] {
+        let mut args: Vec<&str> = vec!["find"];
+        args.extend_from_slice(prefix);
+        args.extend(["--bundle", &readme_str]);
+        let non_dir = run_okfq(args, None);
+        assert_json_error_object(
+            &non_dir,
+            "bundle_not_directory",
+            &["--bundle path", &readme_str],
+        );
+    }
+
+    // Row 4: `omitted (unresolvable current working directory)` under `--format json`.
+    #[cfg(unix)]
+    {
+        let doomed_dir = temp.child("doomed");
+        create_dir(&doomed_dir);
+        let raw_output = Command::new("sh")
+            .arg("-c")
+            .arg(r#"cd "$1" && rmdir "$1" && exec "$2" find "$3" "$4" "$5""#)
+            .arg("sh")
+            .arg(&doomed_dir)
+            .arg(OKFQ_BIN)
+            .arg(json_quiet[0])
+            .arg(json_quiet[1])
+            .arg(json_quiet[2])
+            .output()
+            .expect("shell helper must execute okfq");
+        let output = CliOutput {
+            code: raw_output.status.code(),
+            stdout: String::from_utf8(raw_output.stdout).expect("stdout must be UTF-8"),
+            stderr: String::from_utf8(raw_output.stderr).expect("stderr must be UTF-8"),
+        };
+        assert_json_error_object(
+            &output,
+            "current_dir_unresolvable",
+            &["current working directory", "--bundle path"],
+        );
+    }
+
+    // Row 20: `unreadable file` under `--format json` and under `--quiet` (Unix, permission-gated).
+    #[cfg(unix)]
+    if permission_bits_are_enforced() {
+        let locked_temp = TempDir::new("find-locked-bundle");
+        let locked_bundle = write_mixed_bundle(&locked_temp);
+        let locked_md = locked_bundle.join("concepts/locked.md");
+        write_file(&locked_md, "---\ntype: Concept\n---\n\n# Locked\n");
+        let _guard = UnreadableGuard::new(locked_md.clone(), 0o600);
+        let locked_str = locked_md.display().to_string();
+        for prefix in [json, json_quiet] {
+            let output = run_find_bundle(&locked_bundle, prefix);
+            assert_json_error_object(&output, "file_unreadable", &[&locked_str]);
+        }
+    }
+
+    assert_eq!(fingerprint_tree(&bundle_dir), before);
+}
+
+#[test]
+fn invalid_format_values_at_existing_directory_bundle_exit_2() {
+    // Nearest existing run: `format_json_fixture_round_trips_paths_and_list_types_and_emits_structured_errors`
+    // (fourth block: `find docs --format yaml`, on a positional bundle).
+    let temp = TempDir::new("find-invalid-format");
+    let bundle_dir = write_mixed_bundle(&temp);
+    let before = fingerprint_tree(&bundle_dir);
+    let hint = "Run 'okfq help' for the full synopsis, or 'okfq help <subcommand>' for details.";
+
+    for (args, needles) in [
+        (
+            vec!["--format", "yaml"],
+            vec!["invalid --format value 'yaml'", "okfq help", hint],
+        ),
+        (
+            vec!["--format", "JSON"],
+            vec!["invalid --format value 'JSON'", "okfq help", hint],
+        ),
+        (
+            vec!["--format", "Text"],
+            vec!["invalid --format value 'Text'", "okfq help", hint],
+        ),
+        (
+            vec!["--format", ""],
+            vec!["invalid --format value ''", "okfq help", hint],
+        ),
+        (
+            vec!["--format=text", "--format", "json"],
+            vec!["duplicate --format", hint],
+        ),
+    ] {
+        for output in [
+            run_find_bundle(&bundle_dir, &args),
+            run_find_omitted(&bundle_dir, &args),
+            run_find_positional(&bundle_dir, &args),
+        ] {
+            assert_operational_error(&output, &needles);
+            assert_eq!(
+                output.stderr.lines().count(),
+                2,
+                "stderr={:?}",
+                output.stderr
+            );
+        }
+    }
+
+    // A missing `--format` value: `--format` must come last, before the bundle operand.
+    for (args, cwd) in [
+        (
+            vec![
+                "find",
+                "--bundle",
+                &bundle_dir.display().to_string(),
+                "--format",
+            ],
+            None,
+        ),
+        (vec!["find", "--format"], Some(bundle_dir.as_path())),
+    ] {
+        let output = run_okfq(args, cwd);
+        assert_operational_error(&output, &["missing value", "--format", hint]);
+        assert_eq!(
+            output.stderr.lines().count(),
+            2,
+            "stderr={:?}",
+            output.stderr
+        );
+    }
+
+    assert_eq!(fingerprint_tree(&bundle_dir), before);
+}
+
+#[test]
+fn absent_filter_values_and_combined_filters_at_existing_directory_bundle() {
+    // Nearest existing runs: `absent_filter_value_notes_for_type_status_trust_repeated_type_and_absence_when_present`
+    // (fourth and sixth blocks) and `combined_filters_and_repeated_invocation_determinism_leave_bundle_unchanged`,
+    // all on other bundle spellings or with values that occur in the bundle.
+    let temp = TempDir::new("find-absent-existing");
+    let bundle_dir = write_mixed_bundle(&temp);
+    let before = fingerprint_tree(&bundle_dir);
+
+    // Row 25: repeated `--type` with one present and one absent value.
+    let mixed =
+        assert_explicit_matches_omitted(&bundle_dir, &["--type", "Actor", "--type", "NoSuchType"]);
+    assert_eq!(mixed.code, Some(0));
+    assert_eq!(mixed.stdout, "a/actor.md\n");
+    assert_eq!(
+        mixed.stderr,
+        format!("{NO_SUCH_TYPE_NOTE}\nokfq find: 1 result\n")
+    );
+
+    // Row 48: combined filters with an absent `--type` value and no matching concept.
+    let combined_absent =
+        assert_explicit_matches_omitted(&bundle_dir, &["--type", "NoSuchType", "--tag", "alpha"]);
+    assert_empty_with_notes(&combined_absent, &[NO_SUCH_TYPE_NOTE]);
+
+    // Row 49: combined filters with an absent `--type` value and one matching concept.
+    let combined_mixed = assert_explicit_matches_omitted(
+        &bundle_dir,
+        &[
+            "--type",
+            "Rule",
+            "--type",
+            "NoSuchType",
+            "--status",
+            "stable",
+        ],
+    );
+    assert_eq!(combined_mixed.code, Some(0));
+    assert_eq!(combined_mixed.stdout, "d/rule.md\n");
+    assert_eq!(
+        combined_mixed.stderr,
+        format!("{NO_SUCH_TYPE_NOTE}\nokfq find: 1 result\n")
+    );
+
+    // A present `--type` value excluded by another filter emits the summary line alone.
+    assert_no_concept_paths(&run_find_bundle(
+        &bundle_dir,
+        &["--type", "Actor", "--tag", "beta"],
+    ));
+
+    // Row 79: the single-flag `--tag` level with the positional `<bundle>`.
+    let positional = run_find_positional(&bundle_dir, &["--tag", "alpha"]);
+    assert_sorted_concept_paths(&positional, &["a/actor.md", "c/use-case.md"]);
+    assert_sorted_concept_paths(
+        &run_find_bundle(&bundle_dir, &["--tag", "alpha"]),
+        &["a/actor.md", "c/use-case.md"],
+    );
+
+    // Two successive `--tag` queries (`alpha` then `beta`) against the unchanged bundle repeat
+    // byte-identically.
+    let tagged: &[(&str, &[&str])] = &[
+        ("alpha", &["a/actor.md", "c/use-case.md"]),
+        ("beta", &["b/behavior.md", "d/rule.md"]),
+    ];
+    for (tag, expected_paths) in tagged {
+        let first = run_find_bundle(&bundle_dir, &["--tag", tag]);
+        let second = run_find_bundle(&bundle_dir, &["--tag", tag]);
+        assert_same_outputs(&second, &first);
+        assert_sorted_concept_paths(&first, expected_paths);
+        let omitted = run_find_omitted(&bundle_dir, &["--tag", tag]);
+        assert_same_outputs(&omitted, &first);
+    }
+
+    assert_eq!(fingerprint_tree(&bundle_dir), before);
+}
+
+#[test]
+fn list_types_with_filters_at_existing_directory_bundle() {
+    // Nearest existing run: `list_types_outputs_sorted_tab_separated_counts_for_docs_and_filtered_sets`
+    // (`docs --list-types --tag okfq`, on a positional bundle).
+    let temp = TempDir::new("find-list-types-existing");
+    let bundle_dir = write_mixed_bundle(&temp);
+    let before = fingerprint_tree(&bundle_dir);
+
+    // Row 52: `--list-types --tag alpha` keeps only the tagged concepts' types.
+    assert_sorted_lines(
+        &assert_explicit_matches_omitted(&bundle_dir, &["--list-types", "--tag", "alpha"]),
+        &["Actor\t1", "Use Case\t1"],
+    );
+
+    // Row 53: `--list-types --tag no-such-tag` with no matching concept.
+    assert_no_types(&assert_explicit_matches_omitted(
+        &bundle_dir,
+        &["--list-types", "--tag", "no-such-tag"],
+    ));
+
+    // Row 54: `--list-types --type NoSuchType` with no matching concept and an absent value.
+    assert_empty_with_notes_and_summary(
+        &assert_explicit_matches_omitted(&bundle_dir, &["--list-types", "--type", "NoSuchType"]),
+        &[NO_SUCH_TYPE_NOTE],
+        "okfq find: 0 types (0 concepts)",
+    );
+
+    // Row 55: `--list-types --type Actor --type NoSuchType` matches one concept and notes one value.
+    let mixed = assert_explicit_matches_omitted(
+        &bundle_dir,
+        &["--list-types", "--type", "Actor", "--type", "NoSuchType"],
+    );
+    assert_eq!(mixed.code, Some(0));
+    assert_eq!(mixed.stdout, "Actor\t1\n");
+    assert_eq!(
+        mixed.stderr,
+        format!("{NO_SUCH_TYPE_NOTE}\nokfq find: 1 type (1 concept)\n")
+    );
+
+    // `positional existing directory` agrees with `--bundle <path>` on the filtered `--list-types`.
+    let positional = run_find_positional(&bundle_dir, &["--list-types", "--tag", "alpha"]);
+    assert_sorted_lines(&positional, &["Actor\t1", "Use Case\t1"]);
+
+    assert_eq!(fingerprint_tree(&bundle_dir), before);
+}
