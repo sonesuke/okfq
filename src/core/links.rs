@@ -12,7 +12,7 @@ use core::fmt;
 use core::num::NonZeroUsize;
 use core::str::FromStr;
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::core::bundle::{
     BundleSnapshot, has_dot_path_segment, is_markdown_path, is_reserved_filename,
@@ -479,6 +479,49 @@ impl TryFrom<RawLinksQuery> for LinksQuery {
     }
 }
 
+/// Canonical OKF v0.3 frontmatter path field forming a `path-field` graph edge
+/// (`SPEC.md` Section 6.2).
+///
+/// Variants are ordered ascending by Unicode code point of their canonical OKF v0.3 field names so
+/// shortest-edge tie-breaking is deterministic (`docs/behaviors/links.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum PathField {
+    /// Concept frontmatter `attester.resource` path field.
+    AttesterResource,
+    /// Concept frontmatter `computation` path field.
+    Computation,
+    /// Concept frontmatter `executor.resource` path field.
+    ExecutorResource,
+    /// Concept frontmatter `resource` path field.
+    Resource,
+    /// Concept frontmatter `sources[].resource` path field (including single-item bare-mapping
+    /// `sources`).
+    SourcesResource,
+    /// Concept frontmatter `superseded_by` path field.
+    SupersededBy,
+}
+
+impl PathField {
+    /// Returns the canonical OKF v0.3 path-field name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::AttesterResource => "attester.resource",
+            Self::Computation => "computation",
+            Self::ExecutorResource => "executor.resource",
+            Self::Resource => "resource",
+            Self::SourcesResource => "sources[].resource",
+            Self::SupersededBy => "superseded_by",
+        }
+    }
+}
+
+impl fmt::Display for PathField {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// Kind of a directed concept-to-concept edge (`SPEC.md` Section 6.4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum EdgeKind {
@@ -513,15 +556,114 @@ impl fmt::Display for EdgeKind {
 
 impl From<ReferenceKind> for EdgeKind {
     fn from(kind: ReferenceKind) -> Self {
+        EdgeLabel::from(kind).kind()
+    }
+}
+
+/// Kind of a directed concept-to-concept edge, retaining the canonical OKF v0.3 field name for
+/// `path-field` edges (`SPEC.md` Sections 6.1, 6.2, 6.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum EdgeLabel {
+    /// CommonMark Markdown link edge (`SPEC.md` Section 6.1).
+    Link,
+    /// OKF path-field edge with its canonical frontmatter field name (`SPEC.md` Section 6.2).
+    PathField(PathField),
+}
+
+impl EdgeLabel {
+    /// Returns the coarse [`EdgeKind`] (`link` or `path-field`).
+    #[must_use]
+    pub const fn kind(self) -> EdgeKind {
+        match self {
+            Self::Link => EdgeKind::Link,
+            Self::PathField(_) => EdgeKind::PathField,
+        }
+    }
+
+    /// Returns the canonical OKF v0.3 [`PathField`] when this edge is a `path-field`, or `None`
+    /// when it is a Markdown `link`.
+    #[must_use]
+    pub const fn field(self) -> Option<PathField> {
+        match self {
+            Self::Link => None,
+            Self::PathField(field) => Some(field),
+        }
+    }
+
+    /// Returns `true` when this edge is selected by `filter`.
+    #[must_use]
+    pub const fn is_allowed_by(self, filter: EdgeFilter) -> bool {
+        filter.allows(self.kind())
+    }
+}
+
+impl From<ReferenceKind> for EdgeLabel {
+    fn from(kind: ReferenceKind) -> Self {
         match kind {
             ReferenceKind::MarkdownLink => Self::Link,
-            ReferenceKind::Resource
-            | ReferenceKind::SourcesResource
-            | ReferenceKind::Computation
-            | ReferenceKind::ExecutorResource
-            | ReferenceKind::AttesterResource
-            | ReferenceKind::SupersededBy => Self::PathField,
+            ReferenceKind::AttesterResource => Self::PathField(PathField::AttesterResource),
+            ReferenceKind::Computation => Self::PathField(PathField::Computation),
+            ReferenceKind::ExecutorResource => Self::PathField(PathField::ExecutorResource),
+            ReferenceKind::Resource => Self::PathField(PathField::Resource),
+            ReferenceKind::SourcesResource => Self::PathField(PathField::SourcesResource),
+            ReferenceKind::SupersededBy => Self::PathField(PathField::SupersededBy),
         }
+    }
+}
+
+impl From<EdgeLabel> for EdgeKind {
+    fn from(label: EdgeLabel) -> Self {
+        label.kind()
+    }
+}
+
+/// Direction of a single traversed edge step (`"out"` for `u -> v`, `"in"` for `v -> u`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum StepDirection {
+    /// Outgoing edge (`u -> v`) from the `(hops - 1)`-hop concept to the reached concept.
+    Out,
+    /// Incoming backlink edge (`v -> u`) into the `(hops - 1)`-hop concept from the reached
+    /// concept.
+    In,
+}
+
+impl StepDirection {
+    /// Returns the canonical lowercase step direction name (`"out"` or `"in"`).
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Out => "out",
+            Self::In => "in",
+        }
+    }
+}
+
+impl fmt::Display for StepDirection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// A concept reached by cycle-safe breadth-first traversal in `okfq links`, recording its
+/// bundle-relative file path, minimum hop distance (`>= 1`) from `<concept>`, and the
+/// deterministic shortest edge step (`direction` and `edge`) that reaches it
+/// (`docs/behaviors/links.md`, `REQ-LNK-04`, `REQ-LNK-10`).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ReachedConcept {
+    /// Bundle-relative `.md` file path of the reached concept.
+    pub path: String,
+    /// Minimum hop distance (`>= 1`) from the starting concept under the active filters.
+    pub hops: usize,
+    /// Direction (`"out"` or `"in"`) of the reported shortest edge reaching `path`.
+    pub direction: StepDirection,
+    /// Kind (`link` or `path-field` with its canonical OKF v0.3 field name) of the reported
+    /// shortest edge reaching `path`.
+    pub edge: EdgeLabel,
+}
+
+impl fmt::Display for ReachedConcept {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.path)
     }
 }
 
@@ -530,8 +672,8 @@ impl From<ReferenceKind> for EdgeKind {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ConceptGraph {
     nodes: BTreeSet<String>,
-    outgoing: BTreeMap<String, BTreeSet<(EdgeKind, String)>>,
-    incoming: BTreeMap<String, BTreeSet<(EdgeKind, String)>>,
+    outgoing: BTreeMap<String, BTreeSet<(EdgeLabel, String)>>,
+    incoming: BTreeMap<String, BTreeSet<(EdgeLabel, String)>>,
 }
 
 impl ConceptGraph {
@@ -580,8 +722,8 @@ impl ConceptGraph {
             references.push((path.clone(), extracted));
         }
 
-        let mut outgoing: BTreeMap<String, BTreeSet<(EdgeKind, String)>> = BTreeMap::new();
-        let mut incoming: BTreeMap<String, BTreeSet<(EdgeKind, String)>> = BTreeMap::new();
+        let mut outgoing: BTreeMap<String, BTreeSet<(EdgeLabel, String)>> = BTreeMap::new();
+        let mut incoming: BTreeMap<String, BTreeSet<(EdgeLabel, String)>> = BTreeMap::new();
 
         for (source, extracted) in references {
             for reference in extracted {
@@ -595,15 +737,15 @@ impl ConceptGraph {
                 if !nodes.contains(&target) {
                     continue;
                 }
-                let edge_kind = EdgeKind::from(reference.kind);
+                let edge_label = EdgeLabel::from(reference.kind);
                 outgoing
                     .entry(source.clone())
                     .or_default()
-                    .insert((edge_kind, target.clone()));
+                    .insert((edge_label, target.clone()));
                 incoming
                     .entry(target)
                     .or_default()
-                    .insert((edge_kind, source.clone()));
+                    .insert((edge_label, source.clone()));
             }
         }
 
@@ -635,13 +777,91 @@ impl ConceptGraph {
     /// Iterates the distinct outgoing edges (`node -> v`) of `node` as `(kind, target)` pairs in
     /// deterministic sorted order.
     pub fn outgoing_edges(&self, node: &str) -> impl Iterator<Item = (EdgeKind, &str)> {
-        edges_of(self.outgoing.get(node))
+        distinct_kind_edges(self.outgoing.get(node))
     }
 
     /// Iterates the distinct incoming edges (`v -> node`) of `node` as `(kind, source)` pairs in
     /// deterministic sorted order.
     pub fn incoming_edges(&self, node: &str) -> impl Iterator<Item = (EdgeKind, &str)> {
-        edges_of(self.incoming.get(node))
+        distinct_kind_edges(self.incoming.get(node))
+    }
+
+    /// Iterates the distinct outgoing labeled edges (`node -> v`) of `node` as `(label, target)`
+    /// pairs (retaining the canonical OKF v0.3 [`PathField`] name) in deterministic sorted order.
+    pub fn outgoing_labeled_edges(&self, node: &str) -> impl Iterator<Item = (EdgeLabel, &str)> {
+        labeled_edges_of(self.outgoing.get(node))
+    }
+
+    /// Iterates the distinct incoming labeled edges (`v -> node`) of `node` as `(label, source)`
+    /// pairs (retaining the canonical OKF v0.3 [`PathField`] name) in deterministic sorted order.
+    pub fn incoming_labeled_edges(&self, node: &str) -> impl Iterator<Item = (EdgeLabel, &str)> {
+        labeled_edges_of(self.incoming.get(node))
+    }
+
+    /// Runs cycle-safe breadth-first traversal from the bundle-relative concept path `start` up to
+    /// `depth` hops following `direction` and `edge` (`REQ-LNK-04`, `REQ-LNK-05`, `REQ-LNK-10`).
+    ///
+    /// Returns the distinct reached concepts excluding `start` itself (even via cycles or
+    /// self-links), ordered lexicographically ascending by bundle-relative file path, each paired
+    /// with its minimum hop distance (`>= 1`) and the deterministic shortest edge (`"out"` before
+    /// `"in"`, `"link"` before `"path-field"`, then `"field"` ordered ascending by Unicode code
+    /// point) that reaches it.
+    #[must_use]
+    pub fn traverse_reached(
+        &self,
+        start: &str,
+        depth: Depth,
+        direction: LinkDirection,
+        edge: EdgeFilter,
+    ) -> Vec<ReachedConcept> {
+        let mut reached: BTreeMap<String, (usize, StepDirection, EdgeLabel)> = BTreeMap::new();
+        let mut frontier: BTreeSet<String> = BTreeSet::new();
+        frontier.insert(start.to_owned());
+
+        for hops in 1..=depth.hops() {
+            let mut next_candidates: BTreeMap<String, (StepDirection, EdgeLabel)> = BTreeMap::new();
+            for node in &frontier {
+                if matches!(direction, LinkDirection::Out | LinkDirection::Both) {
+                    record_step_candidates(
+                        self.outgoing_labeled_edges(node),
+                        StepDirection::Out,
+                        edge,
+                        start,
+                        &reached,
+                        &mut next_candidates,
+                    );
+                }
+                if matches!(direction, LinkDirection::In | LinkDirection::Both) {
+                    record_step_candidates(
+                        self.incoming_labeled_edges(node),
+                        StepDirection::In,
+                        edge,
+                        start,
+                        &reached,
+                        &mut next_candidates,
+                    );
+                }
+            }
+            if next_candidates.is_empty() {
+                break;
+            }
+            let mut next_frontier = BTreeSet::new();
+            for (neighbor, (step_dir, label)) in next_candidates {
+                next_frontier.insert(neighbor.clone());
+                reached.insert(neighbor, (hops, step_dir, label));
+            }
+            frontier = next_frontier;
+        }
+
+        reached
+            .into_iter()
+            .map(|(path, (hops, direction, edge))| ReachedConcept {
+                path,
+                hops,
+                direction,
+                edge,
+            })
+            .collect()
     }
 
     /// Runs cycle-safe breadth-first traversal from the bundle-relative concept path `start` up to
@@ -657,58 +877,59 @@ impl ConceptGraph {
         direction: LinkDirection,
         edge: EdgeFilter,
     ) -> Vec<String> {
-        let mut visited = BTreeSet::new();
-        visited.insert(start.to_owned());
-
-        let mut frontier = VecDeque::new();
-        frontier.push_back(start.to_owned());
-
-        for _ in 0..depth.hops() {
-            let mut next = VecDeque::new();
-            while let Some(node) = frontier.pop_front() {
-                if matches!(direction, LinkDirection::Out | LinkDirection::Both) {
-                    enqueue_neighbors(self.outgoing_edges(&node), edge, &mut visited, &mut next);
-                }
-                if matches!(direction, LinkDirection::In | LinkDirection::Both) {
-                    enqueue_neighbors(self.incoming_edges(&node), edge, &mut visited, &mut next);
-                }
-            }
-            frontier = next;
-            if frontier.is_empty() {
-                break;
-            }
-        }
-
-        visited.remove(start);
-        visited.into_iter().collect()
+        self.traverse_reached(start, depth, direction, edge)
+            .into_iter()
+            .map(|entry| entry.path)
+            .collect()
     }
 }
 
-fn enqueue_neighbors<'a, I>(
+fn record_step_candidates<'a, I>(
     edges: I,
+    step_direction: StepDirection,
     filter: EdgeFilter,
-    visited: &mut BTreeSet<String>,
-    next: &mut VecDeque<String>,
+    start: &str,
+    reached: &BTreeMap<String, (usize, StepDirection, EdgeLabel)>,
+    next_candidates: &mut BTreeMap<String, (StepDirection, EdgeLabel)>,
 ) where
-    I: Iterator<Item = (EdgeKind, &'a str)>,
+    I: Iterator<Item = (EdgeLabel, &'a str)>,
 {
-    for (kind, neighbor) in edges {
-        if !filter.allows(kind) {
+    for (label, neighbor) in edges {
+        if !label.is_allowed_by(filter) || neighbor == start || reached.contains_key(neighbor) {
             continue;
         }
-        if visited.insert(neighbor.to_owned()) {
-            next.push_back(neighbor.to_owned());
+        let candidate = (step_direction, label);
+        match next_candidates.get_mut(neighbor) {
+            Some(existing) => {
+                if candidate < *existing {
+                    *existing = candidate;
+                }
+            }
+            None => {
+                next_candidates.insert(neighbor.to_owned(), candidate);
+            }
         }
     }
 }
 
-fn edges_of(
-    edges: Option<&BTreeSet<(EdgeKind, String)>>,
-) -> impl Iterator<Item = (EdgeKind, &str)> {
+fn labeled_edges_of(
+    edges: Option<&BTreeSet<(EdgeLabel, String)>>,
+) -> impl Iterator<Item = (EdgeLabel, &str)> {
     edges
         .into_iter()
         .flat_map(|set| set.iter())
-        .map(|(kind, path)| (*kind, path.as_str()))
+        .map(|(label, path)| (*label, path.as_str()))
+}
+
+fn distinct_kind_edges(
+    edges: Option<&BTreeSet<(EdgeLabel, String)>>,
+) -> impl Iterator<Item = (EdgeKind, &str)> {
+    let distinct: BTreeSet<(EdgeKind, &str)> = edges
+        .into_iter()
+        .flat_map(|set| set.iter())
+        .map(|(label, path)| (label.kind(), path.as_str()))
+        .collect();
+    distinct.into_iter()
 }
 
 /// Lexical normalization outcome for a raw `<concept>` argument.
@@ -923,6 +1144,25 @@ pub fn resolve_starting_concept(
 }
 
 /// Resolves the starting `<concept>` in `query`, builds the concept graph of `snapshot`, and
+/// returns the distinct concepts reached by cycle-safe breadth-first traversal up to `query.depth`
+/// hops along `query.direction` and `query.edge`, excluding the starting concept itself, ordered
+/// lexicographically ascending by bundle-relative file path together with each reached concept's
+/// minimum hop distance and deterministic shortest edge (`docs/behaviors/links.md`).
+///
+/// # Errors
+///
+/// Returns [`LinksQueryError::UnknownConcept`] when `query.concept` does not resolve to an
+/// existing in-bundle concept.
+pub fn evaluate_links(
+    snapshot: &BundleSnapshot,
+    query: &LinksQuery,
+) -> Result<Vec<ReachedConcept>, LinksQueryError> {
+    let start = resolve_starting_concept(snapshot, &query.concept)?;
+    let graph = ConceptGraph::build(snapshot);
+    Ok(graph.traverse_reached(&start, query.depth, query.direction, query.edge))
+}
+
+/// Resolves the starting `<concept>` in `query`, builds the concept graph of `snapshot`, and
 /// returns the concepts reached by cycle-safe breadth-first traversal up to `query.depth` hops
 /// along `query.direction` and `query.edge`, excluding the starting concept itself, as
 /// lexicographically sorted bundle-relative file paths (`docs/behaviors/links.md`).
@@ -935,9 +1175,8 @@ pub fn traverse_links(
     snapshot: &BundleSnapshot,
     query: &LinksQuery,
 ) -> Result<Vec<String>, LinksQueryError> {
-    let start = resolve_starting_concept(snapshot, &query.concept)?;
-    let graph = ConceptGraph::build(snapshot);
-    Ok(graph.traverse(&start, query.depth, query.direction, query.edge))
+    evaluate_links(snapshot, query)
+        .map(|entries| entries.into_iter().map(|entry| entry.path).collect())
 }
 
 #[cfg(test)]
@@ -946,9 +1185,9 @@ mod tests {
     use core::str::FromStr;
 
     use super::{
-        ConceptGraph, Depth, DepthErrorKind, EdgeFilter, EdgeKind, LinkDirection, LinksQuery,
-        LinksQueryError, RawLinksQuery, UnknownConceptReason, resolve_starting_concept,
-        traverse_links,
+        ConceptGraph, Depth, DepthErrorKind, EdgeFilter, EdgeKind, EdgeLabel, LinkDirection,
+        LinksQuery, LinksQueryError, PathField, RawLinksQuery, ReachedConcept, StepDirection,
+        UnknownConceptReason, evaluate_links, resolve_starting_concept, traverse_links,
     };
     use crate::core::bundle::BundleSnapshot;
     use crate::core::frontmatter::FrontmatterError;
@@ -2145,5 +2384,188 @@ sources:
                 "unexpected Display output: {rendered}"
             );
         }
+    }
+
+    #[test]
+    fn evaluate_links_reports_hops_direction_edge_kind_field_and_deterministic_tie_breaking() {
+        // Verify canonical PathField strings and Unicode code point ordering.
+        let all_fields = [
+            (PathField::AttesterResource, "attester.resource"),
+            (PathField::Computation, "computation"),
+            (PathField::ExecutorResource, "executor.resource"),
+            (PathField::Resource, "resource"),
+            (PathField::SourcesResource, "sources[].resource"),
+            (PathField::SupersededBy, "superseded_by"),
+        ];
+        for window in all_fields.windows(2) {
+            assert!(window[0].0 < window[1].0);
+            assert!(window[0].1 < window[1].1);
+        }
+        for (field, name) in all_fields {
+            assert_eq!(field.as_str(), name);
+            assert_eq!(field.to_string(), name);
+            let label = EdgeLabel::PathField(field);
+            assert_eq!(label.kind(), EdgeKind::PathField);
+            assert_eq!(EdgeKind::from(label), EdgeKind::PathField);
+            assert_eq!(label.field(), Some(field));
+        }
+        assert_eq!(EdgeLabel::Link.kind(), EdgeKind::Link);
+        assert_eq!(EdgeKind::from(EdgeLabel::Link), EdgeKind::Link);
+        assert_eq!(EdgeLabel::Link.field(), None);
+        assert_eq!(StepDirection::Out.as_str(), "out");
+        assert_eq!(StepDirection::In.as_str(), "in");
+        assert_eq!(StepDirection::Out.to_string(), "out");
+        assert_eq!(StepDirection::In.to_string(), "in");
+        assert!(StepDirection::Out < StepDirection::In);
+
+        let mut bundle = BundleSnapshot::new();
+        // `start` reaches:
+        // - `both-dir.md` at hop 1 via both outgoing path-field (`superseded_by`) and incoming
+        //   Markdown link (`both-dir -> start`): `"out"` beats `"in"`.
+        // - `link-and-pf.md` at hop 1 via both outgoing `link` and outgoing `resource`:
+        //   `"link"` beats `"path-field"`.
+        // - `two-pf.md` at hop 1 via both outgoing `superseded_by` and outgoing `resource`:
+        //   `"resource"` beats `"superseded_by"`.
+        // - `short-vs-long.md` at hop 1 via outgoing `superseded_by` AND at hop 2 via
+        //   `start --link--> z-mid.md --link--> short-vs-long.md`: hop 1 beats hop 2.
+        // - `a-mid.md` (hop 1, `resource`) and `z-mid.md` (hop 1, `link`), which both reach
+        //   `diamond.md` at hop 2 (`a-mid --resource--> diamond` vs `z-mid --link--> diamond`):
+        //   `"link"` beats `"path-field"` regardless of predecessor path order (`a-mid` < `z-mid`).
+        // - `mixed-in.md` at hop 2 via `start -> z-mid.md <- mixed-in.md` (`computation` path
+        //   field): `hops: 2`, `direction: In`, `PathField(Computation)`.
+        bundle.insert_markdown(
+            "start.md",
+            concept_with_frontmatter(
+                "\
+resource: /a-mid.md
+sources:
+  - resource: /link-and-pf.md
+  - resource: /two-pf.md
+superseded_by: /both-dir.md
+executor:
+  resource: /short-vs-long.md",
+                "See [lp](link-and-pf.md) and [z](z-mid.md).",
+            ),
+        );
+        bundle.insert_markdown("both-dir.md", concept_doc("Backlink [start](start.md)."));
+        bundle.insert_markdown("link-and-pf.md", concept_doc("# Link and PF"));
+        bundle.insert_markdown(
+            "two-pf.md",
+            concept_with_frontmatter("attester:\n  resource: /start.md", "# Two PF"),
+        );
+        bundle.insert_markdown("short-vs-long.md", concept_doc("# Short vs Long"));
+        bundle.insert_markdown(
+            "a-mid.md",
+            concept_with_frontmatter("resource: /diamond.md", "# A Mid"),
+        );
+        bundle.insert_markdown(
+            "z-mid.md",
+            concept_doc("See [d](diamond.md) and [svl](short-vs-long.md)."),
+        );
+        bundle.insert_markdown("diamond.md", concept_doc("# Diamond"));
+        bundle.insert_markdown(
+            "mixed-in.md",
+            concept_with_frontmatter("computation: /z-mid.md", "# Mixed In"),
+        );
+
+        let d2 = Depth::new(2).expect("depth 2");
+        let reached =
+            evaluate_links(&bundle, &LinksQuery::new("start").with_depth(d2)).expect("evaluate");
+        assert_eq!(
+            reached,
+            vec![
+                ReachedConcept {
+                    path: "a-mid.md".into(),
+                    hops: 1,
+                    direction: StepDirection::Out,
+                    edge: EdgeLabel::PathField(PathField::Resource),
+                },
+                ReachedConcept {
+                    path: "both-dir.md".into(),
+                    hops: 1,
+                    direction: StepDirection::Out,
+                    edge: EdgeLabel::PathField(PathField::SupersededBy),
+                },
+                ReachedConcept {
+                    path: "diamond.md".into(),
+                    hops: 2,
+                    direction: StepDirection::Out,
+                    edge: EdgeLabel::Link,
+                },
+                ReachedConcept {
+                    path: "link-and-pf.md".into(),
+                    hops: 1,
+                    direction: StepDirection::Out,
+                    edge: EdgeLabel::Link,
+                },
+                ReachedConcept {
+                    path: "mixed-in.md".into(),
+                    hops: 2,
+                    direction: StepDirection::In,
+                    edge: EdgeLabel::PathField(PathField::Computation),
+                },
+                ReachedConcept {
+                    path: "short-vs-long.md".into(),
+                    hops: 1,
+                    direction: StepDirection::Out,
+                    edge: EdgeLabel::PathField(PathField::ExecutorResource),
+                },
+                ReachedConcept {
+                    path: "two-pf.md".into(),
+                    hops: 1,
+                    direction: StepDirection::Out,
+                    edge: EdgeLabel::PathField(PathField::SourcesResource),
+                },
+                ReachedConcept {
+                    path: "z-mid.md".into(),
+                    hops: 1,
+                    direction: StepDirection::Out,
+                    edge: EdgeLabel::Link,
+                },
+            ]
+        );
+        assert_eq!(reached[0].to_string(), "a-mid.md");
+
+        // Filtering to `--direction in` selects incoming edges instead of outgoing ones.
+        let incoming_only = evaluate_links(
+            &bundle,
+            &LinksQuery::new("start").with_direction(LinkDirection::In),
+        )
+        .expect("incoming");
+        assert_eq!(
+            incoming_only,
+            vec![
+                ReachedConcept {
+                    path: "both-dir.md".into(),
+                    hops: 1,
+                    direction: StepDirection::In,
+                    edge: EdgeLabel::Link,
+                },
+                ReachedConcept {
+                    path: "two-pf.md".into(),
+                    hops: 1,
+                    direction: StepDirection::In,
+                    edge: EdgeLabel::PathField(PathField::AttesterResource),
+                },
+            ]
+        );
+
+        // Same-direction multiple path fields between the same pair tie-break ascending by field
+        // name (`resource` before `superseded_by`).
+        let mut multi_pf = BundleSnapshot::new();
+        multi_pf.insert_markdown(
+            "a.md",
+            concept_with_frontmatter("superseded_by: /b.md\nresource: /b.md", "# A"),
+        );
+        multi_pf.insert_markdown("b.md", concept_doc("# B"));
+        assert_eq!(
+            evaluate_links(&multi_pf, &LinksQuery::new("a")),
+            Ok(vec![ReachedConcept {
+                path: "b.md".into(),
+                hops: 1,
+                direction: StepDirection::Out,
+                edge: EdgeLabel::PathField(PathField::Resource),
+            }])
+        );
     }
 }

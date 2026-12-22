@@ -343,8 +343,8 @@ pub struct RawFindQuery {
     pub match_pattern: Option<String>,
     /// Whether `--regex` was enabled.
     pub use_regex: bool,
-    /// Raw `--status` value, if given.
-    pub status: Option<String>,
+    /// Raw `--status` values (OR across repeated values).
+    pub statuses: Vec<String>,
     /// Raw `--trust` tier string, if given.
     pub trust: Option<String>,
     /// Whether `--stale` was enabled.
@@ -354,7 +354,7 @@ pub struct RawFindQuery {
 /// Validated concept filtering query evaluated by [`find_concepts`] (`docs/behaviors/find.md`).
 ///
 /// Different filter kinds combine with logical AND. Repeated `tags` and `where_predicates`
-/// combine with AND; repeated `types` combine with OR.
+/// combine with AND; repeated `types` and `statuses` combine with OR.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FindQuery {
     /// Required tags (`--tag`, AND across entries).
@@ -365,8 +365,9 @@ pub struct FindQuery {
     pub where_predicates: Vec<WherePredicate>,
     /// Optional content pattern (`--match` / `--regex`).
     pub match_pattern: Option<MatchPattern>,
-    /// Optional effective lifecycle status filter (`--status`).
-    pub status: Option<String>,
+    /// Allowed effective lifecycle statuses (`--status`, OR across entries; empty matches any
+    /// effective status).
+    pub statuses: Vec<String>,
     /// Optional computed trust tier filter (`--trust`).
     pub trust: Option<TrustTier>,
     /// When `true`, matches only stale concepts (`--stale`).
@@ -404,7 +405,7 @@ impl FindQuery {
             types: raw.types,
             where_predicates,
             match_pattern,
-            status: raw.status,
+            statuses: raw.statuses,
             trust,
             stale: raw.stale,
         })
@@ -438,10 +439,10 @@ impl FindQuery {
         self
     }
 
-    /// Sets the effective lifecycle status filter (`--status`).
+    /// Appends an allowed effective lifecycle status filter (`--status`, combined with OR).
     #[must_use]
     pub fn with_status(mut self, status: impl Into<String>) -> Self {
-        self.status = Some(status.into());
+        self.statuses.push(status.into());
         self
     }
 
@@ -593,7 +594,7 @@ pub struct FindReport {
     /// Distinct concept `type` values and counts among matching concepts, sorted ascending by
     /// Unicode code point.
     pub type_counts: Vec<TypeCount>,
-    /// Requested `--type` (deduplicated, in argument order), `--status`, and `--trust` filter
+    /// Requested `--type` and `--status` (deduplicated, in argument order), and `--trust` filter
     /// values that occur on zero concepts in the bundle.
     pub absent_filter_values: Vec<AbsentFilterValue>,
 }
@@ -618,7 +619,7 @@ pub fn evaluate_find(
     let mut paths = Vec::new();
     let mut matched_type_counts: BTreeMap<String, usize> = BTreeMap::new();
     let mut seen_requested_types: BTreeSet<String> = BTreeSet::new();
-    let mut saw_requested_status = false;
+    let mut seen_requested_statuses: BTreeSet<String> = BTreeSet::new();
     let mut saw_requested_trust = false;
 
     visit_concepts(snapshot, |path, frontmatter, body, concept_type| {
@@ -628,11 +629,11 @@ pub fn evaluate_find(
         {
             seen_requested_types.insert(concept_type.to_owned());
         }
-        if let Some(wanted_status) = query.status.as_deref()
-            && !saw_requested_status
-            && effective_status(frontmatter) == Some(wanted_status)
+        if let Some(status) = effective_status(frontmatter)
+            && !seen_requested_statuses.contains(status)
+            && query.statuses.iter().any(|wanted| wanted == status)
         {
-            saw_requested_status = true;
+            seen_requested_statuses.insert(status.to_owned());
         }
         if let Some(wanted_trust) = query.trust
             && !saw_requested_trust
@@ -666,10 +667,13 @@ pub fn evaluate_find(
             absent_filter_values.push(AbsentFilterValue::Type(wanted_type.clone()));
         }
     }
-    if let Some(wanted_status) = query.status.as_deref()
-        && !saw_requested_status
-    {
-        absent_filter_values.push(AbsentFilterValue::Status(wanted_status.to_owned()));
+    let mut emitted_absent_statuses: BTreeSet<&str> = BTreeSet::new();
+    for wanted_status in &query.statuses {
+        if !seen_requested_statuses.contains(wanted_status.as_str())
+            && emitted_absent_statuses.insert(wanted_status.as_str())
+        {
+            absent_filter_values.push(AbsentFilterValue::Status(wanted_status.clone()));
+        }
     }
     if let Some(wanted_trust) = query.trust
         && !saw_requested_trust
@@ -814,9 +818,7 @@ fn concept_matches(
     {
         return false;
     }
-    if let Some(expected_status) = query.status.as_deref()
-        && effective_status(frontmatter) != Some(expected_status)
-    {
+    if !matches_statuses(frontmatter, &query.statuses) {
         return false;
     }
     if let Some(expected_trust) = query.trust
@@ -843,6 +845,16 @@ fn matches_types(frontmatter: &YamlMapping, allowed_types: &[String]) -> bool {
         return false;
     };
     allowed_types.iter().any(|wanted| wanted == concept_type)
+}
+
+fn matches_statuses(frontmatter: &YamlMapping, allowed_statuses: &[String]) -> bool {
+    if allowed_statuses.is_empty() {
+        return true;
+    }
+    let Some(status) = effective_status(frontmatter) else {
+        return false;
+    };
+    allowed_statuses.iter().any(|wanted| wanted == status)
 }
 
 fn matches_tags(frontmatter: &YamlMapping, required_tags: &[String]) -> bool {
@@ -1626,6 +1638,32 @@ generated: agent/1
             ),
             vec!["draft.md"]
         );
+        // Repeated `--status` values combine with OR.
+        assert_eq!(
+            find_concepts(
+                &bundle,
+                &FindQuery::new().with_status("stable").with_status("draft"),
+                default_now()
+            ),
+            vec![
+                "absent.md",
+                "draft.md",
+                "empty-list.md",
+                "empty-str.md",
+                "explicit-stable.md",
+                "null.md",
+            ]
+        );
+        assert_eq!(
+            find_concepts(
+                &bundle,
+                &FindQuery::new()
+                    .with_status("archived")
+                    .with_status("Stable"),
+                default_now()
+            ),
+            vec!["unknown.md", "wrong-case.md"]
+        );
         assert_eq!(
             find_concepts(
                 &bundle,
@@ -2088,7 +2126,7 @@ stale_after: 2026-12-31
             where_predicates: vec![String::from("x-owner=team-a")],
             match_pattern: Some(String::from("query")),
             use_regex: false,
-            status: Some(String::from("stable")),
+            statuses: vec![String::from("stable")],
             trust: Some(String::from("human-reviewed")),
             stale: true,
         })
@@ -2312,13 +2350,16 @@ stale_after: 2026-12-31
         assert!(excluded.absent_filter_values.is_empty());
 
         // 3. Absent --type, --status, and --trust values are reported in deterministic order:
-        //    distinct absent --type values in argument order, then --status, then --trust.
+        //    distinct absent --type values in argument order, then distinct absent --status
+        //    values in argument order, then --trust.
         let all_absent = evaluate_find(
             &bundle,
             &FindQuery::new()
                 .with_type("Use_Case")
                 .with_type("behavior")
                 .with_type("Use_Case")
+                .with_status("archived")
+                .with_status("missing")
                 .with_status("archived")
                 .with_trust(TrustTier::HumanReviewed),
             default_now(),
@@ -2331,6 +2372,7 @@ stale_after: 2026-12-31
                 AbsentFilterValue::Type(String::from("Use_Case")),
                 AbsentFilterValue::Type(String::from("behavior")),
                 AbsentFilterValue::Status(String::from("archived")),
+                AbsentFilterValue::Status(String::from("missing")),
                 AbsentFilterValue::Trust(TrustTier::HumanReviewed),
             ]
         );
@@ -2354,6 +2396,29 @@ stale_after: 2026-12-31
             mixed_types.absent_filter_values,
             vec![AbsentFilterValue::Type(String::from("Use_Case"))]
         );
+
+        // 4b. Repeated --status (OR) with one present and one absent matches the present status
+        //     and reports only the absent value; two present values match their union.
+        let mixed_status = evaluate_find(
+            &bundle,
+            &FindQuery::new()
+                .with_status("draft")
+                .with_status("archived"),
+            default_now(),
+        );
+        assert_eq!(mixed_status.paths, vec!["behavior.md"]);
+        assert_eq!(
+            mixed_status.absent_filter_values,
+            vec![AbsentFilterValue::Status(String::from("archived"))]
+        );
+
+        let mixed_statuses = evaluate_find(
+            &bundle,
+            &FindQuery::new().with_status("draft").with_status("stable"),
+            default_now(),
+        );
+        assert_eq!(mixed_statuses.paths, vec!["behavior.md", "rule.md"]);
+        assert!(mixed_statuses.absent_filter_values.is_empty());
 
         // 5. Standard-but-absent status (e.g. `deprecated`) and empty bundle also report absent
         //    values cleanly.

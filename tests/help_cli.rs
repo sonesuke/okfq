@@ -283,6 +283,9 @@ fn subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands() {
                 "--format <fmt>",
                 "Output format: text or json (default: text)",
                 "--strict: warnings fail",
+                "Automatically applies each JSON Schema in .schema/*.json at the bundle root",
+                "to concepts whose type equals the schema's x-okf-type",
+                "Schema violations are reported as errors.",
                 "-h, --help",
                 "OKF v0.3",
                 "Read-only",
@@ -327,7 +330,7 @@ fn subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands() {
         (
             "find",
             &[
-                "okfq find [--bundle <path> | <bundle>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale] [--list-types] [--quiet] [--format <fmt>]",
+                "okfq find [--bundle <path> | <bundle>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>]... [--trust <tier>] [--stale] [--list-types] [--quiet] [--format <fmt>]",
                 "<bundle>",
                 "--bundle <path>",
                 "default: .",

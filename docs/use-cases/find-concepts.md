@@ -285,6 +285,42 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`find`](../beha
   - `standard output` = `sorted concept paths`
   - `standard error` = `absent filter value note and summary line`
 
+### Match statuses with OR semantics using repeated `--status`
+
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `matching concepts`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`find`](../behaviors/find.md) with `filter arguments` = `--status`, `--format` = `text`.
+- **Expected ending state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `matching concepts`
+  - `exit status` = `0`
+  - `standard output` = `sorted concept paths`
+  - `standard error` = `summary line`
+
+### Match present statuses while noting an absent `--status` in a repeated `--status` query
+
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `matching concepts with absent filter value`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`find`](../behaviors/find.md) with `filter arguments` = `--status`, `--format` = `text`.
+- **Expected ending state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `matching concepts with absent filter value`
+  - `exit status` = `0`
+  - `standard output` = `sorted concept paths`
+  - `standard error` = `absent filter value note and summary line`
+
 ### Suppress the stderr summary and absent-value notes with `--quiet`
 
 - **Subject:** `alice` ([`Developer`](../actors/developer.md))

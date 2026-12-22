@@ -1,7 +1,7 @@
 //! Command-line argument parsing for `okfq deadlinks [--bundle <path> | <bundle>] [--quiet] [--format <fmt>]`,
 //! `okfq validate [--bundle <path> | <bundle>] [--strict] [--quiet] [--format <fmt>]`,
 //! `okfq format [--bundle <path> | <bundle>] [--check] [--quiet] [--format <fmt>]`,
-//! `okfq find [--bundle <path> | <bundle>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale] [--list-types] [--quiet] [--format <fmt>]`,
+//! `okfq find [--bundle <path> | <bundle>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>]... [--trust <tier>] [--stale] [--list-types] [--quiet] [--format <fmt>]`,
 //! `okfq links [--bundle <path>] <concept> [--depth <n>] [--direction <dir>] [--edge <kind>] [--quiet] [--format <fmt>]`,
 //! `okfq toc [--bundle <path>] [<subdir>] [--depth <n>] [--quiet] [--format <fmt>]`,
 //! `okfq index [--bundle <path> | <bundle>] [--force] [--quiet] [--format <fmt>]`,
@@ -831,7 +831,8 @@ where
         if assign_single_utf8_flag(&mut query.match_pattern, &arg, iter, "--match", "--match=")? {
             continue;
         }
-        if assign_single_utf8_flag(&mut query.status, &arg, iter, "--status", "--status=")? {
+        if let Some(status) = take_utf8_flag_value(&arg, iter, "--status", "--status=")? {
+            query.statuses.push(status);
             continue;
         }
         if assign_single_utf8_flag(&mut query.trust, &arg, iter, "--trust", "--trust=")? {
@@ -2073,6 +2074,7 @@ mod tests {
                 "^dead[a-z]+",
                 "--status",
                 "stable",
+                "--status=draft",
                 "--trust",
                 "human-reviewed",
                 "--bundle",
@@ -2086,7 +2088,7 @@ mod tests {
                     where_predicates: vec!["x-owner=team-a".into(), "x-query=a=1&b=2".into()],
                     match_pattern: Some("^dead[a-z]+".into()),
                     use_regex: true,
-                    status: Some("stable".into()),
+                    statuses: vec!["stable".into(), "draft".into()],
                     trust: Some("human-reviewed".into()),
                     stale: true,
                 },
@@ -2109,7 +2111,7 @@ mod tests {
                 bundle: Some(PathBuf::from("./docs")),
                 query: RawFindQuery {
                     match_pattern: Some("DEADLINK".into()),
-                    status: Some("draft".into()),
+                    statuses: vec!["draft".into()],
                     trust: Some("unverified".into()),
                     ..RawFindQuery::default()
                 },
@@ -2307,10 +2309,6 @@ mod tests {
             ),
             (vec!["okfq", "find", "--match=a", "--match=b"], "--match"),
             (vec!["okfq", "find", "--regex", "--regex"], "--regex"),
-            (
-                vec!["okfq", "find", "--status", "draft", "--status=stable"],
-                "--status",
-            ),
             (
                 vec![
                     "okfq",

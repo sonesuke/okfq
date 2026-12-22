@@ -1,7 +1,7 @@
 //! Thin CLI adapter wiring `okfq deadlinks [--bundle <path> | <bundle>] [--quiet] [--format <fmt>]`,
 //! `okfq validate [--bundle <path> | <bundle>] [--strict] [--quiet] [--format <fmt>]`,
 //! `okfq format [--bundle <path> | <bundle>] [--check] [--quiet] [--format <fmt>]`,
-//! `okfq find [--bundle <path> | <bundle>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale] [--list-types] [--quiet] [--format <fmt>]`,
+//! `okfq find [--bundle <path> | <bundle>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>]... [--trust <tier>] [--stale] [--list-types] [--quiet] [--format <fmt>]`,
 //! `okfq links [--bundle <path>] <concept> [--depth <n>] [--direction <dir>] [--edge <kind>] [--quiet] [--format <fmt>]`,
 //! `okfq toc [--bundle <path>] [<subdir>] [--depth <n>] [--quiet] [--format <fmt>]`,
 //! `okfq index [--bundle <path> | <bundle>] [--force] [--quiet] [--format <fmt>]`,
@@ -46,10 +46,11 @@ use okfq::{
     AbsentFilterValue, BundleRoot, BundleSnapshot, CachedIndexEntry, ConceptGraph, FindQuery,
     FindQueryError, FormatCheckFinding, FormatError, FormattedBundle, IndexCache, IndexDirectory,
     IndexError, IndexState, LinksQuery, LinksQueryError, OperationalError, PruneReport,
-    QueryExplanation, SearchHit, TocNode, TocQuery, TocQueryError, TocSubdirErrorKind, TypeCount,
-    UnknownConceptReason, UtcTimestamp, ValidationFinding, build_toc, compare_freshness,
-    evaluate_find, extract_search_documents, format_bundle, load_bundle, render_toc,
-    resolve_starting_concept, resolve_toc_subdir, traverse_links, validate_bundle,
+    QueryExplanation, ReachedConcept, SearchHit, TocNode, TocQuery, TocQueryError,
+    TocSubdirErrorKind, TypeCount, UnknownConceptReason, UtcTimestamp, ValidationFinding,
+    build_toc, compare_freshness, evaluate_find, evaluate_links, extract_search_documents,
+    format_bundle, load_bundle, render_toc, resolve_starting_concept, resolve_toc_subdir,
+    validate_bundle,
 };
 
 use crate::cli::args::{
@@ -327,7 +328,7 @@ enum CommandOutcome {
     },
     Links {
         bundle: PathBuf,
-        paths: Vec<String>,
+        results: Vec<ReachedConcept>,
         quiet: bool,
         format: OutputFormat,
     },
@@ -765,14 +766,14 @@ where
         } => emit_find_results(&bundle, &output, &notes, quiet, format, stdout, stderr),
         CommandOutcome::Links {
             bundle,
-            paths,
+            results,
             quiet,
             format,
         } => {
-            let summary = format!("okfq links: {} results", paths.len());
+            let summary = format!("okfq links: {} results", results.len());
             match format {
                 OutputFormat::Text => emit_lines_with_summary(
-                    &paths,
+                    &results,
                     EXIT_OK,
                     "concept paths",
                     &summary,
@@ -782,7 +783,7 @@ where
                 ),
                 OutputFormat::Json => emit_json_with_summary(
                     "links",
-                    json::serialize_links(&bundle, &paths),
+                    json::serialize_links(&bundle, &results),
                     EXIT_OK,
                     &summary,
                     quiet,
@@ -1142,10 +1143,10 @@ where
             let query = LinksQuery::from_raw(query).map_err(CliError::LinksQuery)?;
             let loaded = load_command_bundle(bundle, get_cwd)?;
             let query = resolve_links_query(&loaded, query)?;
-            let paths = traverse_links(&loaded.snapshot, &query).map_err(CliError::LinksQuery)?;
+            let results = evaluate_links(&loaded.snapshot, &query).map_err(CliError::LinksQuery)?;
             Ok(CommandOutcome::Links {
                 bundle: loaded.root.canonical_path().to_path_buf(),
-                paths,
+                results,
                 quiet,
                 format,
             })

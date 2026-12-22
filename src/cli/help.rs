@@ -127,8 +127,11 @@ Summary:
   Read-only OKF v0.3 bundle conformance check reporting conformance errors and
   non-blocking warnings (frontmatter syntax, duplicate keys, reserved index.md
   and log.md rules, non-concept .md files, required entry keys, timestamps,
-  field shapes, and vocabulary values) under the bundle root. Findings are
-  printed to stdout as <path>:<line>: <severity>: <rule>: <target>: <message>
+  field shapes, and vocabulary values) under the bundle root.
+  Automatically applies each JSON Schema in .schema/*.json at the bundle root
+  to concepts whose type equals the schema's x-okf-type.
+  Schema violations are reported as errors.
+  Findings are printed to stdout as <path>:<line>: <severity>: <rule>: <target>: <message>
   (or a single compact JSON object with --format json). Writes a one-line
   summary (okfq validate: <N> concepts, <E> errors, <W> warnings, plus
   (--strict: warnings fail) when --strict is set) to stderr unless --quiet is
@@ -211,7 +214,7 @@ const FIND_HELP: &str = "\
 okfq find - List concepts in an OKF v0.3 bundle matching filter predicates
 
 Usage:
-  okfq find [--bundle <path> | <bundle>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale] [--list-types] [--quiet] [--format <fmt>]
+  okfq find [--bundle <path> | <bundle>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>]... [--trust <tier>] [--stale] [--list-types] [--quiet] [--format <fmt>]
   okfq find <--help|-h>
 
 Summary:
@@ -237,7 +240,7 @@ Options:
   --where <field=value>  Require frontmatter key or dotted path equality; repeatable, AND (default: none)
   --match <pattern>      Match title, description, or body text; at most once (default: none)
   --regex                Treat --match <pattern> as a regular expression; requires --match (default: case-insensitive substring)
-  --status <status>      Match effective status (known: draft, stable, deprecated; absent defaults to stable); writes a stderr note if absent from bundle (default: all statuses)
+  --status <status>      Match effective status (known: draft, stable, deprecated; absent defaults to stable); repeatable, OR; writes a stderr note if absent from bundle (default: all statuses)
   --trust <tier>         Match trust tier: unverified, machine-confirmed, or human-reviewed; writes a stderr note if absent from bundle (default: all tiers)
   --stale                Match concepts with past or malformed stale_after (default: disabled)
   --list-types           List distinct concept types and counts (<type>\\t<count>) among matched concepts instead of paths (default: disabled)
@@ -708,6 +711,9 @@ mod tests {
                     "--format <fmt>",
                     "Output format: text or json (default: text)",
                     "--strict: warnings fail",
+                    "Automatically applies each JSON Schema in .schema/*.json at the bundle root",
+                    "to concepts whose type equals the schema's x-okf-type",
+                    "Schema violations are reported as errors.",
                     "-h, --help",
                     "OKF v0.3",
                     "Read-only",
@@ -754,7 +760,7 @@ mod tests {
             (
                 HelpTopic::Find,
                 &[
-                    "okfq find [--bundle <path> | <bundle>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale] [--list-types] [--quiet] [--format <fmt>]",
+                    "okfq find [--bundle <path> | <bundle>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>]... [--trust <tier>] [--stale] [--list-types] [--quiet] [--format <fmt>]",
                     "<bundle>",
                     "--bundle <path>",
                     "default: .",
