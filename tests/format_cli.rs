@@ -2281,7 +2281,10 @@ fn json_error_object(output: &CliOutput) -> serde_json::Value {
     assert_eq!(value["schema"], 1);
     assert_eq!(value["command"], "format");
     assert_eq!(value["status"], "error");
-    value["error"].clone()
+    let error = value["error"].clone();
+    assert!(error["kind"].is_string(), "{error}");
+    assert!(error["message"].is_string(), "{error}");
+    error
 }
 
 /// Asserts the invariants of a `JSON report` and returns it.
@@ -2576,7 +2579,8 @@ fn check_mode_lists_every_unformatted_file_around_a_read_only_one_without_writin
 }
 
 /// Nearest existing run: `quiet_suppresses_stderr_summary_in_write_and_check_modes_while_preserving_findings_and_errors`
-/// (positional `<bundle>`).
+/// (positional `<bundle>`, invalid YAML beside an unformatted file) and
+/// `invalid_yaml_frontmatter_exits_1_without_modifying_files_in_both_modes` (no `--quiet`).
 #[test]
 fn write_quiet_with_bundle_path_suppresses_summary_and_keeps_bundle_content_rules() {
     // `already formatted`: nothing written, empty `standard output` and `standard error`.
@@ -2604,7 +2608,7 @@ fn write_quiet_with_bundle_path_suppresses_summary_and_keeps_bundle_content_rule
     // `invalid YAML frontmatter`: `invalid:` line, zero files written, empty `standard error`.
     let invalid_dir = temp.child("invalid");
     write_file(&invalid_dir.join("bad.md"), "---\ntype: [unclosed\n---\n");
-    write_file(&invalid_dir.join("dirty.md"), "#   Dirty\n");
+    write_file(&invalid_dir.join("clean.md"), CLEAN_DOC);
     let invalid_before = fingerprint_tree(&invalid_dir);
     let invalid = run_format_with(&invalid_dir, &["--quiet"]);
     assert_finding_prefixes(
@@ -2703,8 +2707,13 @@ fn json_report_with_bundle_path_for_write_and_check_modes() {
         report["findings"].as_array().expect("findings").len(),
         write_text.stdout.lines().count()
     );
-    assert_eq!(report["findings"][0]["path"], "invalid.md");
-    assert_eq!(report["findings"][0]["kind"], "invalid");
+    let invalid_finding = &report["findings"][0];
+    assert_eq!(invalid_finding["path"], "invalid.md");
+    assert_eq!(invalid_finding["kind"], "invalid");
+    assert_eq!(invalid_finding["line"], 1);
+    assert_eq!(invalid_finding["column"], 1);
+    assert!(invalid_finding["message"].is_string());
+    assert!(invalid_finding["detail"].is_string());
     assert_eq!(fingerprint_tree(&mixed_dir), mixed_before);
 
     let check_text = run_format_with(&mixed_dir, &["--check"]);
@@ -2723,8 +2732,16 @@ fn json_report_with_bundle_path_for_write_and_check_modes() {
     assert_eq!(findings.len(), 2);
     assert_eq!(findings[0]["path"], "dirty.md");
     assert_eq!(findings[0]["kind"], "unformatted");
+    assert_eq!(findings[0]["line"], 1);
+    assert_eq!(findings[0]["column"], 3);
+    assert_eq!(findings[0]["message"], "trailing whitespace");
+    assert!(findings[0].get("detail").is_none());
     assert_eq!(findings[1]["path"], "invalid.md");
     assert_eq!(findings[1]["kind"], "invalid");
+    assert_eq!(findings[1]["line"], 1);
+    assert_eq!(findings[1]["column"], 1);
+    assert!(findings[1]["message"].is_string());
+    assert!(findings[1]["detail"].is_string());
 
     let check_quiet = run_format_with(&mixed_dir, &["--check", "--quiet", "--format=json"]);
     assert!(check_quiet.stderr.is_empty(), "{:?}", check_quiet.stderr);
