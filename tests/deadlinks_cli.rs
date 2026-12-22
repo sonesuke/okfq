@@ -14,7 +14,10 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::common::{TempDir, counted, create_dir, fingerprint_tree, write_file};
+use crate::common::{
+    TempDir, counted, create_dir, expected_ancestor_note, fingerprint_tree,
+    write_ancestor_bundle_fixture, write_file,
+};
 #[cfg(unix)]
 use crate::common::{UnreadableGuard, permission_bits_are_enforced, symlink};
 
@@ -1326,4 +1329,35 @@ fn format_json_fixture_round_trips_counts_and_emits_structured_errors() {
     );
     assert_operational_error(&bad_fmt, &["invalid --format value 'yaml'", "okfq help"]);
     assert_eq!(bad_fmt.stderr.lines().count(), 2);
+}
+
+#[test]
+fn bundle_root_without_index_md_notes_nearest_ancestor_declaring_okf_version() {
+    let temp = TempDir::new("deadlinks-ancestor-note");
+    let fixture = write_ancestor_bundle_fixture(&temp);
+    let note = expected_ancestor_note(&fixture.guides, &fixture.bundle_root);
+
+    let output = run_deadlinks_bundle(&fixture.guides);
+    assert_eq!(output.code, Some(0));
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        output.stderr,
+        format!("{note}okfq deadlinks: 1 concept, 0 dead links\n")
+    );
+
+    let quiet = run_okfq(
+        ["deadlinks", "--bundle", fixture.guides_str(), "--quiet"],
+        None,
+    );
+    assert_eq!(quiet.code, Some(0));
+    assert!(quiet.stdout.is_empty());
+    assert!(
+        quiet.stderr.is_empty(),
+        "stdout={:?} stderr={:?}",
+        quiet.stdout,
+        quiet.stderr
+    );
+
+    let root = run_deadlinks_bundle(&fixture.bundle_root);
+    assert_eq!(root.stderr, "okfq deadlinks: 1 concept, 0 dead links\n");
 }

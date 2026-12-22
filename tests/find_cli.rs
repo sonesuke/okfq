@@ -16,7 +16,10 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::common::{TempDir, counted, create_dir, fingerprint_tree, write_file};
+use crate::common::{
+    TempDir, counted, create_dir, expected_ancestor_note, fingerprint_tree,
+    write_ancestor_bundle_fixture, write_file,
+};
 #[cfg(unix)]
 use crate::common::{UnreadableGuard, permission_bits_are_enforced, symlink};
 
@@ -2233,4 +2236,29 @@ fn list_types_summary_labels_types_and_uses_singular_nouns_for_one() {
     let paths = assert_explicit_matches_omitted(&bundle_dir, &["--type", "Actor"]);
     assert_eq!(paths.stdout, "c.md\n");
     assert_eq!(paths.stderr, "okfq find: 1 result\n");
+}
+
+#[test]
+fn bundle_root_without_index_md_notes_nearest_ancestor_declaring_okf_version() {
+    let temp = TempDir::new("find-ancestor-note");
+    let fixture = write_ancestor_bundle_fixture(&temp);
+    let note = expected_ancestor_note(&fixture.guides, &fixture.bundle_root);
+
+    let output = run_find_bundle(&fixture.guides, &[]);
+    assert_eq!(output.code, Some(0));
+    assert_eq!(output.stdout, "validate-bundle.md\n");
+    assert_eq!(output.stderr, format!("{note}okfq find: 1 result\n"));
+
+    let quiet = run_find_bundle(&fixture.guides, &["--quiet"]);
+    assert_eq!(quiet.code, Some(0));
+    assert_eq!(quiet.stdout, output.stdout);
+    assert!(
+        quiet.stderr.is_empty(),
+        "stdout={:?} stderr={:?}",
+        quiet.stdout,
+        quiet.stderr
+    );
+
+    let root = run_find_bundle(&fixture.bundle_root, &[]);
+    assert_eq!(root.stderr, "okfq find: 1 result\n");
 }

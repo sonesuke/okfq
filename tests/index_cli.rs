@@ -27,7 +27,10 @@ use okfq::{
     INDEX_SCHEMA_VERSION, SearchTokenizers, derive_bundle_key, is_utc_rfc3339_seconds,
 };
 
-use crate::common::{TempDir, counted, create_dir, fingerprint_tree, write_file};
+use crate::common::{
+    TempDir, counted, create_dir, expected_ancestor_note, fingerprint_tree,
+    write_ancestor_bundle_fixture, write_file,
+};
 #[cfg(unix)]
 use crate::common::{UnreadableGuard, permission_bits_are_enforced, symlink};
 
@@ -3024,4 +3027,40 @@ fn index_remove_rejects_invalid_paths_flag_combinations_and_inaccessible_cache()
     }
 
     assert_eq!(fingerprint_tree(&bundle_dir), bundle_fp);
+}
+
+#[test]
+fn bundle_root_without_index_md_notes_nearest_ancestor_declaring_okf_version() {
+    let temp = TempDir::new("index-ancestor-note");
+    let cache = IsolatedCache::new(&temp);
+    let fixture = write_ancestor_bundle_fixture(&temp);
+    let note = expected_ancestor_note(&fixture.guides, &fixture.bundle_root);
+
+    let output = run_okfq(["index", "--bundle", fixture.guides_str()], None, &cache);
+    assert_eq!(output.code, Some(0));
+    assert_eq!(
+        output.stderr,
+        format!("{note}okfq index: 1 concept (built)\n")
+    );
+
+    let quiet = run_okfq(
+        ["index", "--bundle", fixture.guides_str(), "--quiet"],
+        None,
+        &cache,
+    );
+    assert_eq!(quiet.code, Some(0));
+    assert!(
+        quiet.stderr.is_empty(),
+        "stdout={:?} stderr={:?}",
+        quiet.stdout,
+        quiet.stderr
+    );
+
+    let root = run_okfq(
+        ["index", "--bundle", fixture.bundle_root_str()],
+        None,
+        &cache,
+    );
+    assert_eq!(root.code, Some(0));
+    assert_eq!(root.stderr, "okfq index: 1 concept (built)\n");
 }

@@ -18,7 +18,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::common::{TempDir, create_dir, fingerprint_tree, write_file};
+use crate::common::{
+    TempDir, create_dir, expected_ancestor_note, fingerprint_tree, write_ancestor_bundle_fixture,
+    write_file,
+};
 #[cfg(unix)]
 use crate::common::{UnreadableGuard, permission_bits_are_enforced, symlink};
 
@@ -2181,4 +2184,50 @@ fn write_failure_after_first_file_exits_2_naming_already_written_files_in_text_a
         );
         assert_eq!(fingerprint_tree(&bundle_dir), before);
     }
+}
+
+#[test]
+fn bundle_root_without_index_md_notes_nearest_ancestor_declaring_okf_version() {
+    let temp = TempDir::new("format-ancestor-note");
+    let fixture = write_ancestor_bundle_fixture(&temp);
+    let note = expected_ancestor_note(&fixture.guides, &fixture.bundle_root);
+
+    // `--check` and `write` mode both keep their summary and gain the note.
+    let check = run_format_check_bundle(&fixture.guides);
+    assert_eq!(check.code, Some(0));
+    assert!(check.stdout.is_empty());
+    assert_eq!(
+        check.stderr,
+        format!("{note}okfq format: 1 already formatted, 0 need formatting, 0 invalid\n")
+    );
+    let write = run_format_write_bundle(&fixture.guides);
+    assert_eq!(write.code, Some(0));
+    assert_eq!(
+        write.stderr,
+        format!("{note}okfq format: 0 formatted, 1 unchanged, 0 invalid\n")
+    );
+
+    let quiet = run_okfq(
+        [
+            "format",
+            "--bundle",
+            fixture.guides_str(),
+            "--check",
+            "--quiet",
+        ],
+        None,
+    );
+    assert_eq!(quiet.code, Some(0));
+    assert!(
+        quiet.stderr.is_empty(),
+        "stdout={:?} stderr={:?}",
+        quiet.stdout,
+        quiet.stderr
+    );
+
+    let root = run_format_check_bundle(&fixture.bundle_root);
+    assert_eq!(
+        root.stderr,
+        "okfq format: 2 already formatted, 0 need formatting, 0 invalid\n"
+    );
 }

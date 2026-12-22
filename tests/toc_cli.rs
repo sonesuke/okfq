@@ -16,7 +16,10 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::common::{TempDir, create_dir, fingerprint_tree, write_file};
+use crate::common::{
+    TempDir, create_dir, expected_ancestor_note, fingerprint_tree, write_ancestor_bundle_fixture,
+    write_file,
+};
 #[cfg(unix)]
 use crate::common::{UnreadableGuard, permission_bits_are_enforced, symlink};
 
@@ -2247,4 +2250,52 @@ fn summary_line_counts_shown_concepts_and_names_those_hidden_by_depth() {
     let single_scoped = run_toc_bundle(&single_dir, &["sub"]);
     assert_eq!(single_scoped.code, Some(0));
     assert_eq!(single_scoped.stderr, "okfq toc: 1 concept\n");
+}
+
+#[test]
+fn toc_from_a_parent_directory_without_index_md_notes_the_ancestor_bundle_root() {
+    let temp = TempDir::new("toc-ancestor-note");
+    let fixture = write_ancestor_bundle_fixture(&temp);
+    let note = expected_ancestor_note(&fixture.handbook, &fixture.bundle_root);
+
+    // From `bundle/handbook` (no `index.md` of its own) the current directory becomes the bundle
+    // root and `guides` its `<subdir>`: the concept is listed, exit status stays `0`, and the
+    // note naming `bundle` precedes the summary line on stderr.
+    let from_parent = run_toc_omitted(&fixture.handbook, &["guides"]);
+    assert_eq!(from_parent.code, Some(0));
+    assert_eq!(
+        from_parent.stdout,
+        "- [Validate Bundle](guides/validate-bundle.md)\n"
+    );
+    assert_eq!(from_parent.stderr, format!("{note}okfq toc: 1 concept\n"));
+
+    // `--quiet` suppresses the note together with the summary line.
+    let quiet = run_toc_omitted(&fixture.handbook, &["guides", "--quiet"]);
+    assert_eq!(quiet.code, Some(0));
+    assert_eq!(quiet.stdout, from_parent.stdout);
+    assert!(
+        quiet.stderr.is_empty(),
+        "stdout={:?} stderr={:?}",
+        quiet.stdout,
+        quiet.stderr
+    );
+
+    // `--bundle <subdir>` and `--format json` behave the same.
+    let explicit = run_toc_bundle(&fixture.guides, &[]);
+    assert_eq!(explicit.code, Some(0));
+    assert_eq!(
+        explicit.stderr,
+        format!(
+            "{}okfq toc: 1 concept\n",
+            expected_ancestor_note(&fixture.guides, &fixture.bundle_root)
+        )
+    );
+    let json = run_toc_bundle(&fixture.guides, &["--format", "json"]);
+    assert_eq!(json.code, Some(0));
+    assert_eq!(json.stderr, explicit.stderr);
+
+    // The real bundle root has its own `index.md`: no note.
+    let root = run_toc_bundle(&fixture.bundle_root, &["handbook"]);
+    assert_eq!(root.code, Some(0));
+    assert_eq!(root.stderr, "okfq toc: 1 concept\n");
 }

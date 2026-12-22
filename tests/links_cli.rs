@@ -13,7 +13,10 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::common::{TempDir, counted, create_dir, fingerprint_tree, write_file};
+use crate::common::{
+    TempDir, counted, create_dir, expected_ancestor_note, fingerprint_tree,
+    write_ancestor_bundle_fixture, write_file,
+};
 #[cfg(unix)]
 use crate::common::{UnreadableGuard, permission_bits_are_enforced, symlink};
 
@@ -2733,4 +2736,36 @@ fn format_json_reports_hops_direction_edge_kind_path_fields_and_shortest_edge_ti
             ])
         );
     }
+}
+
+#[test]
+fn bundle_root_without_index_md_notes_nearest_ancestor_declaring_okf_version() {
+    let temp = TempDir::new("links-ancestor-note");
+    let fixture = write_ancestor_bundle_fixture(&temp);
+    let note = expected_ancestor_note(&fixture.guides, &fixture.bundle_root);
+
+    // The concept has no outgoing links, so nothing is written to standard output.
+    let output = run_links_bundle(&fixture.guides, "validate-bundle", &[]);
+    assert_eq!(output.code, Some(0));
+    assert!(
+        output.stdout.is_empty(),
+        "stdout={:?} stderr={:?}",
+        output.stdout,
+        output.stderr
+    );
+    assert_eq!(output.stderr, format!("{note}okfq links: 0 results\n"));
+
+    let quiet = run_links_bundle(&fixture.guides, "validate-bundle", &["--quiet"]);
+    assert_eq!(quiet.code, Some(0));
+    assert!(quiet.stdout.is_empty());
+    assert!(
+        quiet.stderr.is_empty(),
+        "stdout={:?} stderr={:?}",
+        quiet.stdout,
+        quiet.stderr
+    );
+
+    let root = run_links_bundle(&fixture.bundle_root, "handbook/guides/validate-bundle", &[]);
+    assert_eq!(root.code, Some(0));
+    assert_eq!(root.stderr, "okfq links: 0 results\n");
 }

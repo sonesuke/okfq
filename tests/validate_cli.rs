@@ -19,7 +19,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::{Mutex, PoisonError};
 
-use crate::common::{TempDir, counted, create_dir, fingerprint_tree, write_file};
+use crate::common::{
+    TempDir, counted, create_dir, expected_ancestor_note, fingerprint_tree,
+    write_ancestor_bundle_fixture, write_file,
+};
 #[cfg(unix)]
 use crate::common::{UnreadableGuard, permission_bits_are_enforced, symlink};
 
@@ -2946,4 +2949,109 @@ fn format_json_fixture_round_trips_counts_and_emits_structured_errors() {
     );
     assert_operational_error(&bad_fmt, &["invalid --format value 'yaml'", "okfq help"]);
     assert_eq!(bad_fmt.stderr.lines().count(), 2);
+}
+
+#[test]
+fn bundle_root_without_index_md_notes_nearest_ancestor_declaring_okf_version() {
+    let temp = TempDir::new("validate-ancestor-note");
+    let fixture = write_ancestor_bundle_fixture(&temp);
+    let note = expected_ancestor_note(&fixture.guides, &fixture.bundle_root);
+
+    // A bundle-root `.schema/` rule is dropped when the subdirectory is selected as the bundle
+    // root: the concept lacks `required_key`, so the real root reports one schema error while the
+    // selected subdirectory passes; the note is the only signal that the root is probably wrong.
+    write_file(
+        &fixture.bundle_root.join(".schema/use-case.json"),
+        r#"{"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object", "x-okf-type": "Use Case", "required": ["required_key"]}"#,
+    );
+    let root_run = run_validate_bundle(&fixture.bundle_root);
+    assert_conformance_errors(&root_run, &["handbook/guides/validate-bundle.md:"]);
+    assert_eq!(
+        root_run.stderr,
+        "okfq validate: 1 concept, 1 error, 0 warnings\n"
+    );
+
+    // `validate <subdir>` (positional): exit status and findings unchanged, one `note:` line
+    // on stderr before the summary line.
+    let positional = run_okfq(["validate", fixture.guides_str()], None);
+    assert_eq!(positional.code, Some(0));
+    assert!(
+        positional.stdout.is_empty(),
+        "stdout={:?} stderr={:?}",
+        positional.stdout,
+        positional.stderr
+    );
+    assert_eq!(
+        positional.stderr,
+        format!("{note}okfq validate: 1 concept, 0 errors, 0 warnings\n")
+    );
+
+    // `--bundle <subdir>` with `--format json` and with `--strict` behave the same.
+    for (extra, suffix) in [
+        (&["--format", "json"][..], ""),
+        (&["--strict"][..], " (--strict: warnings fail)"),
+    ] {
+        let mut args: Vec<&OsStr> = vec![
+            OsStr::new("validate"),
+            OsStr::new("--bundle"),
+            OsStr::new(fixture.guides_str()),
+        ];
+        args.extend(extra.iter().map(OsStr::new));
+        let output = run_okfq(args, None);
+        assert_eq!(output.code, Some(0));
+        assert_eq!(
+            output.stderr,
+            format!("{note}okfq validate: 1 concept, 0 errors, 0 warnings{suffix}\n")
+        );
+    }
+
+    // `--quiet` suppresses the note together with the summary line.
+    let quiet = run_okfq(
+        ["validate", "--bundle", fixture.guides_str(), "--quiet"],
+        None,
+    );
+    assert_eq!(quiet.code, Some(0));
+    assert!(quiet.stdout.is_empty());
+    assert!(
+        quiet.stderr.is_empty(),
+        "stdout={:?} stderr={:?}",
+        quiet.stdout,
+        quiet.stderr
+    );
+
+    // The note does not change an exit status of `1`: a conformance error under the selected
+    // subdirectory still fails, with the note before the summary line.
+    write_file(
+        &fixture.guides.join("invalid.md"),
+        "---\ntype: 'unterminated\n---\n",
+    );
+    let failing = run_okfq(["validate", "--bundle", fixture.guides_str()], None);
+    assert_eq!(failing.code, Some(1));
+    assert_eq!(failing.stdout.lines().count(), 1);
+    assert!(failing.stdout.starts_with("invalid.md:"));
+    assert_eq!(
+        failing.stderr,
+        format!("{note}okfq validate: 1 concept, 1 error, 0 warnings\n")
+    );
+
+    // The nearest ancestor wins: selecting `handbook` also names `bundle`, while the real bundle
+    // root (which has its own `index.md`; `1 concept, 2 errors` once `invalid.md` exists) produces
+    // no note in either spelling.
+    let handbook = run_okfq(["validate", "--bundle", fixture.handbook_str()], None);
+    assert_eq!(handbook.code, Some(1));
+    assert_eq!(
+        handbook.stderr,
+        format!(
+            "{}okfq validate: 1 concept, 1 error, 0 warnings\n",
+            expected_ancestor_note(&fixture.handbook, &fixture.bundle_root)
+        )
+    );
+    let omitted = run_validate_omitted(&fixture.bundle_root);
+    assert_eq!(omitted.code, Some(1));
+    assert!(
+        omitted.stderr.starts_with("okfq validate: "),
+        "stdout={:?} stderr={:?}",
+        omitted.stdout,
+        omitted.stderr
+    );
 }
