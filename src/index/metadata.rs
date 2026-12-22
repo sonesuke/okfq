@@ -21,9 +21,14 @@ pub const INDEX_SCHEMA_VERSION: u32 = 2;
 /// Filename of the persisted freshness metadata file stored inside the Tantivy index directory.
 pub const INDEX_METADATA_FILENAME: &str = "okfq-index-meta.json";
 
-/// Identifier capturing the active Japanese (`vaporetto`) model and English (`en_stem`) tokenizer
-/// configuration so index rebuilds trigger cleanly if tokenization rules or models change.
-pub const CURRENT_TOKENIZER_SIGNATURE: &str = "vaporetto:bccwj-suw_c1.0+en_stem:v1";
+/// Identifier capturing the active Japanese (context-independent CJK character-bigram/unigram)
+/// and English (`en_stem`) tokenizer configuration so index rebuilds trigger cleanly if
+/// tokenization rules change.
+///
+/// Indexes built with the prior `vaporetto:bccwj-suw_c1.0+en_stem:v1` signature trigger
+/// [`StaleReason::TokenizerMismatch`] and are automatically rebuilt by `okfq index` and
+/// `okfq search` without changing [`INDEX_SCHEMA_VERSION`] (`2`).
+pub const CURRENT_TOKENIZER_SIGNATURE: &str = "ja_cjk_bigram:v1+en_stem:v1";
 
 /// Per-concept freshness entry persisted in [`IndexMetadata`].
 #[derive(Debug, Clone, PartialEq, Eq)]

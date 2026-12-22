@@ -275,10 +275,10 @@ impl SearchIndex {
         Ok(hits)
     }
 
-    /// Tokenizes `query` for both Japanese (`vaporetto`) and English (`en_stem`) and counts the
-    /// number of distinct indexed concepts matching each token across that language's indexed
-    /// fields (`title`, `headings`, `body`), independent of `--limit`
-    /// (`docs/behaviors/search.md`, `REQ-SRCH-11`).
+    /// Tokenizes `query` for both Japanese (context-independent CJK character-bigram; unigram for
+    /// single-character runs) and English (`en_stem`) and counts the number of distinct indexed
+    /// concepts matching each token across that language's indexed fields (`title`, `headings`,
+    /// `body`), independent of `--limit` (`docs/behaviors/search.md`, `REQ-SRCH-11`).
     ///
     /// # Errors
     ///
