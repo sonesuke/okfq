@@ -13,7 +13,7 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::common::{TempDir, create_dir, fingerprint_tree, write_file};
+use crate::common::{TempDir, counted, create_dir, fingerprint_tree, write_file};
 #[cfg(unix)]
 use crate::common::{UnreadableGuard, permission_bits_are_enforced, symlink};
 
@@ -90,7 +90,10 @@ fn assert_sorted_concept_paths(output: &CliOutput, expected_paths: &[&str]) {
     );
     assert_eq!(
         output.stderr,
-        format!("okfq links: {} results\n", expected_paths.len()),
+        format!(
+            "okfq links: {}\n",
+            counted(expected_paths.len(), "result", "results")
+        ),
         "expected exact stderr summary on reached concepts, got {:?}",
         output.stderr
     );

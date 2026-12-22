@@ -181,3 +181,10 @@ fn visit(root: &Path, dir: &Path, tree: &mut BTreeMap<PathBuf, EntryFingerprint>
         }
     }
 }
+
+/// Renders `n` followed by `singular` when `n == 1` and `plural` otherwise, mirroring the
+/// singular-for-one wording of every `okfq` stderr summary line.
+#[allow(dead_code)]
+pub fn counted(n: usize, singular: &str, plural: &str) -> String {
+    format!("{n} {}", if n == 1 { singular } else { plural })
+}

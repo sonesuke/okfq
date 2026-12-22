@@ -62,15 +62,40 @@ fn run_toc_omitted(cwd: &Path, extra_args: &[&str]) -> CliOutput {
     run_okfq(args, Some(cwd))
 }
 
-fn parse_toc_summary_concepts(stderr: &str) -> usize {
-    let rest = stderr
+/// Parses the toc summary line into `(shown, hidden)` concept counts:
+/// `okfq toc: <S> concept(s)` (nothing hidden) or
+/// `okfq toc: <S> concept(s) shown, <H> hidden by --depth`.
+fn parse_toc_summary_counts(stderr: &str) -> (usize, usize) {
+    let body = stderr
         .strip_prefix("okfq toc: ")
-        .and_then(|s| s.strip_suffix(" concepts\n"))
-        .unwrap_or_else(|| {
-            panic!("expected exact toc stderr summary `okfq toc: <N> concepts\\n`, got {stderr:?}")
-        });
-    rest.parse::<usize>()
-        .unwrap_or_else(|err| panic!("expected decimal concept count in {stderr:?}: {err}"))
+        .and_then(|s| s.strip_suffix('\n'))
+        .unwrap_or_else(|| panic!("expected exact toc stderr summary line, got {stderr:?}"));
+    let parse = |text: &str| {
+        text.parse::<usize>()
+            .unwrap_or_else(|err| panic!("expected decimal concept count in {stderr:?}: {err}"))
+    };
+    if let Some((shown, hidden)) = body.split_once(" shown, ") {
+        let shown = shown
+            .strip_suffix(" concepts")
+            .or_else(|| shown.strip_suffix(" concept"))
+            .unwrap_or_else(|| panic!("expected `<S> concept(s) shown` in {stderr:?}"));
+        let hidden = hidden
+            .strip_suffix(" hidden by --depth")
+            .unwrap_or_else(|| panic!("expected `<H> hidden by --depth` in {stderr:?}"));
+        (parse(shown), parse(hidden))
+    } else {
+        let shown = body
+            .strip_suffix(" concepts")
+            .or_else(|| body.strip_suffix(" concept"))
+            .unwrap_or_else(|| panic!("expected `okfq toc: <N> concept(s)` in {stderr:?}"));
+        (parse(shown), 0)
+    }
+}
+
+/// Total number of concepts under the target directory (shown plus hidden by `--depth`).
+fn parse_toc_summary_concepts(stderr: &str) -> usize {
+    let (shown, hidden) = parse_toc_summary_counts(stderr);
+    shown + hidden
 }
 
 fn assert_empty_toc(output: &CliOutput) {
@@ -1928,7 +1953,7 @@ fn host_path_resolution_inside_and_outside_bundle_preserves_containment_and_case
 fn quiet_suppresses_stderr_summary_and_counts_all_concepts_under_target_dir() {
     let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
 
-    // Full docs/ bundle and `--depth 0` both count all concepts in docs/.
+    // The full docs/ bundle counts every concept; `--depth 0` reports the hidden ones separately.
     let full = run_okfq(["toc", "--bundle", "docs"], Some(&repo_root));
     assert_eq!(full.code, Some(0));
     assert_eq!(
@@ -1941,9 +1966,13 @@ fn quiet_suppresses_stderr_summary_and_counts_all_concepts_under_target_dir() {
         Some(&repo_root),
     );
     assert_eq!(depth0.code, Some(0));
+    // `docs/` has no root-level concepts, so `--depth 0` shows none and hides all of them.
     assert_eq!(
         depth0.stderr,
-        format!("okfq toc: {} concepts\n", DOCS.concepts)
+        format!(
+            "okfq toc: 0 concepts shown, {} hidden by --depth\n",
+            DOCS.concepts
+        )
     );
 
     // Scoped subdirectory counts concepts under that subdirectory.
@@ -2069,7 +2098,10 @@ fn format_json_fixture_emits_nested_tree_round_trips_counts_and_structured_error
     assert_eq!(depth0_json.code, Some(0));
     assert_eq!(
         depth0_json.stderr,
-        format!("okfq toc: {} concepts\n", DOCS.concepts)
+        format!(
+            "okfq toc: 0 concepts shown, {} hidden by --depth\n",
+            DOCS.concepts
+        )
     );
     let depth0_val: serde_json::Value =
         serde_json::from_str(&depth0_json.stdout).expect("valid depth 0 toc JSON");
@@ -2158,4 +2190,61 @@ fn format_json_fixture_emits_nested_tree_round_trips_counts_and_structured_error
     );
     assert_operational_error(&bad_fmt, &["invalid --format value 'yaml'", "okfq help"]);
     assert_eq!(bad_fmt.stderr.lines().count(), 2);
+}
+
+// -----------------------------------------------------------------------------
+// Summary line names what it counts and uses the singular noun for one concept
+// -----------------------------------------------------------------------------
+
+#[test]
+fn summary_line_counts_shown_concepts_and_names_those_hidden_by_depth() {
+    let temp = TempDir::new("toc-summary-counts");
+    let bundle_dir = temp.child("bundle");
+    write_file(&bundle_dir.join("root.md"), concept_doc(Some("Root"), None));
+    write_file(
+        &bundle_dir.join("cli/inner.md"),
+        concept_doc(Some("Inner"), None),
+    );
+    write_file(
+        &bundle_dir.join("cli/other.md"),
+        concept_doc(Some("Other"), None),
+    );
+
+    // Nothing hidden: plain count with the plural noun.
+    let full = run_toc_bundle(&bundle_dir, &[]);
+    assert_eq!(full.code, Some(0));
+    assert_eq!(full.stderr, "okfq toc: 3 concepts\n");
+
+    // `--depth 0` leaves `cli/` unexpanded: the concepts inside it are reported as hidden, not
+    // counted as shown.
+    let depth0 = run_toc_bundle(&bundle_dir, &["--depth", "0"]);
+    assert_eq!(depth0.code, Some(0));
+    assert_eq!(depth0.stdout, "- cli/\n- [Root](root.md)\n");
+    assert_eq!(
+        depth0.stderr,
+        "okfq toc: 1 concept shown, 2 hidden by --depth\n"
+    );
+
+    // Scoping to `cli` shows both of its concepts, so nothing is hidden.
+    let scoped = run_toc_bundle(&bundle_dir, &["cli", "--depth", "0"]);
+    assert_eq!(scoped.code, Some(0));
+    assert_eq!(scoped.stderr, "okfq toc: 2 concepts\n");
+
+    // Singular nouns for one shown concept and for one concept in total.
+    let single = TempDir::new("toc-summary-singular");
+    let single_dir = single.child("bundle");
+    write_file(&single_dir.join("only.md"), concept_doc(Some("Only"), None));
+    write_file(
+        &single_dir.join("sub/deep.md"),
+        concept_doc(Some("Deep"), None),
+    );
+    let single_depth0 = run_toc_bundle(&single_dir, &["--depth", "0"]);
+    assert_eq!(single_depth0.code, Some(0));
+    assert_eq!(
+        single_depth0.stderr,
+        "okfq toc: 1 concept shown, 1 hidden by --depth\n"
+    );
+    let single_scoped = run_toc_bundle(&single_dir, &["sub"]);
+    assert_eq!(single_scoped.code, Some(0));
+    assert_eq!(single_scoped.stderr, "okfq toc: 1 concept\n");
 }

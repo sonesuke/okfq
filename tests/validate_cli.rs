@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::{Mutex, PoisonError};
 
-use crate::common::{TempDir, create_dir, fingerprint_tree, write_file};
+use crate::common::{TempDir, counted, create_dir, fingerprint_tree, write_file};
 #[cfg(unix)]
 use crate::common::{UnreadableGuard, permission_bits_are_enforced, symlink};
 
@@ -119,16 +119,23 @@ fn parse_validate_summary_concepts(
     expected_warnings: usize,
     strict: bool,
 ) -> usize {
-    let suffix = if strict {
-        format!(
-            " concepts, {expected_errors} errors, {expected_warnings} warnings (--strict: warnings fail)\n"
-        )
-    } else {
-        format!(" concepts, {expected_errors} errors, {expected_warnings} warnings\n")
-    };
+    let suffix = format!(
+        ", {}, {}{}\n",
+        counted(expected_errors, "error", "errors"),
+        counted(expected_warnings, "warning", "warnings"),
+        if strict {
+            " (--strict: warnings fail)"
+        } else {
+            ""
+        }
+    );
     let rest = stderr
         .strip_prefix("okfq validate: ")
         .and_then(|s| s.strip_suffix(&suffix))
+        .and_then(|s| {
+            s.strip_suffix(" concepts")
+                .or_else(|| s.strip_suffix(" concept"))
+        })
         .unwrap_or_else(|| {
             panic!("expected validate summary ending with {suffix:?}, got {stderr:?}")
         });
@@ -2564,7 +2571,7 @@ fn reports_exact_path_line_text_without_column_for_key_paths_duplicates_crlf_and
     assert_eq!(output.code, Some(1));
     assert_eq!(
         output.stderr,
-        "okfq validate: 1 concepts, 2 errors, 2 warnings\n"
+        "okfq validate: 1 concept, 2 errors, 2 warnings\n"
     );
     let actual: Vec<&str> = output.stdout.lines().collect();
     assert_eq!(
@@ -2658,7 +2665,7 @@ fn strict_fails_on_warnings_only_passes_on_clean_and_quiet_suppresses_summary_on
     assert!(clean_strict.stdout.is_empty());
     assert_eq!(
         clean_strict.stderr,
-        "okfq validate: 1 concepts, 0 errors, 0 warnings (--strict: warnings fail)\n"
+        "okfq validate: 1 concept, 0 errors, 0 warnings (--strict: warnings fail)\n"
     );
 
     // 2. Warnings-only bundle exits 0 without `--strict`, exits 1 with `--strict`.
@@ -2666,7 +2673,7 @@ fn strict_fails_on_warnings_only_passes_on_clean_and_quiet_suppresses_summary_on
     assert_eq!(warn_default.code, Some(0));
     assert_eq!(
         warn_default.stderr,
-        "okfq validate: 1 concepts, 0 errors, 2 warnings\n"
+        "okfq validate: 1 concept, 0 errors, 2 warnings\n"
     );
     assert!(
         warn_default
@@ -2691,7 +2698,7 @@ fn strict_fails_on_warnings_only_passes_on_clean_and_quiet_suppresses_summary_on
     assert_eq!(warn_strict.stdout, warn_default.stdout);
     assert_eq!(
         warn_strict.stderr,
-        "okfq validate: 1 concepts, 0 errors, 2 warnings (--strict: warnings fail)\n"
+        "okfq validate: 1 concept, 0 errors, 2 warnings (--strict: warnings fail)\n"
     );
 
     // 3. `--strict` with errors still exits 1 and states `(--strict: warnings fail)`.
@@ -2712,7 +2719,7 @@ fn strict_fails_on_warnings_only_passes_on_clean_and_quiet_suppresses_summary_on
     );
     assert_eq!(
         err_strict.stderr,
-        "okfq validate: 0 concepts, 1 errors, 0 warnings (--strict: warnings fail)\n"
+        "okfq validate: 0 concepts, 1 error, 0 warnings (--strict: warnings fail)\n"
     );
 
     // 4. `--quiet` suppresses the summary on clean, warnings-only (both normal and `--strict`),
@@ -2795,7 +2802,7 @@ fn format_json_fixture_round_trips_counts_and_emits_structured_errors() {
     assert_eq!(clean_json.code, Some(0));
     assert_eq!(
         clean_json.stderr,
-        "okfq validate: 1 concepts, 0 errors, 0 warnings\n"
+        "okfq validate: 1 concept, 0 errors, 0 warnings\n"
     );
     assert!(clean_json.stdout.ends_with('\n') && !clean_json.stdout.contains('\r'));
     assert_eq!(clean_json.stdout.lines().count(), 1);
@@ -2860,7 +2867,7 @@ fn format_json_fixture_round_trips_counts_and_emits_structured_errors() {
     assert_eq!(strict_json.code, Some(1));
     assert_eq!(
         strict_json.stderr,
-        "okfq validate: 1 concepts, 0 errors, 2 warnings (--strict: warnings fail)\n"
+        "okfq validate: 1 concept, 0 errors, 2 warnings (--strict: warnings fail)\n"
     );
     let strict_val: serde_json::Value =
         serde_json::from_str(&strict_json.stdout).expect("valid strict JSON");

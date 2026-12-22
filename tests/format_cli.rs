@@ -443,7 +443,7 @@ fn unwritable_file_needing_formatting_exits_2_in_write_mode_and_1_in_check_mode(
     assert_exact_findings(
         &check_out,
         &["concepts/readonly.md:2: frontmatter spacing"],
-        "okfq format: 1 formatted, 1 need formatting, 0 invalid\n",
+        "okfq format: 1 already formatted, 1 need formatting, 0 invalid\n",
     );
 
     // Write mode fails with operational error (exit 2) naming `--bundle path` and failing
@@ -473,7 +473,7 @@ fn unwritable_file_needing_formatting_exits_2_in_write_mode_and_1_in_check_mode(
     );
     assert_no_findings(
         &run_format_check_bundle(&ro_clean_dir),
-        "okfq format: 1 formatted, 0 need formatting, 0 invalid\n",
+        "okfq format: 1 already formatted, 0 need formatting, 0 invalid\n",
     );
     assert_eq!(fingerprint_tree(&ro_clean_dir), ro_clean_before);
 }
@@ -554,11 +554,11 @@ fn already_formatted_empty_and_clean_bundles_exit_0_without_writing_in_both_mode
     let empty_temp = TempDir::new("format-empty");
     assert_no_findings(
         &run_format_check_bundle(empty_temp.path()),
-        "okfq format: 0 formatted, 0 need formatting, 0 invalid\n",
+        "okfq format: 0 already formatted, 0 need formatting, 0 invalid\n",
     );
     assert_no_findings(
         &run_format_check_omitted(empty_temp.path()),
-        "okfq format: 0 formatted, 0 need formatting, 0 invalid\n",
+        "okfq format: 0 already formatted, 0 need formatting, 0 invalid\n",
     );
     assert_no_findings(
         &run_format_write_bundle(empty_temp.path()),
@@ -609,7 +609,7 @@ tags:
 
     assert_no_findings(
         &assert_check_explicit_matches_omitted(&bundle_dir),
-        "okfq format: 5 formatted, 0 need formatting, 0 invalid\n",
+        "okfq format: 5 already formatted, 0 need formatting, 0 invalid\n",
     );
     assert_no_findings(
         &run_format_write_bundle(&bundle_dir),
@@ -682,7 +682,7 @@ unknown_key: kept
             "concepts/revenue.md:1: line ending",
             "index.md:1: line ending",
         ],
-        "okfq format: 0 formatted, 2 need formatting, 0 invalid\n",
+        "okfq format: 0 already formatted, 2 need formatting, 0 invalid\n",
     );
 
     // Write mode formats both files, prints `formatted: <path>` for each written file, and exits 0.
@@ -709,7 +709,7 @@ unknown_key: kept
     assert_eq!(fingerprint_tree(&bundle_dir), after_first);
     assert_no_findings(
         &assert_check_explicit_matches_omitted(&bundle_dir),
-        "okfq format: 2 formatted, 0 need formatting, 0 invalid\n",
+        "okfq format: 2 already formatted, 0 need formatting, 0 invalid\n",
     );
 }
 
@@ -775,7 +775,7 @@ SELECT  1  AS  x;
             "concepts/query.md:6: trailing whitespace",
             "log.md:1: line ending",
         ],
-        "okfq format: 0 formatted, 4 need formatting, 0 invalid\n",
+        "okfq format: 0 already formatted, 4 need formatting, 0 invalid\n",
     );
 
     assert_formatted_files(
@@ -814,7 +814,7 @@ SELECT  1  AS  x;
     assert_eq!(fingerprint_tree(&bundle_dir), after);
     assert_no_findings(
         &assert_check_explicit_matches_omitted(&bundle_dir),
-        "okfq format: 4 formatted, 0 need formatting, 0 invalid\n",
+        "okfq format: 4 already formatted, 0 need formatting, 0 invalid\n",
     );
 }
 
@@ -864,7 +864,7 @@ type: Concept
     assert_exact_findings(
         &first_check,
         &["concepts/table.md:7: table alignment"],
-        "okfq format: 0 formatted, 1 need formatting, 0 invalid\n",
+        "okfq format: 0 already formatted, 1 need formatting, 0 invalid\n",
     );
     assert_eq!(first_check.stdout, second_check.stdout);
     assert_eq!(first_check.stderr, second_check.stderr);
@@ -882,7 +882,7 @@ type: Concept
     );
     assert_no_findings(
         &assert_check_explicit_matches_omitted(&bundle_dir),
-        "okfq format: 1 formatted, 0 need formatting, 0 invalid\n",
+        "okfq format: 1 already formatted, 0 need formatting, 0 invalid\n",
     );
 }
 
@@ -914,7 +914,7 @@ okf_version: \"0.3\"
         assert_exact_findings(
             &check_before,
             &["doc.md:1: line ending"],
-            "okfq format: 0 formatted, 1 need formatting, 0 invalid\n",
+            "okfq format: 0 already formatted, 1 need formatting, 0 invalid\n",
         );
 
         assert_formatted_files(
@@ -939,7 +939,7 @@ okf_version: \"0.3\"
         );
         assert_no_findings(
             &run_format_check_bundle(&bundle_dir),
-            "okfq format: 1 formatted, 0 need formatting, 0 invalid\n",
+            "okfq format: 1 already formatted, 0 need formatting, 0 invalid\n",
         );
     }
 
@@ -952,7 +952,7 @@ okf_version: \"0.3\"
         assert_exact_findings(
             &run_format_check_omitted(&bundle_dir),
             &["doc.md:1: line ending"],
-            "okfq format: 0 formatted, 1 need formatting, 0 invalid\n",
+            "okfq format: 0 already formatted, 1 need formatting, 0 invalid\n",
         );
         assert_formatted_files(
             &run_format_write_omitted(&bundle_dir),
@@ -980,7 +980,7 @@ okf_version: \"0.3\"
                 ],
                 None,
             ),
-            "okfq format: 1 formatted, 0 need formatting, 0 invalid\n",
+            "okfq format: 1 already formatted, 0 need formatting, 0 invalid\n",
         );
         assert_eq!(fingerprint_tree(&bundle_dir), after_first);
     }
@@ -1015,7 +1015,7 @@ fn non_markdown_assets_are_never_modified_in_write_or_check_modes() {
     let before = fingerprint_tree(&bundle_dir);
     assert_no_findings(
         &assert_check_explicit_matches_omitted(&bundle_dir),
-        "okfq format: 1 formatted, 0 need formatting, 0 invalid\n",
+        "okfq format: 1 already formatted, 0 need formatting, 0 invalid\n",
     );
     assert_no_findings(
         &run_format_write_bundle(&bundle_dir),
@@ -1085,7 +1085,7 @@ fn dot_paths_are_excluded_and_never_read_or_written_in_both_modes() {
     let before = fingerprint_tree(&bundle_dir);
     assert_no_findings(
         &assert_check_explicit_matches_omitted(&bundle_dir),
-        "okfq format: 1 formatted, 0 need formatting, 0 invalid\n",
+        "okfq format: 1 already formatted, 0 need formatting, 0 invalid\n",
     );
     assert_no_findings(
         &run_format_write_bundle(&bundle_dir),
@@ -1152,7 +1152,7 @@ fn external_target_symbolic_links_are_excluded_and_never_read_or_written_in_both
 
     assert_no_findings(
         &assert_check_explicit_matches_omitted(&bundle_dir),
-        "okfq format: 1 formatted, 0 need formatting, 0 invalid\n",
+        "okfq format: 1 already formatted, 0 need formatting, 0 invalid\n",
     );
     assert_no_findings(
         &run_format_write_bundle(&bundle_dir),
@@ -1206,7 +1206,7 @@ fn invalid_yaml_frontmatter_exits_1_without_modifying_files_in_both_modes() {
     assert_finding_prefixes(
         &check_out,
         expected_prefixes,
-        "okfq format: 1 formatted, 0 need formatting, 3 invalid\n",
+        "okfq format: 1 already formatted, 0 need formatting, 3 invalid\n",
     );
 
     let write_out = run_format_write_bundle(&bundle_dir);
@@ -1260,7 +1260,7 @@ fn duplicate_frontmatter_keys_exits_1_without_modifying_files_in_both_modes() {
     assert_finding_prefixes(
         &check_out,
         expected_prefixes,
-        "okfq format: 0 formatted, 0 need formatting, 3 invalid\n",
+        "okfq format: 0 already formatted, 0 need formatting, 3 invalid\n",
     );
     let check_lines: Vec<&str> = check_out.stdout.lines().collect();
     assert!(check_lines[0].contains("line 4"));
@@ -1317,7 +1317,7 @@ fn illegal_reserved_file_frontmatter_exits_1_without_modifying_files_in_both_mod
     assert_finding_prefixes(
         &check_out,
         expected_prefixes,
-        "okfq format: 1 formatted, 0 need formatting, 3 invalid\n",
+        "okfq format: 1 already formatted, 0 need formatting, 3 invalid\n",
     );
 
     let write_out = run_format_write_bundle(&bundle_dir);
@@ -1362,7 +1362,7 @@ fn needs_formatting_alongside_formatting_errors_separates_check_and_writes_zero_
                 "concepts/dirty.md:2: frontmatter spacing",
                 "invalid: concepts/invalid.md:3: invalid YAML 1.2 frontmatter:",
             ],
-            "okfq format: 1 formatted, 1 need formatting, 1 invalid\n",
+            "okfq format: 1 already formatted, 1 need formatting, 1 invalid\n",
         );
         assert_eq!(fingerprint_tree(&bundle_dir), before);
 
@@ -1413,7 +1413,7 @@ fn needs_formatting_alongside_formatting_errors_separates_check_and_writes_zero_
         );
         assert_no_findings(
             &assert_check_explicit_matches_omitted(&bundle_dir),
-            "okfq format: 2 formatted, 0 need formatting, 0 invalid\n",
+            "okfq format: 2 already formatted, 0 need formatting, 0 invalid\n",
         );
     }
 
@@ -1437,7 +1437,7 @@ fn needs_formatting_alongside_formatting_errors_separates_check_and_writes_zero_
                 "invalid: dup.md:3: duplicate key in YAML frontmatter:",
                 "invalid: sub/index.md:1: subdirectory index.md must not contain a frontmatter block",
             ],
-            "okfq format: 0 formatted, 1 need formatting, 2 invalid\n",
+            "okfq format: 0 already formatted, 1 need formatting, 2 invalid\n",
         );
 
         let write_out = run_format_write_bundle(&bundle_dir);
@@ -1480,7 +1480,7 @@ fn repository_docs_bundle_check_mode_is_strictly_read_only_without_operational_e
     assert_eq!(
         explicit.stderr,
         format!(
-            "okfq format: {} formatted, 0 need formatting, 0 invalid\n",
+            "okfq format: {} already formatted, 0 need formatting, 0 invalid\n",
             DOCS.markdown
         )
     );
@@ -1569,7 +1569,7 @@ fn check_mode_reports_exact_path_line_and_first_difference_reason_for_every_reas
             "11-spelling.md:3: scalar spelling",
             "12-frontmatter-blank.md:3: blank lines",
         ],
-        "okfq format: 0 formatted, 12 need formatting, 0 invalid\n",
+        "okfq format: 0 already formatted, 12 need formatting, 0 invalid\n",
     );
 
     // `--format json` carries each reason as the `message` of its `unformatted` finding.
@@ -1617,14 +1617,14 @@ fn positional_bundle_works_in_write_and_check_modes_and_rejects_conflict() {
     assert_no_findings(
         &run_okfq(["format", "--check", "docs"], Some(&repo_root)),
         &format!(
-            "okfq format: {} formatted, 0 need formatting, 0 invalid\n",
+            "okfq format: {} already formatted, 0 need formatting, 0 invalid\n",
             DOCS.markdown
         ),
     );
     assert_no_findings(
         &run_okfq(["format", "docs", "--check"], Some(&repo_root)),
         &format!(
-            "okfq format: {} formatted, 0 need formatting, 0 invalid\n",
+            "okfq format: {} already formatted, 0 need formatting, 0 invalid\n",
             DOCS.markdown
         ),
     );
@@ -1654,7 +1654,7 @@ fn positional_bundle_works_in_write_and_check_modes_and_rejects_conflict() {
     assert_exact_findings(
         &check_before,
         &["note.md:1: trailing whitespace"],
-        "okfq format: 0 formatted, 1 need formatting, 0 invalid\n",
+        "okfq format: 0 already formatted, 1 need formatting, 0 invalid\n",
     );
     assert_eq!(check_after.code, check_before.code);
     assert_eq!(check_after.stdout, check_before.stdout);
@@ -1684,7 +1684,7 @@ fn positional_bundle_works_in_write_and_check_modes_and_rejects_conflict() {
             ],
             None,
         ),
-        "okfq format: 1 formatted, 0 need formatting, 0 invalid\n",
+        "okfq format: 1 already formatted, 0 need formatting, 0 invalid\n",
     );
 
     // Passing both `--bundle` and positional `<bundle>` exits 2 with a two-line diagnostic.
@@ -1865,7 +1865,7 @@ fn format_json_fixture_round_trips_counts_for_check_and_write_modes_and_emits_st
     assert_eq!(check_json.code, Some(1));
     assert_eq!(
         check_json.stderr,
-        "okfq format: 1 formatted, 1 need formatting, 1 invalid\n"
+        "okfq format: 1 already formatted, 1 need formatting, 1 invalid\n"
     );
     assert!(check_json.stdout.ends_with('\n') && !check_json.stdout.contains('\r'));
     assert_eq!(check_json.stdout.lines().count(), 1);

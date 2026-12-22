@@ -184,8 +184,8 @@ Summary:
   invalid: <path>:<line>: <cause> for invalid files on stdout (or a single
   compact JSON object with --format json). Writes a one-line summary to stderr
   (okfq format: <N> formatted, <M> unchanged, <K> invalid in write mode;
-  <N> formatted, <M> need formatting, <K> invalid in check mode) unless --quiet
-  is set.
+  <N> already formatted, <M> need formatting, <K> invalid in check mode) unless
+  --quiet is set.
 
 Arguments:
   <bundle>  Optional bundle root directory, equivalent to --bundle <path> (default: .)
@@ -226,9 +226,9 @@ Summary:
   paths. When a --type, --status, or --trust filter value occurs on no concept
   in the bundle, writes a one-line note to stderr (for example,
   \"note: no concept has type '<value>'; see 'okfq find --list-types'.\") while
-  keeping exit status 0. Writes a one-line summary (okfq find: <R> results) to
-  stderr unless --quiet is set (which suppresses both the summary and note:
-  hints).
+  keeping exit status 0. Writes a one-line summary (okfq find: <R> results, or
+  okfq find: <T> types (<C> concepts) with --list-types) to stderr unless
+  --quiet is set (which suppresses both the summary and note: hints).
 
 Arguments:
   <bundle>  Optional bundle root directory, equivalent to --bundle <path> (default: .)
@@ -323,8 +323,9 @@ Summary:
   written to stdout. With --depth 0, toc lists direct concepts and unexpanded
   concept-bearing child directory names without expanding child directories.
   Pass the bundle root with --bundle only because the positional slot is
-  reserved for <subdir>. Writes a one-line summary (okfq toc: <N> concepts) to
-  stderr unless --quiet is set.
+  reserved for <subdir>. Writes a one-line summary (okfq toc: <N> concepts, or
+  okfq toc: <S> concepts shown, <H> hidden by --depth when --depth leaves
+  concepts unexpanded) to stderr unless --quiet is set.
 
 Arguments:
   <subdir>  Optional in-bundle subdirectory (bundle-relative or host path inside the bundle root) to scope the listing (default: bundle root)

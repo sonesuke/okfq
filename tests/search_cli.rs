@@ -188,9 +188,11 @@ fn build_bundle_index(bundle_dir: &Path, cache: &IsolatedCache) {
     );
     assert!(
         out.stderr.starts_with("okfq index: ")
-            && (out.stderr.ends_with(" concepts (built)\n")
-                || out.stderr.ends_with(" concepts (rebuilt)\n")
-                || out.stderr.ends_with(" concepts (up to date)\n")),
+            && [" concept", " concepts"].iter().any(|noun| {
+                ["built", "rebuilt", "up to date"]
+                    .iter()
+                    .any(|state| out.stderr.ends_with(&format!("{noun} ({state})\n")))
+            }),
         "expected index stderr summary, got {:?}",
         out.stderr
     );
@@ -739,7 +741,7 @@ fn first_search_builds_index_automatically_while_no_index_rejects_missing_index(
         &fresh_cache,
     );
     assert_eq!(auto_first.code, Some(0));
-    assert_eq!(auto_first.stderr, "okfq search: 1 results (index: built)\n");
+    assert_eq!(auto_first.stderr, "okfq search: 1 result (index: built)\n");
     let first_hits = parse_result_lines(&auto_first.stdout);
     assert_eq!(first_hits.len(), 1);
     assert_eq!(first_hits[0].0, "note.md");
@@ -764,7 +766,7 @@ fn first_search_builds_index_automatically_while_no_index_rejects_missing_index(
     assert_eq!(auto_repeat.code, Some(0));
     assert_eq!(
         auto_repeat.stderr,
-        "okfq search: 1 results (index: up to date)\n"
+        "okfq search: 1 result (index: up to date)\n"
     );
     assert_eq!(auto_repeat.stdout, auto_first.stdout);
     assert_eq!(
@@ -788,7 +790,7 @@ fn first_search_builds_index_automatically_while_no_index_rejects_missing_index(
     assert_eq!(no_idx_ok.stdout, auto_first.stdout);
     assert_eq!(
         no_idx_ok.stderr,
-        "okfq search: 1 results (index: up to date)\n"
+        "okfq search: 1 result (index: up to date)\n"
     );
     assert_eq!(
         snapshot_files_and_mtimes(&built_idx_dir),
@@ -862,7 +864,7 @@ fn unreadable_unwritable_and_corrupt_index_behavior_in_default_and_no_index_mode
             &cache,
         );
         assert_eq!(repaired.code, Some(0));
-        assert_eq!(repaired.stderr, "okfq search: 1 results (index: rebuilt)\n");
+        assert_eq!(repaired.stderr, "okfq search: 1 result (index: rebuilt)\n");
         assert_eq!(parse_result_lines(&repaired.stdout).len(), 1);
     }
 
@@ -898,7 +900,7 @@ fn unreadable_unwritable_and_corrupt_index_behavior_in_default_and_no_index_mode
             &cache,
         );
         assert_eq!(repaired.code, Some(0));
-        assert_eq!(repaired.stderr, "okfq search: 1 results (index: rebuilt)\n");
+        assert_eq!(repaired.stderr, "okfq search: 1 result (index: rebuilt)\n");
     }
 
     // 3. Orphan `okfq-index-meta.json` without Tantivy `meta.json`: `--no-index` exits 2; default auto-rebuilds.
@@ -933,7 +935,7 @@ fn unreadable_unwritable_and_corrupt_index_behavior_in_default_and_no_index_mode
             &cache,
         );
         assert_eq!(repaired.code, Some(0));
-        assert_eq!(repaired.stderr, "okfq search: 1 results (index: rebuilt)\n");
+        assert_eq!(repaired.stderr, "okfq search: 1 result (index: rebuilt)\n");
     }
 
     // 4. Corrupt Tantivy `meta.json`: `--no-index` exits 2; default auto-rebuilds.
@@ -968,7 +970,7 @@ fn unreadable_unwritable_and_corrupt_index_behavior_in_default_and_no_index_mode
             &cache,
         );
         assert_eq!(repaired.code, Some(0));
-        assert_eq!(repaired.stderr, "okfq search: 1 results (index: rebuilt)\n");
+        assert_eq!(repaired.stderr, "okfq search: 1 result (index: rebuilt)\n");
     }
 
     // 5. Incompatible `schema_version` and `tokenizer_signature`: `--no-index` exits 2; default auto-rebuilds.
@@ -1006,7 +1008,7 @@ fn unreadable_unwritable_and_corrupt_index_behavior_in_default_and_no_index_mode
             &cache,
         );
         assert_eq!(repaired.code, Some(0));
-        assert_eq!(repaired.stderr, "okfq search: 1 results (index: rebuilt)\n");
+        assert_eq!(repaired.stderr, "okfq search: 1 result (index: rebuilt)\n");
     }
 
     // 6. Regular file at index directory path (operational error in both modes).
@@ -1291,10 +1293,7 @@ fn japanese_english_stemming_mixed_language_option_ordering_and_double_dash_quer
         &cache,
     );
     assert_eq!(en_out.code, Some(0));
-    assert_eq!(
-        en_out.stderr,
-        "okfq search: 1 results (index: up to date)\n"
-    );
+    assert_eq!(en_out.stderr, "okfq search: 1 result (index: up to date)\n");
     let en_lines = parse_result_lines(&en_out.stdout);
     assert_eq!(en_lines.len(), 1);
     assert_eq!(en_lines[0].0, "en/table-layout.md");
@@ -1374,10 +1373,7 @@ fn japanese_english_stemming_mixed_language_option_ordering_and_double_dash_quer
         &cache,
     );
     assert_eq!(dd_out.code, Some(0));
-    assert_eq!(
-        dd_out.stderr,
-        "okfq search: 1 results (index: up to date)\n"
-    );
+    assert_eq!(dd_out.stderr, "okfq search: 1 result (index: up to date)\n");
     assert_eq!(dd_out, dd_positional);
     let dd_lines = parse_result_lines(&dd_out.stdout);
     assert_eq!(dd_lines.len(), 1);
@@ -1994,7 +1990,7 @@ fn modified_bundle_rebuilds_automatically_while_no_index_rejects_stale_and_uncha
     assert_eq!(no_idx_after_rebuild.code, Some(0));
     assert_eq!(
         no_idx_after_rebuild.stderr,
-        "okfq search: 1 results (index: up to date)\n"
+        "okfq search: 1 result (index: up to date)\n"
     );
     assert_eq!(parse_result_lines(&no_idx_after_rebuild.stdout).len(), 1);
     assert_eq!(snapshot_files_and_mtimes(&idx_dir), idx_mtimes_v2);
@@ -2087,7 +2083,7 @@ fn strictly_read_only_on_readonly_index_dir_byte_repeatable_broken_stdout_and_do
         &cache,
     );
     assert_eq!(run_1.code, Some(0));
-    assert_eq!(run_1.stderr, "okfq search: 1 results (index: up to date)\n");
+    assert_eq!(run_1.stderr, "okfq search: 1 result (index: up to date)\n");
     assert_eq!(run_1, run_2);
     assert_eq!(parse_result_lines(&run_1.stdout).len(), 1);
 
@@ -2286,7 +2282,7 @@ fn linux_search_honors_xdg_cache_home_and_home_cache_fallback() {
     assert_eq!(search_xdg.status.code(), Some(0));
     assert_eq!(
         String::from_utf8(search_xdg.stderr).expect("stderr UTF-8"),
-        "okfq search: 1 results (index: up to date)\n"
+        "okfq search: 1 result (index: up to date)\n"
     );
     let xdg_stdout = String::from_utf8(search_xdg.stdout).expect("stdout UTF-8");
     let xdg_hits = parse_result_lines(&xdg_stdout);
@@ -2330,7 +2326,7 @@ fn linux_search_honors_xdg_cache_home_and_home_cache_fallback() {
     assert_eq!(auto_home.status.code(), Some(0));
     assert_eq!(
         String::from_utf8(auto_home.stderr).expect("stderr UTF-8"),
-        "okfq search: 1 results (index: built)\n"
+        "okfq search: 1 result (index: built)\n"
     );
 
     // 3. Relative `XDG_CACHE_HOME` falls back to `$HOME/.cache/okfq` (`index: up to date`).
@@ -2349,7 +2345,7 @@ fn linux_search_honors_xdg_cache_home_and_home_cache_fallback() {
     assert_eq!(search_rel.status.code(), Some(0));
     assert_eq!(
         String::from_utf8(search_rel.stderr).expect("stderr UTF-8"),
-        "okfq search: 1 results (index: up to date)\n"
+        "okfq search: 1 result (index: up to date)\n"
     );
     let rel_stdout = String::from_utf8(search_rel.stdout).expect("stdout UTF-8");
     assert_eq!(rel_stdout, xdg_stdout);
@@ -2412,7 +2408,7 @@ fn format_json_fixture_colon_escaping_auto_index_states_no_index_and_structured_
         &cache,
     );
     assert_eq!(built_json.code, Some(0));
-    assert_eq!(built_json.stderr, "okfq search: 1 results (index: built)\n");
+    assert_eq!(built_json.stderr, "okfq search: 1 result (index: built)\n");
     assert!(built_json.stdout.ends_with('\n') && !built_json.stdout.contains('\r'));
     assert_eq!(built_json.stdout.lines().count(), 1);
     let built_val: serde_json::Value =
@@ -2453,7 +2449,7 @@ fn format_json_fixture_colon_escaping_auto_index_states_no_index_and_structured_
     assert_eq!(json_out.code, Some(0));
     assert_eq!(
         text_out.stderr,
-        "okfq search: 1 results (index: up to date)\n"
+        "okfq search: 1 result (index: up to date)\n"
     );
     assert_eq!(json_out.stderr, text_out.stderr);
     let text_hits = parse_result_lines(&text_out.stdout);
@@ -2663,7 +2659,7 @@ fn text_markers_bracket_escaping_zero_width_120_col_truncation_and_json_matches_
         &cache,
     );
     assert_eq!(en.code, Some(0));
-    assert_eq!(en.stderr, "okfq search: 1 results (index: up to date)\n");
+    assert_eq!(en.stderr, "okfq search: 1 result (index: up to date)\n");
     let en_hits = parse_result_lines(&en.stdout);
     assert_eq!(
         en_hits,
@@ -2912,7 +2908,7 @@ fn search_explain_outputs_tokenization_and_hit_counts_respects_quiet_and_rejecte
     assert_eq!(parse_result_lines(&en_explain.stdout).len(), 1);
     assert_eq!(
         en_explain.stderr,
-        "tokens(ja): tables\ntokens(en): tabl\nhits(ja): tables=0\nhits(en): tabl=2\nokfq search: 1 results (index: up to date)\n"
+        "tokens(ja): tables\ntokens(en): tabl\nhits(ja): tables=0\nhits(en): tabl=2\nokfq search: 1 result (index: up to date)\n"
     );
 
     // 3. `--format json` with `--explain`: JSON stdout is unchanged vs without `--explain`, and
@@ -3227,7 +3223,7 @@ fn japanese_compound_query_matches_all_tokens_highlights_full_term_and_rebuilds_
     );
     assert_eq!(
         single.stderr,
-        "tokens(ja): 検索\ntokens(en): 検索\nhits(ja): 検索=1\nhits(en): 検索=0\nokfq search: 1 results (index: built)\n"
+        "tokens(ja): 検索\ntokens(en): 検索\nhits(ja): 検索=1\nhits(en): 検索=0\nokfq search: 1 result (index: built)\n"
     );
 
     // 2. Compound query `全文検索` matches every Japanese query token with nonzero hits, highlights
@@ -3281,7 +3277,7 @@ fn japanese_compound_query_matches_all_tokens_highlights_full_term_and_rebuilds_
     assert!(repeat_hits[0].1.contains("[[〳]]〵"));
     assert_eq!(
         repeat_mark.stderr,
-        "tokens(ja): 〳\ntokens(en): 〳\nhits(ja): 〳=1\nhits(en): 〳=0\nokfq search: 1 results (index: up to date)\n"
+        "tokens(ja): 〳\ntokens(en): 〳\nhits(ja): 〳=1\nhits(en): 〳=0\nokfq search: 1 result (index: up to date)\n"
     );
 
     let full_chapter = run_okfq(
@@ -3292,7 +3288,7 @@ fn japanese_compound_query_matches_all_tokens_highlights_full_term_and_rebuilds_
     assert_eq!(full_chapter.code, Some(0));
     assert_eq!(
         full_chapter.stderr,
-        "tokens(ja): 第|12|章\ntokens(en): 第12章\nhits(ja): 第=1|12=1|章=1\nhits(en): 第12章=0\nokfq search: 1 results (index: up to date)\n"
+        "tokens(ja): 第|12|章\ntokens(en): 第12章\nhits(ja): 第=1|12=1|章=1\nhits(en): 第12章=0\nokfq search: 1 result (index: up to date)\n"
     );
 
     let full_year = run_okfq(
@@ -3303,7 +3299,7 @@ fn japanese_compound_query_matches_all_tokens_highlights_full_term_and_rebuilds_
     assert_eq!(full_year.code, Some(0));
     assert_eq!(
         full_year.stderr,
-        "tokens(ja): 2026|年\ntokens(en): 2026年\nhits(ja): 2026=1|年=1\nhits(en): 2026年=0\nokfq search: 1 results (index: up to date)\n"
+        "tokens(ja): 2026|年\ntokens(en): 2026年\nhits(ja): 2026=1|年=1\nhits(en): 2026年=0\nokfq search: 1 result (index: up to date)\n"
     );
 
     let partial_chapter = run_okfq(
@@ -3314,7 +3310,7 @@ fn japanese_compound_query_matches_all_tokens_highlights_full_term_and_rebuilds_
     assert_eq!(partial_chapter.code, Some(0));
     assert_eq!(
         partial_chapter.stderr,
-        "tokens(ja): 第|1\ntokens(en): 第1\nhits(ja): 第=1|1=0\nhits(en): 第1=0\nokfq search: 1 results (index: up to date)\n"
+        "tokens(ja): 第|1\ntokens(en): 第1\nhits(ja): 第=1|1=0\nhits(en): 第1=0\nokfq search: 1 result (index: up to date)\n"
     );
 
     let partial_year = run_okfq(
@@ -3325,7 +3321,7 @@ fn japanese_compound_query_matches_all_tokens_highlights_full_term_and_rebuilds_
     assert_eq!(partial_year.code, Some(0));
     assert_eq!(
         partial_year.stderr,
-        "tokens(ja): 26|年\ntokens(en): 26年\nhits(ja): 26=0|年=1\nhits(en): 26年=0\nokfq search: 1 results (index: up to date)\n"
+        "tokens(ja): 26|年\ntokens(en): 26年\nhits(ja): 26=0|年=1\nhits(en): 26年=0\nokfq search: 1 result (index: up to date)\n"
     );
 
     // 3b. Supplementary Japanese CJK ranges via CLI: Kana Extended-B (`𚿰𚿱`, U+1AFF0), CJK
@@ -3363,7 +3359,7 @@ fn japanese_compound_query_matches_all_tokens_highlights_full_term_and_rebuilds_
         assert_eq!(
             out.stderr,
             format!(
-                "tokens(ja): {probe}\ntokens(en): {probe}\nhits(ja): {probe}=1\nhits(en): {probe}=0\nokfq search: 1 results (index: {expected_index_state})\n"
+                "tokens(ja): {probe}\ntokens(en): {probe}\nhits(ja): {probe}=1\nhits(en): {probe}=0\nokfq search: 1 result (index: {expected_index_state})\n"
             ),
             "probe #{idx} {probe:?}"
         );

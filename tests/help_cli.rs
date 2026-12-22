@@ -1148,7 +1148,7 @@ fn domain_subcommands_do_not_regress_after_adding_help() {
                 docs_arg,
             ],
             format!(
-                "okfq format: {} formatted, 0 need formatting, 0 invalid\n",
+                "okfq format: {} already formatted, 0 need formatting, 0 invalid\n",
                 DOCS.markdown
             ),
         ),
@@ -1174,7 +1174,7 @@ fn domain_subcommands_do_not_regress_after_adding_help() {
     );
     assert_eq!(find_out.code, Some(0));
     assert_eq!(find_out.stdout, "actors/developer.md\n");
-    assert_eq!(find_out.stderr, "okfq find: 1 results\n");
+    assert_eq!(find_out.stderr, "okfq find: 1 result\n");
 
     let links_out = run_okfq(
         [
@@ -1204,7 +1204,10 @@ fn domain_subcommands_do_not_regress_after_adding_help() {
     assert!(toc_out.stdout.contains("- behaviors/\n"));
     assert_eq!(
         toc_out.stderr,
-        format!("okfq toc: {} concepts\n", DOCS.concepts)
+        format!(
+            "okfq toc: 0 concepts shown, {} hidden by --depth\n",
+            DOCS.concepts
+        )
     );
 
     // Passing `--help` / `-h` as a value to `find --match` / `--tag` must match concepts rather
@@ -1228,7 +1231,7 @@ fn domain_subcommands_do_not_regress_after_adding_help() {
     );
     assert_eq!(match_out.code, Some(0));
     assert_eq!(match_out.stdout, "cli.md\n");
-    assert_eq!(match_out.stderr, "okfq find: 1 results\n");
+    assert_eq!(match_out.stderr, "okfq find: 1 result\n");
 }
 
 #[test]
