@@ -973,6 +973,20 @@ fn run_okfq_in_inaccessible_cwd(args: &[&str]) -> CliOutput {
 
 #[cfg(unix)]
 #[test]
+fn subcommand_usage_error_under_unresolvable_cwd() {
+    // Nearest run: help_succeeds_and_matches_existing_directory_under_unresolvable_cwd.
+    let args = &["deadlinks", "--unknown"];
+    let existing = TempDir::new("help-usage-error");
+    let expected = run_okfq(args, Some(existing.path()));
+    assert_invalid_help_invocation(&expected, &["unexpected argument '--unknown'"]);
+    assert_eq!(run_okfq_in_removed_cwd(args), expected);
+    if permission_bits_are_enforced() {
+        assert_eq!(run_okfq_in_inaccessible_cwd(args), expected);
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn help_succeeds_and_matches_existing_directory_under_unresolvable_cwd() {
     let existing = TempDir::new("help-existing-ref");
 
