@@ -30,8 +30,8 @@ use okfq::{
 };
 
 use crate::common::{
-    TempDir, create_dir, expected_ancestor_note, fingerprint_tree, write_ancestor_bundle_fixture,
-    write_file,
+    TempDir, counted, create_dir, expected_ancestor_note, fingerprint_tree,
+    write_ancestor_bundle_fixture, write_file,
 };
 #[cfg(unix)]
 use crate::common::{UnreadableGuard, permission_bits_are_enforced, symlink};
@@ -363,6 +363,198 @@ fn parse_result_lines(stdout: &str) -> Vec<(&str, &str)> {
             (path, snippet)
         })
         .collect()
+}
+
+/// Returns the bundle-relative paths of every `ranked results` line on `stdout`, in order.
+fn result_paths(stdout: &str) -> Vec<&str> {
+    parse_result_lines(stdout)
+        .into_iter()
+        .map(|(path, _)| path)
+        .collect()
+}
+
+/// Returns the exact one-line `search` summary on `standard error` for `count` results and the
+/// given index state (`built`, `rebuilt` or `up to date`).
+fn summary_line(count: usize, state: &str) -> String {
+    format!(
+        "okfq search: {} (index: {state})\n",
+        counted(count, "result", "results")
+    )
+}
+
+/// Asserts a completed run with one or more matches: `exit status` `0`, exactly `expected_paths`
+/// in `ranked results` order, and the exact `summary line` for `state` on `standard error`.
+fn assert_ranked_results(output: &CliOutput, expected_paths: &[&str], state: &str) {
+    assert_eq!(
+        output.code,
+        Some(0),
+        "stdout={:?}, stderr={:?}",
+        output.stdout,
+        output.stderr
+    );
+    assert_eq!(result_paths(&output.stdout), expected_paths);
+    assert_eq!(
+        output.stderr,
+        summary_line(expected_paths.len(), state),
+        "stdout={:?}",
+        output.stdout
+    );
+}
+
+/// Asserts a completed zero-match run: `exit status` `0`, `empty` `standard output`, and the exact
+/// `summary line` for `state` on `standard error`.
+fn assert_no_match(output: &CliOutput, state: &str) {
+    assert_eq!(
+        output.code,
+        Some(0),
+        "stdout={:?}, stderr={:?}",
+        output.stdout,
+        output.stderr
+    );
+    assert!(
+        output.stdout.is_empty(),
+        "expected empty stdout, got {:?}",
+        output.stdout
+    );
+    assert_eq!(output.stderr, summary_line(0, state));
+}
+
+/// Parses the `JSON report` on `standard output`, asserting its fixed envelope (`"schema"`,
+/// `"command"`, the canonical `"bundle"`, `"status"` and `"index"."bundle_key"`) against
+/// `bundle_dir`, and returns the parsed object.
+fn parse_json_report(stdout: &str, bundle_dir: &Path) -> serde_json::Value {
+    assert!(
+        stdout.ends_with('\n') && !stdout.contains('\r'),
+        "JSON report must be one LF-terminated line: {stdout:?}"
+    );
+    assert_eq!(stdout.lines().count(), 1);
+    let val: serde_json::Value = serde_json::from_str(stdout).expect("valid search JSON");
+    assert_eq!(val.as_object().expect("object").len(), 6);
+    assert_eq!(val["schema"], 1);
+    assert_eq!(val["command"], "search");
+    assert_eq!(val["status"], "ok");
+    let canonical = fs::canonicalize(bundle_dir).expect("bundle canonicalizes");
+    assert_eq!(val["bundle"], canonical.to_string_lossy().as_ref());
+    assert_eq!(
+        val["index"]["bundle_key"],
+        derive_bundle_key(&BundleRoot::new(bundle_dir).expect("bundle root"))
+    );
+    val
+}
+
+/// Returns the `"path"` of every result of a parsed `JSON report`, in order.
+fn json_result_paths(report: &serde_json::Value) -> Vec<&str> {
+    report["results"]
+        .as_array()
+        .expect("results array")
+        .iter()
+        .map(|result| result["path"].as_str().expect("path string"))
+        .collect()
+}
+
+/// Asserts one `JSON error object` on `standard error` of an exit-`2` run with `empty` `standard
+/// output`: the fixed envelope, `kind`, and a `message` containing every needle. Returns the
+/// parsed object.
+fn assert_json_error(output: &CliOutput, kind: &str, needles: &[&str]) -> serde_json::Value {
+    assert_eq!(
+        output.code,
+        Some(2),
+        "stdout={:?}, stderr={:?}",
+        output.stdout,
+        output.stderr
+    );
+    assert!(
+        output.stdout.is_empty(),
+        "JSON error must leave stdout empty, got {:?}",
+        output.stdout
+    );
+    assert!(
+        output.stderr.ends_with('\n') && !output.stderr.contains('\r'),
+        "JSON error must be one LF-terminated line: {:?}",
+        output.stderr
+    );
+    assert!(
+        !output.stderr.contains("panicked"),
+        "JSON error must never panic: {:?}",
+        output.stderr
+    );
+    assert_eq!(output.stderr.lines().count(), 1);
+    let val: serde_json::Value = serde_json::from_str(&output.stderr).expect("valid JSON error");
+    assert_eq!(val["schema"], 1);
+    assert_eq!(val["command"], "search");
+    assert_eq!(val["status"], "error");
+    assert_eq!(val["error"]["kind"], kind, "stderr={:?}", output.stderr);
+    let message = val["error"]["message"].as_str().expect("message");
+    for needle in needles {
+        assert!(
+            message.contains(needle),
+            "expected JSON error message {message:?} to contain {needle:?}"
+        );
+    }
+    val
+}
+
+/// Writes the multilingual fixture shared by the rows moved from `## Uncovered` of
+/// `docs/quality-assurance/search.md`: `ja.md` (Japanese `title`, ATX heading and body), `en.md`
+/// (English `title`, ATX heading and body), `mix-a.md` and `mix-b.md` (mixed-language body passages
+/// under unrelated titles) and `title-only.md` (`Onyx` solely in `title`, with a `description`).
+fn write_multilingual_fixture(bundle_dir: &Path) {
+    write_file(
+        &bundle_dir.join("ja.md"),
+        "---\ntype: Concept\ntitle: 日本語の概念\ndescription: 形態素解析\n---\n\n# 全文検索エンジン\n\n日本語の全文検索エンジンで概念を検索する。\n",
+    );
+    write_file(
+        &bundle_dir.join("en.md"),
+        "---\ntype: Concept\ntitle: Table Layout\ndescription: Column alignment\n---\n\n# Formatting\n\nEach table aligns every column using Unicode width.\n",
+    );
+    write_file(
+        &bundle_dir.join("mix-a.md"),
+        "---\ntype: Concept\ntitle: Flags\n---\n\nThe --limit option and -flag token work alongside 日本語 検索 engine queries.\n",
+    );
+    write_file(
+        &bundle_dir.join("mix-b.md"),
+        "---\ntype: Concept\ntitle: Notes\n---\n\n日本語 検索 engine のメモ。\n",
+    );
+    write_file(
+        &bundle_dir.join("title-only.md"),
+        "---\ntype: Concept\ntitle: Onyx Guide\ndescription: Fallback for title-only.\n---\n\nUnrelated body text.\n",
+    );
+}
+
+/// Writes `count` identical concepts (`c01.md` to `cNN.md`, the same `title` and `body`) whose
+/// scores tie, so they rank by ascending path.
+fn write_tied_concepts(bundle_dir: &Path, count: usize, body: &str) {
+    for i in 1..=count {
+        write_file(
+            &bundle_dir.join(format!("c{i:02}.md")),
+            format!("---\ntype: Concept\ntitle: Shared Concept\n---\n\n{body}\n"),
+        );
+    }
+}
+
+/// Writes `a.md` and `b.md` (both matching `jasper`), builds the index, then rewrites `a.md` and
+/// adds `c.md` (both matching `malachite`), so the index is `index stale` with two current
+/// matches for `malachite` and none for `nomatchtoken`. Returns the bundle path.
+fn write_stale_malachite_bundle(temp: &TempDir, cache: &IsolatedCache, name: &str) -> PathBuf {
+    let bundle_dir = temp.child(name);
+    write_file(
+        &bundle_dir.join("a.md"),
+        "---\ntype: Concept\ntitle: Original Concept\n---\n\nOriginal indexed token jasper.\n",
+    );
+    write_file(
+        &bundle_dir.join("b.md"),
+        "---\ntype: Concept\ntitle: Second Concept\n---\n\nSecond indexed token jasper.\n",
+    );
+    build_bundle_index(&bundle_dir, cache);
+    write_file(
+        &bundle_dir.join("a.md"),
+        "---\ntype: Concept\ntitle: Revised Concept\n---\n\nBrand new token malachite.\n",
+    );
+    write_file(
+        &bundle_dir.join("c.md"),
+        "---\ntype: Concept\ntitle: Added Concept\n---\n\nAnother new token malachite.\n",
+    );
+    bundle_dir
 }
 
 // -----------------------------------------------------------------------------
@@ -1233,6 +1425,132 @@ fn unreadable_bundle_or_file_exits_2_for_explicit_and_omitted_bundle() {
         );
         assert_operational_error(&out, &[&bundle_dir.display().to_string(), "locked/doc.md"]);
         assert_eq!(fingerprint_tree(&idx), idx_before);
+
+        // The `JSON error object` of the same situation.
+        let out = run_okfq(
+            [
+                "search",
+                "--format",
+                "json",
+                "--bundle",
+                &bundle_dir.display().to_string(),
+                "validation",
+            ],
+            None,
+            &cache,
+        );
+        assert_json_error(
+            &out,
+            "file_unreadable",
+            &[&bundle_dir.display().to_string(), "locked/doc.md"],
+        );
+        assert_eq!(fingerprint_tree(&idx), idx_before);
+
+        // Row 23 (`omitted`): the permission-denied `.md` file with `--bundle` omitted, from
+        // `index absent`, in `text` and as a `JSON error object`. The diagnostic names the bundle
+        // root as reported by the current working directory, which is canonical.
+        let absent = temp.child("absent-bundle");
+        write_file(
+            &absent.join("note.md"),
+            "---\ntype: Concept\ntitle: Note\n---\n\nValidation text.\n",
+        );
+        let absent_locked = absent.join("locked/doc.md");
+        write_file(
+            &absent_locked,
+            "---\ntype: Concept\ntitle: Locked\n---\n\nLocked.\n",
+        );
+        let _absent_guard = UnreadableGuard::new(absent_locked, 0o600);
+        let absent_canonical = fs::canonicalize(&absent).expect("bundle canonicalizes");
+        let absent_needles = [&absent_canonical.display().to_string(), "locked/doc.md"];
+        assert_operational_error(
+            &run_okfq(["search", "validation"], Some(&absent), &cache),
+            &absent_needles,
+        );
+        assert_json_error(
+            &run_okfq(
+                ["search", "--format", "json", "validation"],
+                Some(&absent),
+                &cache,
+            ),
+            "file_unreadable",
+            &absent_needles,
+        );
+        assert!(!cache.expected_index_dir(&absent).exists());
+    }
+
+    // Row 22 and row 23 without permission bits (Linux): an in-bundle `.md` file reached through an
+    // in-bundle symbolic link whose canonical path is longer than `PATH_MAX`. Inspecting it with
+    // `symlink_metadata` fails with an I/O error for every user, including a privileged runner.
+    #[cfg(target_os = "linux")]
+    {
+        let long = temp.child("long-path");
+        write_file(
+            &long.join("note.md"),
+            "---\ntype: Concept\ntitle: Note\n---\n\nValidation text.\n",
+        );
+        let segment = "d".repeat(200);
+        let long_canonical = fs::canonicalize(&long).expect("bundle canonicalizes");
+        let mut deep = long_canonical.clone();
+        let mut depth = 0;
+        while depth < 64 && fs::create_dir(deep.join(&segment)).is_ok() {
+            deep = deep.join(&segment);
+            depth += 1;
+        }
+        assert!(depth < 64, "no directory creation limit reached");
+        symlink(deep.as_path(), &long.join("a"));
+        let long_name = format!("{}.md", "f".repeat(250));
+        write_file(
+            &long.join("a").join(&long_name),
+            "---\ntype: Concept\ntitle: Long\n---\n\nLong.\n",
+        );
+        let relative = format!("a/{long_name}");
+        let long_str = long.display().to_string();
+        let canonical_str = long_canonical.display().to_string();
+        let explicit_needles: [&str; 2] = [&long_str, &relative];
+        let canonical_needles: [&str; 2] = [&canonical_str, &relative];
+        assert_operational_error(
+            &run_okfq(
+                [
+                    "search",
+                    "--bundle",
+                    &long.display().to_string(),
+                    "validation",
+                ],
+                None,
+                &cache,
+            ),
+            &explicit_needles,
+        );
+        assert_json_error(
+            &run_okfq(
+                [
+                    "search",
+                    "--format",
+                    "json",
+                    "--bundle",
+                    &long.display().to_string(),
+                    "validation",
+                ],
+                None,
+                &cache,
+            ),
+            "entry_unreadable",
+            &explicit_needles,
+        );
+        assert_operational_error(
+            &run_okfq(["search", "validation"], Some(&long), &cache),
+            &canonical_needles,
+        );
+        assert_json_error(
+            &run_okfq(
+                ["search", "--format", "json", "validation"],
+                Some(&long),
+                &cache,
+            ),
+            "entry_unreadable",
+            &canonical_needles,
+        );
+        assert!(!cache.expected_index_dir(&long).exists());
     }
 }
 
@@ -3474,4 +3792,1027 @@ fn bundle_root_without_index_md_notes_nearest_ancestor_declaring_okf_version() {
         root.stdout,
         root.stderr
     );
+}
+
+// -----------------------------------------------------------------------------
+// Rows moved from `## Uncovered` of `docs/quality-assurance/search.md` (#286): every situation
+// below runs with `--bundle <path>` and asserts `exit status`, `standard output` and
+// `standard error` exactly.
+// -----------------------------------------------------------------------------
+
+/// Rows 6, 8, 10, 12, 13, 15 and 16 (`invalid --format`, `invalid --limit`, `invalid usage`,
+/// `invalid --explain` and `missing query` with `--bundle <path>`), and the `JSON error object` of
+/// `non-directory path`, `conflicting --bundle and positional <bundle>` and `whitespace-only
+/// query`. Nearest existing runs: `invalid_limit_invalid_usage_missing_and_whitespace_queries_exit_2_without_panicking`
+/// (first to fourth blocks, `text` only), `search_explain_outputs_tokenization_and_hit_counts_respects_quiet_and_rejected_elsewhere`
+/// (eighth block, `--bundle` omitted) and `format_json_fixture_colon_escaping_auto_index_states_no_index_and_structured_errors`
+/// (fifth block, `--bundle` omitted).
+#[test]
+fn argument_and_query_errors_with_explicit_bundle_in_text_and_json() {
+    let temp = TempDir::new("search-cli-usage-errors-json");
+    let cache = IsolatedCache::new(&temp);
+    let bundle_dir = temp.child("bundle");
+    create_dir(&bundle_dir);
+    let bundle_str = bundle_dir.display().to_string();
+    let regular_file = temp.child("README.md");
+    write_file(&regular_file, "# Not a directory\n");
+
+    // Row 6: `invalid --format` with `--bundle <path>` (the level leaves no `--format` for `json`).
+    for (args, needle) in [
+        (
+            vec![
+                "search",
+                "--bundle",
+                &bundle_str,
+                "--format",
+                "yaml",
+                "tables",
+            ],
+            "invalid --format value 'yaml'",
+        ),
+        (
+            vec![
+                "search",
+                "--bundle",
+                &bundle_str,
+                "--format",
+                "JSON",
+                "tables",
+            ],
+            "invalid --format value 'JSON'",
+        ),
+        (
+            vec!["search", "--bundle", &bundle_str, "tables", "--format"],
+            "missing value for --format",
+        ),
+        (
+            vec![
+                "search",
+                "--bundle",
+                &bundle_str,
+                "tables",
+                "--format",
+                "text",
+                "--format=json",
+            ],
+            "duplicate --format",
+        ),
+    ] {
+        let out = run_okfq(&args, None, &cache);
+        assert_operational_error(&out, &[needle, "okfq help"]);
+        assert_eq!(out.stderr.lines().count(), 2, "args={args:?}");
+    }
+
+    // Rows 8 and 10: `invalid --limit` and `invalid usage` with `--format json`.
+    for (args, needles) in [
+        (
+            vec![
+                "search",
+                "--format",
+                "json",
+                "--bundle",
+                &bundle_str,
+                "tables",
+                "--limit",
+                "0",
+            ],
+            vec!["--limit", "'0'"],
+        ),
+        (
+            vec![
+                "search",
+                "--bundle",
+                &bundle_str,
+                "tables",
+                "--format=json",
+                "--limit",
+                "abc",
+            ],
+            vec!["--limit", "'abc'"],
+        ),
+        (
+            vec![
+                "search",
+                "--format",
+                "json",
+                "--bundle",
+                &bundle_str,
+                "tables",
+                "--force",
+            ],
+            vec!["--force"],
+        ),
+        (
+            vec![
+                "search",
+                "--format",
+                "json",
+                "--bundle",
+                &bundle_str,
+                "--no-index=true",
+                "tables",
+            ],
+            vec!["--no-index=true"],
+        ),
+        (
+            vec![
+                "search",
+                "--format",
+                "json",
+                "--bundle",
+                &bundle_str,
+                "tables",
+                "--quiet",
+                "--quiet",
+            ],
+            vec!["duplicate --quiet"],
+        ),
+        (
+            vec![
+                "search",
+                "--format",
+                "json",
+                "--bundle",
+                &bundle_str,
+                "tables",
+                "a",
+                "b",
+            ],
+            vec!["[<bundle>] <query>"],
+        ),
+    ] {
+        let out = run_okfq(&args, None, &cache);
+        let val = assert_json_error(&out, "usage", &needles);
+        assert!(val["error"]["path"].is_null(), "args={args:?}");
+    }
+
+    // Rows 12 and 13: `invalid --explain` with `--bundle <path>`, in `text` and in `json`.
+    for (args, needle) in [
+        (
+            vec![
+                "search",
+                "--bundle",
+                &bundle_str,
+                "--explain",
+                "tables",
+                "--explain",
+            ],
+            "duplicate --explain",
+        ),
+        (
+            vec![
+                "search",
+                "--bundle",
+                &bundle_str,
+                "--explain=true",
+                "tables",
+            ],
+            "--explain=true",
+        ),
+        (
+            vec!["search", "--bundle", &bundle_str, "--explain=", "tables"],
+            "--explain=",
+        ),
+    ] {
+        let out = run_okfq(&args, None, &cache);
+        assert_operational_error(&out, &[needle, "okfq help"]);
+        assert_eq!(out.stderr.lines().count(), 2, "args={args:?}");
+        let mut json_args = vec!["search", "--format", "json"];
+        json_args.extend_from_slice(&args[1..]);
+        let out = run_okfq(&json_args, None, &cache);
+        assert_json_error(&out, "usage", &[needle]);
+    }
+
+    // Row 15 and row 16: `missing query` with `--bundle <path>`, in `json` and with `--explain`.
+    let missing_json = run_okfq(
+        ["search", "--format", "json", "--bundle", &bundle_str],
+        None,
+        &cache,
+    );
+    assert_json_error(&missing_json, "usage", &["<query>"]);
+    let missing_explain = run_okfq(
+        ["search", "--bundle", &bundle_str, "--explain"],
+        None,
+        &cache,
+    );
+    assert_operational_error(&missing_explain, &["<query>", "okfq help"]);
+    assert_eq!(missing_explain.stderr.lines().count(), 2);
+
+    // `JSON error object` of `whitespace-only query` with `--bundle <path>`.
+    for whitespace in ["", "   ", "\t\n", "\u{3000}"] {
+        let out = run_okfq(
+            [
+                "search",
+                "--format",
+                "json",
+                "--bundle",
+                &bundle_str,
+                whitespace,
+            ],
+            None,
+            &cache,
+        );
+        assert_json_error(&out, "usage", &["<query>"]);
+    }
+
+    // `JSON error object` of `conflicting --bundle and positional <bundle>` and `non-directory path`.
+    let conflict = run_okfq(
+        [
+            "search",
+            "--format",
+            "json",
+            "--bundle",
+            &bundle_str,
+            &bundle_str,
+            "tables",
+        ],
+        None,
+        &cache,
+    );
+    assert_json_error(&conflict, "usage", &["cannot specify both --bundle"]);
+    let not_dir = run_okfq(
+        [
+            OsStr::new("search"),
+            OsStr::new("--format"),
+            OsStr::new("json"),
+            OsStr::new("--bundle"),
+            regular_file.as_os_str(),
+            OsStr::new("tables"),
+        ],
+        None,
+        &cache,
+    );
+    let val = assert_json_error(
+        &not_dir,
+        "bundle_not_directory",
+        &["--bundle path", "is not a directory"],
+    );
+    assert_eq!(
+        val["error"]["path"],
+        regular_file.to_string_lossy().as_ref()
+    );
+
+    assert!(!cache.app_cache_dir().exists());
+}
+
+/// `JSON error object` of the exit-`2` levels reached with `--bundle <path>` after parsing: row 20
+/// (`index inaccessible`), row 30 (`index absent` with `--no-index`), row 41 (`index stale` with
+/// `--no-index`), row 45 (`index corrupt or incompatible` with `--no-index`), and `omitted
+/// (unresolvable current working directory)`; row 22 is closed in
+/// `unreadable_bundle_or_file_exits_2_for_explicit_and_omitted_bundle`. Nearest existing runs:
+/// `unreadable_unwritable_and_corrupt_index_behavior_in_default_and_no_index_modes` (sixth block),
+/// `format_json_fixture_colon_escaping_auto_index_states_no_index_and_structured_errors` (first
+/// and fourth blocks, bundle positional), `first_search_builds_index_automatically_while_no_index_rejects_missing_index`
+/// (first block), `modified_bundle_rebuilds_automatically_while_no_index_rejects_stale_and_unchanged_never_rewrites`
+/// (first block) and `omitted_bundle_with_unresolvable_cwd_exits_2`.
+#[test]
+fn json_error_object_on_index_and_bundle_exit_2_levels_with_explicit_bundle() {
+    let temp = TempDir::new("search-cli-json-errors");
+    let cache = IsolatedCache::new(&temp);
+    let bundle_dir = temp.child("bundle");
+    write_file(
+        &bundle_dir.join("note.md"),
+        "---\ntype: Concept\ntitle: Note\n---\n\nValidation details.\n",
+    );
+    let bundle_str = bundle_dir.display().to_string();
+
+    // Row 30: `--no-index` against the absent index, with `--format json`.
+    let absent_json = run_okfq(
+        [
+            "search",
+            "--no-index",
+            "--format",
+            "json",
+            "--bundle",
+            &bundle_str,
+            "validation",
+        ],
+        None,
+        &cache,
+    );
+    let val = assert_json_error(
+        &absent_json,
+        "index_missing_or_stale",
+        &[MISSING_OR_STALE_MSG],
+    );
+    assert_eq!(
+        val["error"]["path"],
+        cache
+            .expected_index_dir(&bundle_dir)
+            .to_string_lossy()
+            .as_ref()
+    );
+    assert!(!cache.app_cache_dir().exists());
+
+    // Row 20: `index inaccessible` with `--format json` (a regular file at the index directory
+    // path, and a regular file at the application cache root).
+    let idx = cache.expected_index_dir(&bundle_dir);
+    write_file(&idx, b"not a directory");
+    let not_dir = run_okfq(
+        [
+            "search",
+            "--format",
+            "json",
+            "--bundle",
+            &bundle_str,
+            "validation",
+        ],
+        None,
+        &cache,
+    );
+    let val = assert_json_error(
+        &not_dir,
+        "index_not_directory",
+        &[&idx.display().to_string(), "not a directory"],
+    );
+    assert_eq!(val["error"]["path"], idx.to_string_lossy().as_ref());
+    fs::remove_file(&idx).expect("blocking file removable");
+
+    let cache_sub = TempDir::new("search-json-file-at-cache-root");
+    let cache_sub_cache = IsolatedCache::new(&cache_sub);
+    let app_cache = cache_sub_cache.app_cache_dir();
+    write_file(&app_cache, b"not a directory");
+    let cache_file = run_okfq(
+        [
+            "search",
+            "--format",
+            "json",
+            "--bundle",
+            &bundle_str,
+            "validation",
+        ],
+        None,
+        &cache_sub_cache,
+    );
+    let val = assert_json_error(
+        &cache_file,
+        "index_not_directory",
+        &[&app_cache.display().to_string(), "not a directory"],
+    );
+    assert_eq!(val["error"]["path"], app_cache.to_string_lossy().as_ref());
+
+    // Row 41: `--no-index` against a stale index, with `--format json`, leaving the index untouched.
+    let stale = write_stale_malachite_bundle(&temp, &cache, "stale");
+    let stale_idx = cache.expected_index_dir(&stale);
+    let stale_before = snapshot_files_and_mtimes(&stale_idx);
+    let stale_json = run_okfq(
+        [
+            "search",
+            "--no-index",
+            "--format",
+            "json",
+            "--bundle",
+            &stale.display().to_string(),
+            "malachite",
+        ],
+        None,
+        &cache,
+    );
+    let val = assert_json_error(
+        &stale_json,
+        "index_missing_or_stale",
+        &[MISSING_OR_STALE_MSG],
+    );
+    assert_eq!(val["error"]["path"], stale_idx.to_string_lossy().as_ref());
+    assert_eq!(snapshot_files_and_mtimes(&stale_idx), stale_before);
+
+    // Row 45: `--no-index` against a corrupt and an incompatible index, with `--format json`.
+    let seed = TempDir::new("search-json-pristine-index");
+    let seed_cache = IsolatedCache::new(&seed);
+    build_bundle_index(&bundle_dir, &seed_cache);
+    let pristine_index = seed.child("pristine-index");
+    copy_tree(&seed_cache.expected_index_dir(&bundle_dir), &pristine_index);
+    for (corruption, kind, needle) in [
+        ("{broken", "index_corrupt", "corrupt search index metadata"),
+        (
+            "{\"schema_version\":999,\"tokenizer_signature\":\"other-tokenizer\",\"documents\":[]}\n",
+            "index_incompatible",
+            "incompatible",
+        ),
+    ] {
+        let sub = TempDir::new("search-json-corrupt-index");
+        let sub_cache = IsolatedCache::new(&sub);
+        copy_tree(&pristine_index, &sub_cache.expected_index_dir(&bundle_dir));
+        let sub_idx = sub_cache.expected_index_dir(&bundle_dir);
+        fs::write(sub_idx.join(INDEX_METADATA_FILENAME), corruption).expect("corrupt writable");
+        let out = run_okfq(
+            [
+                "search",
+                "--no-index",
+                "--format",
+                "json",
+                "--bundle",
+                &bundle_str,
+                "validation",
+            ],
+            None,
+            &sub_cache,
+        );
+        // The diagnostic names the corrupt index directory (or its metadata file) by its key.
+        let key = derive_bundle_key(&BundleRoot::new(&bundle_dir).expect("bundle root"));
+        let val = assert_json_error(&out, kind, &[&key, needle]);
+        let path = val["error"]["path"].as_str().expect("path string");
+        assert!(path.contains(&key), "path={path:?}");
+    }
+
+    // `omitted (unresolvable current working directory)` with `--format json` (Unix).
+    #[cfg(unix)]
+    {
+        let doomed = temp.child("doomed");
+        create_dir(&doomed);
+        let mut cmd = Command::new("sh");
+        cache.apply(&mut cmd);
+        cmd.arg("-c")
+            .arg(r#"dir="$1"; bin="$2"; shift 2; cd "$dir" && rmdir "$dir" && exec "$bin" "$@""#)
+            .arg("sh")
+            .arg(&doomed)
+            .arg(OKFQ_BIN)
+            .args(["search", "--format", "json", "validation"]);
+        let raw = output_under_lock(&mut cmd).expect("shell helper must execute okfq");
+        let out = CliOutput {
+            code: raw.status.code(),
+            stdout: String::from_utf8(raw.stdout).expect("stdout UTF-8"),
+            stderr: String::from_utf8(raw.stderr).expect("stderr UTF-8"),
+        };
+        let val = assert_json_error(
+            &out,
+            "current_dir_unresolvable",
+            &["current working directory", "--bundle path"],
+        );
+        assert!(val["error"]["path"].is_null());
+    }
+}
+
+/// Rows 25, 27, 28, 30 and 31 (`index absent, matching body or heading passage` with `--explain`
+/// and an `English query`, `--format json` and a `Japanese query`, `--quiet`, `--no-index` with
+/// `--format json`, and `--no-index --quiet`), each on a fresh copy of the fixture so the index is
+/// absent under the shared isolated cache. Nearest existing runs:
+/// `search_explain_outputs_tokenization_and_hit_counts_respects_quiet_and_rejected_elsewhere` (first
+/// block, `Japanese query`), `format_json_fixture_colon_escaping_auto_index_states_no_index_and_structured_errors`
+/// (first and second blocks, bundle positional) and `first_search_builds_index_automatically_while_no_index_rejects_missing_index`
+/// (first and second blocks).
+#[test]
+fn index_absent_rows_at_explicit_bundle_for_explain_json_quiet_and_no_index() {
+    let temp = TempDir::new("search-cli-absent-index-rows");
+    let cache = IsolatedCache::new(&temp);
+    let fixture = temp.child("fixture");
+    write_multilingual_fixture(&fixture);
+    let fresh = |name: &str| {
+        let dir = temp.child(name);
+        copy_tree(&fixture, &dir);
+        dir
+    };
+
+    // Row 30: `--no-index --format json` against the absent index creates no cache directory.
+    let b = fresh("absent-no-index-json");
+    let out = run_okfq(
+        [
+            "search",
+            "--no-index",
+            "--format",
+            "json",
+            "--bundle",
+            &b.display().to_string(),
+            "table",
+        ],
+        None,
+        &cache,
+    );
+    assert_json_error(&out, "index_missing_or_stale", &[MISSING_OR_STALE_MSG]);
+    assert!(!cache.expected_index_dir(&b).exists());
+
+    // Row 31: `--no-index --quiet` against the absent index keeps the diagnostic.
+    let b = fresh("absent-no-index-quiet");
+    let out = run_okfq(
+        [
+            "search",
+            "--no-index",
+            "--quiet",
+            "--bundle",
+            &b.display().to_string(),
+            "table",
+        ],
+        None,
+        &cache,
+    );
+    assert_missing_or_stale_no_index_error(&out);
+    assert!(!cache.expected_index_dir(&b).exists());
+
+    // Row 25: `--explain` with an `English query` builds the index and explains before the summary.
+    let b = fresh("absent-explain-en");
+    let out = run_okfq(
+        [
+            "search",
+            "--explain",
+            "--bundle",
+            &b.display().to_string(),
+            "table",
+        ],
+        None,
+        &cache,
+    );
+    assert_eq!(out.code, Some(0));
+    assert_eq!(result_paths(&out.stdout), ["en.md"]);
+    assert_eq!(
+        out.stderr,
+        "tokens(ja): table\ntokens(en): tabl\nhits(ja): table=1\nhits(en): tabl=1\nokfq search: 1 result (index: built)\n"
+    );
+    assert!(
+        cache
+            .expected_index_dir(&b)
+            .join(INDEX_METADATA_FILENAME)
+            .is_file()
+    );
+
+    // Row 27: `--format json` with a `Japanese query` builds the index and keeps the summary line.
+    let b = fresh("absent-json-ja");
+    let out = run_okfq(
+        [
+            "search",
+            "--format",
+            "json",
+            "--bundle",
+            &b.display().to_string(),
+            "日本語検索",
+        ],
+        None,
+        &cache,
+    );
+    let val = parse_json_report(&out.stdout, &b);
+    assert_eq!(val["index"]["state"], "built");
+    let paths = json_result_paths(&val);
+    assert_eq!(paths, ["ja.md", "mix-b.md", "mix-a.md"]);
+    assert_eq!(out.stderr, summary_line(paths.len(), "built"));
+    assert!(
+        cache
+            .expected_index_dir(&b)
+            .join(INDEX_METADATA_FILENAME)
+            .is_file()
+    );
+
+    // Row 28: `--quiet` with an `English query` builds the index silently.
+    let b = fresh("absent-quiet-en");
+    let out = run_okfq(
+        [
+            "search",
+            "--quiet",
+            "--bundle",
+            &b.display().to_string(),
+            "table",
+        ],
+        None,
+        &cache,
+    );
+    assert_eq!(out.code, Some(0));
+    assert_eq!(
+        out.stdout,
+        "en.md: Each [[table]] aligns every column using Unicode width.\n"
+    );
+    assert!(out.stderr.is_empty());
+    assert!(
+        cache
+            .expected_index_dir(&b)
+            .join(INDEX_METADATA_FILENAME)
+            .is_file()
+    );
+}
+
+/// Rows 35, 36, 37, 38, 39, 42 and 75 (`index stale` with zero matches, ranked across `title`,
+/// `headings` and `body`, matches exceeding `--limit <n>`, `--quiet`, `--format json`,
+/// `--no-index --quiet`, and the `omitted` spelling). Nearest existing run:
+/// `modified_bundle_rebuilds_automatically_while_no_index_rejects_stale_and_unchanged_never_rewrites`
+/// (first, second, fourth and fifth blocks).
+#[test]
+fn stale_index_rows_at_explicit_and_omitted_bundle() {
+    let temp = TempDir::new("search-cli-stale-index-rows");
+    let cache = IsolatedCache::new(&temp);
+
+    // Row 42: `--no-index --quiet` against the stale index leaves the index untouched.
+    let b = write_stale_malachite_bundle(&temp, &cache, "stale-no-index-quiet");
+    let idx = cache.expected_index_dir(&b);
+    let before = snapshot_files_and_mtimes(&idx);
+    let out = run_okfq(
+        [
+            "search",
+            "--no-index",
+            "--quiet",
+            "--bundle",
+            &b.display().to_string(),
+            "malachite",
+        ],
+        None,
+        &cache,
+    );
+    assert_missing_or_stale_no_index_error(&out);
+    assert_eq!(snapshot_files_and_mtimes(&idx), before);
+
+    // Row 38: `--quiet` rebuilds silently and returns the current matches.
+    let b = write_stale_malachite_bundle(&temp, &cache, "stale-quiet");
+    let out = run_okfq(
+        [
+            "search",
+            "--quiet",
+            "--bundle",
+            &b.display().to_string(),
+            "malachite",
+        ],
+        None,
+        &cache,
+    );
+    assert_eq!(out.code, Some(0));
+    assert_eq!(
+        out.stdout,
+        "a.md: Brand new token [[malachite]].\nc.md: Another new token [[malachite]].\n"
+    );
+    assert!(out.stderr.is_empty());
+    assert!(idx.join(INDEX_METADATA_FILENAME).is_file());
+
+    // Row 39: `--format json` rebuilds and keeps the summary line.
+    let b = write_stale_malachite_bundle(&temp, &cache, "stale-json");
+    let out = run_okfq(
+        [
+            "search",
+            "--format",
+            "json",
+            "--bundle",
+            &b.display().to_string(),
+            "malachite",
+        ],
+        None,
+        &cache,
+    );
+    let val = parse_json_report(&out.stdout, &b);
+    assert_eq!(val["index"]["state"], "rebuilt");
+    assert_eq!(json_result_paths(&val), ["a.md", "c.md"]);
+    assert_eq!(val["results"][0]["snippet"], "Brand new token malachite.");
+    assert_eq!(val["results"][1]["snippet"], "Another new token malachite.");
+    assert_eq!(out.stderr, "okfq search: 2 results (index: rebuilt)\n");
+
+    // Row 35: zero matching concepts after the rebuild.
+    let b = write_stale_malachite_bundle(&temp, &cache, "stale-zero");
+    let out = run_okfq(
+        [
+            "search",
+            "--bundle",
+            &b.display().to_string(),
+            "nomatchtoken",
+        ],
+        None,
+        &cache,
+    );
+    assert_no_match(&out, "rebuilt");
+
+    // Row 75: `omitted` (`--bundle` omitted from inside the bundle directory).
+    let b = write_stale_malachite_bundle(&temp, &cache, "stale-omitted");
+    let out = run_okfq(["search", "malachite"], Some(&b), &cache);
+    assert_ranked_results(&out, &["a.md", "c.md"], "rebuilt");
+
+    // Row 36: ranked across `title`, `headings` and `body` with a `mixed-language query` after a rebuild.
+    let rank = temp.child("stale-ranked");
+    write_file(
+        &rank.join("a_body.md"),
+        "---\ntype: Concept\ntitle: Memo\ndescription: Body\n---\n\n# Notes\n\n検索 bm25 memo.\n",
+    );
+    write_file(
+        &rank.join("m_heading.md"),
+        "---\ntype: Concept\ntitle: Memo\ndescription: Heading\n---\n\n## 検索 bm25\n\nOther words here.\n",
+    );
+    write_file(
+        &rank.join("z_title.md"),
+        "---\ntype: Concept\ntitle: 検索 bm25\ndescription: Title\n---\n\n# Notes\n\nOther words here.\n",
+    );
+    build_bundle_index(&rank, &cache);
+    write_file(
+        &rank.join("extra.md"),
+        "---\ntype: Concept\ntitle: Extra\n---\n\nUnrelated.\n",
+    );
+    let out = run_okfq(
+        [
+            "search",
+            "--bundle",
+            &rank.display().to_string(),
+            "検索 bm25",
+        ],
+        None,
+        &cache,
+    );
+    assert_ranked_results(
+        &out,
+        &["z_title.md", "m_heading.md", "a_body.md"],
+        "rebuilt",
+    );
+
+    // Row 37: matches exceeding `--limit <n>` after a rebuild.
+    let many = temp.child("stale-many");
+    write_tied_concepts(&many, 25, "Identical body with emerald.");
+    build_bundle_index(&many, &cache);
+    write_file(
+        &many.join("c01.md"),
+        "---\ntype: Concept\ntitle: Shared Concept\n---\n\nUpdated body with emerald.\n",
+    );
+    let out = run_okfq(
+        [
+            "search",
+            "--bundle",
+            &many.display().to_string(),
+            "emerald",
+            "--limit",
+            "5",
+        ],
+        None,
+        &cache,
+    );
+    assert_ranked_results(
+        &out,
+        &["c01.md", "c02.md", "c03.md", "c04.md", "c05.md"],
+        "rebuilt",
+    );
+}
+
+/// Rows 49, 50, 52, 54, 58, 60, 62, 63, 65, 66, 67, 68, 69, 70, 71, 72 and 77 (`index up to date`
+/// with `--explain`, `--limit <n>`, `--no-index --quiet`, `--quiet`, `--format json`, the `omitted`
+/// and positional spellings, and the `Japanese query`, `mixed-language query` and `title-only`
+/// situations). Nearest existing runs: `search_explain_outputs_tokenization_and_hit_counts_respects_quiet_and_rejected_elsewhere`
+/// (second to fifth blocks), `default_limit_20_and_explicit_limit_truncation_with_deterministic_tie_breaking`,
+/// `snippets_enforce_120_uax11_columns_elisions_and_title_only_description_title_fallbacks`,
+/// `bm25_field_weight_ranking_title_above_headings_above_body_and_path_tie_breaking` (third block),
+/// `modified_bundle_rebuilds_automatically_while_no_index_rejects_stale_and_unchanged_never_rewrites`
+/// (third block), `strictly_read_only_on_readonly_index_dir_byte_repeatable_broken_stdout_and_docs_dogfood`
+/// (`docs_search_quiet`, `absent_quiet`) and `text_markers_bracket_escaping_zero_width_120_col_truncation_and_json_matches_offsets`
+/// (fifth block).
+#[test]
+fn up_to_date_rows_for_limit_quiet_no_index_explain_and_json_levels() {
+    let temp = TempDir::new("search-cli-up-to-date-rows");
+    let cache = IsolatedCache::new(&temp);
+    let bundle_dir = temp.child("bundle");
+    write_multilingual_fixture(&bundle_dir);
+    build_bundle_index(&bundle_dir, &cache);
+    let s = bundle_dir.display().to_string();
+    let idx = cache.expected_index_dir(&bundle_dir);
+    for lock_name in [".tantivy-meta.lock", ".tantivy-writer.lock"] {
+        let lock_path = idx.join(lock_name);
+        if lock_path.exists() {
+            fs::remove_file(&lock_path).expect("writer lock file removable");
+        }
+    }
+    let idx_before = snapshot_files_and_mtimes(&idx);
+    let bundle_before = fingerprint_tree(&bundle_dir);
+    let table_line = "en.md: Each [[table]] aligns every column using Unicode width.\n";
+    let table_explanation =
+        "tokens(ja): table\ntokens(en): tabl\nhits(ja): table=1\nhits(en): tabl=1\n";
+
+    // Row 58: `mixed-language query`.
+    let mixed = run_okfq(["search", "--bundle", &s, "検索 engine"], None, &cache);
+    assert_ranked_results(&mixed, &["mix-b.md", "mix-a.md", "ja.md"], "up to date");
+
+    // Rows 60, 49 and 50: zero-match `mixed-language query`, and `Japanese query` with and without `--explain`.
+    assert_no_match(
+        &run_okfq(["search", "--bundle", &s, "東京都 zzz"], None, &cache),
+        "up to date",
+    );
+    assert_no_match(
+        &run_okfq(["search", "--bundle", &s, "東京都"], None, &cache),
+        "up to date",
+    );
+    let ja_zero = run_okfq(
+        ["search", "--explain", "--bundle", &s, "東京都"],
+        None,
+        &cache,
+    );
+    assert_eq!(ja_zero.code, Some(0));
+    assert!(ja_zero.stdout.is_empty());
+    assert_eq!(
+        ja_zero.stderr,
+        "tokens(ja): 東京|京都\ntokens(en): 東京都\nhits(ja): 東京=0|京都=0\nhits(en): 東京都=0\nokfq search: 0 results (index: up to date)\n"
+    );
+
+    // Row 52: `--explain` with an `English query`.
+    let en_explain = run_okfq(
+        ["search", "--explain", "--bundle", &s, "table"],
+        None,
+        &cache,
+    );
+    assert_eq!(en_explain.code, Some(0));
+    assert_eq!(en_explain.stdout, table_line);
+    assert_eq!(
+        en_explain.stderr,
+        format!("{table_explanation}{}", summary_line(1, "up to date"))
+    );
+
+    // Row 54: `title-only match`.
+    let title_only = run_okfq(["search", "--bundle", &s, "Onyx"], None, &cache);
+    assert_ranked_results(&title_only, &["title-only.md"], "up to date");
+    assert_eq!(
+        title_only.stdout,
+        "title-only.md: Fallback for title-only.\n"
+    );
+
+    // Row 62: `--limit <n>` with a `Japanese query`; row 63: `--limit <n>` with a zero-match `English query`.
+    assert_ranked_results(
+        &run_okfq(
+            ["search", "--bundle", &s, "--limit", "1", "日本語検索"],
+            None,
+            &cache,
+        ),
+        &["ja.md"],
+        "up to date",
+    );
+    assert_no_match(
+        &run_okfq(
+            ["search", "--bundle", &s, "--limit", "3", "nomatchtoken"],
+            None,
+            &cache,
+        ),
+        "up to date",
+    );
+
+    // Rows 66, 67 and 68: `--no-index --quiet`, `--quiet`, and `--quiet --explain`.
+    for flags in [
+        &["--no-index", "--quiet"][..],
+        &["--quiet"][..],
+        &["--quiet", "--explain"][..],
+    ] {
+        let mut args = vec!["search"];
+        args.extend_from_slice(flags);
+        args.extend(["--bundle", &s, "table"]);
+        let out = run_okfq(&args, None, &cache);
+        assert_eq!(out.code, Some(0), "flags={flags:?}");
+        assert_eq!(out.stdout, table_line, "flags={flags:?}");
+        assert!(out.stderr.is_empty(), "flags={flags:?}: {:?}", out.stderr);
+    }
+
+    // Row 69: `--format json` with a `Japanese query`; row 70: with `--explain`.
+    let ja_json = run_okfq(
+        ["search", "--format", "json", "--bundle", &s, "日本語検索"],
+        None,
+        &cache,
+    );
+    let val = parse_json_report(&ja_json.stdout, &bundle_dir);
+    assert_eq!(val["index"]["state"], "up to date");
+    assert_eq!(json_result_paths(&val), ["ja.md", "mix-b.md", "mix-a.md"]);
+    assert_eq!(ja_json.stderr, summary_line(3, "up to date"));
+    let ja_json_explain = run_okfq(
+        [
+            "search",
+            "--explain",
+            "--format",
+            "json",
+            "--bundle",
+            &s,
+            "日本語検索",
+        ],
+        None,
+        &cache,
+    );
+    assert_eq!(ja_json_explain.stdout, ja_json.stdout);
+    assert_eq!(
+        ja_json_explain.stderr,
+        format!(
+            "tokens(ja): 日本|本語|語検|検索\ntokens(en): 日本語検索\nhits(ja): 日本=3|本語=3|語検=0|検索=3\nhits(en): 日本語検索=0\n{}",
+            summary_line(3, "up to date")
+        )
+    );
+
+    // Row 71: `--format json` with a zero-match `English query`.
+    let zero_json = run_okfq(
+        ["search", "--format", "json", "--bundle", &s, "nomatchtoken"],
+        None,
+        &cache,
+    );
+    let val = parse_json_report(&zero_json.stdout, &bundle_dir);
+    assert_eq!(val["index"]["state"], "up to date");
+    assert!(val["results"].as_array().expect("results array").is_empty());
+    assert_eq!(zero_json.stderr, summary_line(0, "up to date"));
+
+    // Row 72: `omitted` with a `mixed-language query`.
+    let omitted = run_okfq(["search", "検索 engine"], Some(&bundle_dir), &cache);
+    assert_ranked_results(&omitted, &["mix-b.md", "mix-a.md", "ja.md"], "up to date");
+
+    assert_eq!(snapshot_files_and_mtimes(&idx), idx_before);
+    assert_eq!(fingerprint_tree(&bundle_dir), bundle_before);
+
+    // Row 65: `--limit <n> --no-index` on an up-to-date index whose matches exceed the limit.
+    let many = temp.child("many");
+    write_tied_concepts(&many, 25, "Identical body with emerald.");
+    build_bundle_index(&many, &cache);
+    let out = run_okfq(
+        [
+            "search",
+            "--limit",
+            "5",
+            "--no-index",
+            "--bundle",
+            &many.display().to_string(),
+            "emerald",
+        ],
+        None,
+        &cache,
+    );
+    assert_ranked_results(
+        &out,
+        &["c01.md", "c02.md", "c03.md", "c04.md", "c05.md"],
+        "up to date",
+    );
+
+    // Row 77: `positional existing directory` with `--limit <n>` and a `mixed-language query`.
+    let mixed_many = temp.child("mixed-many");
+    write_tied_concepts(&mixed_many, 25, "検索 engine memo.");
+    build_bundle_index(&mixed_many, &cache);
+    let out = run_okfq(
+        [
+            "search",
+            mixed_many.display().to_string().as_ref(),
+            "検索 engine",
+            "--limit",
+            "5",
+        ],
+        None,
+        &cache,
+    );
+    assert_ranked_results(
+        &out,
+        &["c01.md", "c02.md", "c03.md", "c04.md", "c05.md"],
+        "up to date",
+    );
+}
+
+/// The notes' equivalence of `positional existing directory` and `omitted` to `existing directory`
+/// for every `search options` and `--format` level on an `index up to date` bundle, and the explicit
+/// `--format text` / `--format=text` spellings with `--bundle <path>`. Nearest existing run:
+/// `japanese_english_stemming_mixed_language_option_ordering_and_double_dash_queries` (third and
+/// fourth blocks).
+#[test]
+fn positional_and_omitted_spellings_match_explicit_bundle_for_every_option_level() {
+    let temp = TempDir::new("search-cli-spelling-parity");
+    let cache = IsolatedCache::new(&temp);
+    let bundle_dir = temp.child("bundle");
+    write_multilingual_fixture(&bundle_dir);
+    build_bundle_index(&bundle_dir, &cache);
+    let s = bundle_dir.display().to_string();
+    let table_explanation =
+        "tokens(ja): table\ntokens(en): tabl\nhits(ja): table=1\nhits(en): tabl=1\n";
+
+    for (query, flags) in [
+        ("table", vec![]),
+        ("検索 engine", vec!["--limit", "1"]),
+        ("table", vec!["--no-index"]),
+        ("検索 engine", vec!["--limit", "1", "--no-index"]),
+        ("table", vec!["--quiet"]),
+        ("検索 engine", vec!["--limit", "1", "--quiet"]),
+        ("table", vec!["--no-index", "--quiet"]),
+        ("検索 engine", vec!["--limit", "1", "--no-index", "--quiet"]),
+        ("table", vec!["--explain"]),
+        ("table", vec!["--quiet", "--explain"]),
+        ("table", vec!["--format", "json"]),
+        ("table", vec!["--explain", "--format", "json"]),
+        ("table", vec!["--quiet", "--format", "json"]),
+        ("検索 engine", vec!["--limit", "1", "--format", "json"]),
+        ("table", vec!["--format", "text"]),
+        ("table", vec!["--format=text"]),
+        ("検索 engine", vec!["--limit=1", "--format=text"]),
+    ] {
+        let mut explicit = vec!["search", "--bundle", &s, query];
+        explicit.extend(flags.iter().copied());
+        let mut positional = vec!["search", &s, query];
+        positional.extend(flags.iter().copied());
+        let mut omitted = vec!["search", query];
+        omitted.extend(flags.iter().copied());
+        let explicit = run_okfq(explicit, None, &cache);
+        let positional = run_okfq(positional, None, &cache);
+        let omitted = run_okfq(omitted, Some(&bundle_dir), &cache);
+        let case = format!("query={query:?} flags={flags:?}");
+
+        assert_eq!(explicit.code, Some(0), "{case}: {:?}", explicit.stderr);
+        let quiet = flags.contains(&"--quiet");
+        let explain = flags.contains(&"--explain");
+        let json = flags.contains(&"json");
+        let expected_count = if flags.contains(&"--limit") || flags.contains(&"--limit=1") {
+            1
+        } else {
+            usize::from(query != "table") + 1
+        };
+        if json {
+            let val = parse_json_report(&explicit.stdout, &bundle_dir);
+            assert_eq!(val["index"]["state"], "up to date", "{case}");
+            assert_eq!(json_result_paths(&val).len(), expected_count, "{case}");
+        } else {
+            assert_eq!(
+                result_paths(&explicit.stdout).len(),
+                expected_count,
+                "{case}"
+            );
+        }
+        if quiet {
+            assert!(explicit.stderr.is_empty(), "{case}: {:?}", explicit.stderr);
+        } else {
+            let expected = format!(
+                "{}{}",
+                if explain { table_explanation } else { "" },
+                summary_line(expected_count, "up to date")
+            );
+            assert_eq!(explicit.stderr, expected, "{case}");
+        }
+        assert_eq!(explicit, positional, "{case}: positional spelling differs");
+        assert_eq!(explicit, omitted, "{case}: omitted spelling differs");
+    }
 }
