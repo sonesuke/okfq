@@ -31,6 +31,47 @@ impl fmt::Display for DeadLinkFinding {
     }
 }
 
+/// A broken in-bundle target together with the diagnostic the CLI prints for it (`REQ-DL-05`,
+/// `REQ-DL-11`).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct DeadLinkDiagnostic {
+    /// The broken in-bundle target.
+    pub finding: DeadLinkFinding,
+    /// Bundle-relative path of the existing in-bundle file or directory entry whose path differs
+    /// from the resolved target only in letter case (the case mismatch hint), or `None` when the
+    /// target has no such entry.
+    pub case_mismatch: Option<String>,
+}
+
+impl DeadLinkDiagnostic {
+    /// Returns the human-readable summary carried as `"message"` in the `--format json` report:
+    /// `unresolved <kind> target '<target>'`, followed by ` (case mismatch: <entry>)` when the
+    /// case mismatch hint is present.
+    #[must_use]
+    pub fn message(&self) -> String {
+        match &self.case_mismatch {
+            Some(entry) => format!(
+                "unresolved {} target '{}' (case mismatch: {entry})",
+                self.finding.kind, self.finding.target
+            ),
+            None => format!(
+                "unresolved {} target '{}'",
+                self.finding.kind, self.finding.target
+            ),
+        }
+    }
+}
+
+impl fmt::Display for DeadLinkDiagnostic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.finding)?;
+        if let Some(entry) = &self.case_mismatch {
+            write!(f, " (case mismatch: {entry})")?;
+        }
+        Ok(())
+    }
+}
+
 /// Checks all in-bundle Markdown links and concept OKF path fields in `snapshot` and returns all
 /// broken in-bundle targets in deterministic order (`REQ-DL-02`, `REQ-DL-03`, `REQ-DL-04`,
 /// `REQ-DL-05`, `REQ-DL-06`, `REQ-DL-07`).
@@ -85,9 +126,65 @@ pub fn check_deadlinks(snapshot: &BundleSnapshot) -> Vec<DeadLinkFinding> {
     findings
 }
 
+/// Checks all in-bundle references in `snapshot` exactly like [`check_deadlinks`] and resolves the
+/// case mismatch hint of every finding against `snapshot` (`REQ-DL-11`).
+///
+/// A finding carries the hint when the resolved path of its target matches no entry
+/// case-sensitively but equals an existing in-bundle file or directory entry under Unicode
+/// lowercase mapping, honoring the directory requirement of a trailing `/` (or trailing `.` or
+/// `..`); the hint names the first such entry in sorted bundle-relative path order. External-target
+/// symbolic links and dot-paths are not entries and never produce the hint.
+#[must_use]
+pub fn diagnose_deadlinks(snapshot: &BundleSnapshot) -> Vec<DeadLinkDiagnostic> {
+    check_deadlinks(snapshot)
+        .into_iter()
+        .map(|finding| {
+            let case_mismatch =
+                match resolve_uri_reference(&finding.source_path, finding.kind, &finding.target) {
+                    ResolvedReference::InBundle {
+                        path,
+                        require_directory,
+                    } => {
+                        case_mismatched_entry(snapshot, &path, require_directory).map(str::to_owned)
+                    }
+                    _ => None,
+                };
+            DeadLinkDiagnostic {
+                finding,
+                case_mismatch,
+            }
+        })
+        .collect()
+}
+
+/// Returns the first entry in sorted bundle-relative path order among the recorded in-bundle
+/// directories (and files, unless `require_directory` is `true`) whose path equals `path` under
+/// Unicode lowercase mapping, or `None` when no entry does.
+fn case_mismatched_entry<'a>(
+    snapshot: &'a BundleSnapshot,
+    path: &str,
+    require_directory: bool,
+) -> Option<&'a str> {
+    if path.is_empty() {
+        return None;
+    }
+
+    let lowered = path.to_lowercase();
+    let files = snapshot.files().iter().filter(|_| !require_directory);
+    let mut first: Option<&str> = None;
+    for candidate in files.chain(snapshot.directories()) {
+        if candidate.to_lowercase() == lowered
+            && first.is_none_or(|current| candidate.as_str() < current)
+        {
+            first = Some(candidate);
+        }
+    }
+    first
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{DeadLinkFinding, check_deadlinks};
+    use super::{DeadLinkFinding, check_deadlinks, diagnose_deadlinks};
     use crate::core::bundle::BundleSnapshot;
     use crate::core::reference::ReferenceKind;
 
@@ -866,6 +963,127 @@ superseded_by: ./ExtDir/v2.md
         assert_eq!(
             findings[1].to_string(),
             "concepts/search.md:6: markdown link: nope-b.md"
+        );
+    }
+
+    #[test]
+    fn diagnose_deadlinks_appends_case_mismatch_hint_only_for_case_insensitive_matches() {
+        let mut bundle = BundleSnapshot::new();
+        bundle.insert_markdown("concepts/cache.md", "---\ntype: Concept\n---\n\n# Cache\n");
+        bundle.insert_markdown("Actors/index.md", "# Actors\n");
+        bundle.insert_markdown(
+            "concepts/\u{c9}tal.md",
+            "---\ntype: Concept\n---\n\n# \u{c9}tal\n",
+        );
+        bundle.insert_markdown(
+            "superseded-v2.md",
+            "---\ntype: Concept\n---\n\n# Superseded V2\n",
+        );
+        bundle.insert_markdown(
+            "superseded.md",
+            "\
+---
+type: Concept
+superseded_by: ./Superseded-V2.md
+---
+
+# Superseded
+",
+        );
+        // An external-target symbolic link is not an entry and never produces the hint.
+        bundle.insert_external_symlink("ExtDir");
+        bundle.insert_markdown(
+            "concepts/search-index.md",
+            "\
+---
+type: Concept
+resource: /Concepts/Cache.md
+---
+
+See [cache](Cache.md), [dir](../actors/), [etal](\u{e9}tal.md), [missing](missing.md), [file-as-dir](cache.md/), [ext](../extdir/nested.md), and [file instead of dir](Cache.md/).
+",
+        );
+
+        let diagnostics = diagnose_deadlinks(&bundle);
+        let lines: Vec<String> = diagnostics.iter().map(ToString::to_string).collect();
+        assert_eq!(
+            lines,
+            vec![
+                "concepts/search-index.md:3: resource: /Concepts/Cache.md (case mismatch: concepts/cache.md)",
+                "concepts/search-index.md:6: markdown link: Cache.md (case mismatch: concepts/cache.md)",
+                "concepts/search-index.md:6: markdown link: ../actors/ (case mismatch: Actors)",
+                "concepts/search-index.md:6: markdown link: \u{e9}tal.md (case mismatch: concepts/\u{c9}tal.md)",
+                "concepts/search-index.md:6: markdown link: missing.md",
+                "concepts/search-index.md:6: markdown link: cache.md/",
+                "concepts/search-index.md:6: markdown link: ../extdir/nested.md",
+                "concepts/search-index.md:6: markdown link: Cache.md/",
+                "superseded.md:3: superseded_by: ./Superseded-V2.md (case mismatch: superseded-v2.md)",
+            ]
+        );
+
+        // The verdict, the finding values, and the count are those of `check_deadlinks`.
+        let findings: Vec<&DeadLinkFinding> = diagnostics.iter().map(|d| &d.finding).collect();
+        assert_eq!(
+            findings,
+            check_deadlinks(&bundle).iter().collect::<Vec<_>>()
+        );
+        assert_eq!(
+            diagnostics[1].finding,
+            DeadLinkFinding {
+                source_path: "concepts/search-index.md".into(),
+                line: 6,
+                column: 5,
+                kind: ReferenceKind::MarkdownLink,
+                target: "Cache.md".into(),
+            }
+        );
+        assert_eq!(
+            diagnostics[1].case_mismatch.as_deref(),
+            Some("concepts/cache.md")
+        );
+        assert_eq!(diagnostics[4].case_mismatch, None);
+
+        // The JSON `message` carries the same hint; a finding without one is unchanged.
+        assert_eq!(
+            diagnostics[1].message(),
+            "unresolved markdown link target 'Cache.md' (case mismatch: concepts/cache.md)"
+        );
+        assert_eq!(
+            diagnostics[4].message(),
+            "unresolved markdown link target 'missing.md'"
+        );
+    }
+
+    #[test]
+    fn case_mismatch_hint_names_the_first_sorted_entry_among_files_and_directories() {
+        // Two files matching `cache.md` case-insensitively: the first in sorted bundle-relative
+        // path order wins (`CACHE.md` sorts before `Cache.md`).
+        let mut bundle = BundleSnapshot::new();
+        bundle.insert_markdown("Cache.md", "# Cache\n");
+        bundle.insert_markdown("CACHE.md", "# CACHE\n");
+        // A file and a directory both matching `notes.md`: the sorted order spans both kinds
+        // (`NOTES.md` sorts before `Notes.md`), and a trailing `/` keeps only the directory.
+        bundle.insert_markdown("Notes.md", "# Notes\n");
+        bundle.insert_directory("NOTES.md");
+        bundle.insert_markdown(
+            "index.md",
+            "See [a](cache.md), [b](notes.md), [c](notes.md/) and [d](Cache.MD).\n",
+        );
+
+        let diagnostics = diagnose_deadlinks(&bundle);
+        let hints: Vec<(&str, Option<&str>)> = diagnostics
+            .iter()
+            .map(|d| (d.finding.target.as_str(), d.case_mismatch.as_deref()))
+            .collect();
+        assert_eq!(
+            hints,
+            vec![
+                ("cache.md", Some("CACHE.md")),
+                ("notes.md", Some("NOTES.md")),
+                ("notes.md/", Some("NOTES.md")),
+                // The whole path is folded, so `Cache.MD` finds `CACHE.md` as well.
+                ("Cache.MD", Some("CACHE.md")),
+            ]
         );
     }
 }

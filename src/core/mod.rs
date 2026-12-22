@@ -32,7 +32,9 @@ pub use crate::core::bundle_format::{
     FormatCheckFinding, FormatDiffReason, FormatDifference, FormattedBundle, FormattedDocument,
     FormattedFile, format_bundle, format_document,
 };
-pub use crate::core::deadlinks::{DeadLinkFinding, check_deadlinks};
+pub use crate::core::deadlinks::{
+    DeadLinkDiagnostic, DeadLinkFinding, check_deadlinks, diagnose_deadlinks,
+};
 pub use crate::core::find::{
     AbsentFilterValue, FindQuery, FindQueryError, FindReport, MatchPattern, RawFindQuery,
     TrustTier, TypeCount, WhereErrorKind, WherePredicate, compute_trust_tier, effective_status,
