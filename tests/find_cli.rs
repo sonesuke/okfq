@@ -1119,6 +1119,28 @@ fn status_filter_defaults_absent_to_stable_and_retains_unknown_raw_values() {
     );
 }
 
+// Extends trust_filter_covers_all_three_tiers_and_stale_verification_only.
+#[test]
+fn trust_filter_treats_unknown_actor_scheme_as_non_human() {
+    let temp = TempDir::new("find-trust-unknown-scheme");
+    let bundle_dir = temp.child("docs");
+    write_file(
+        &bundle_dir.join("m-unknown-scheme.md"),
+        "---\ntype: Concept\nverified:\n  by: bot:1\n  at: 2026-06-30\n---\n",
+    );
+
+    assert_sorted_concept_paths(
+        &assert_explicit_matches_omitted(&bundle_dir, &["--trust", "machine-confirmed"]),
+        &["m-unknown-scheme.md"],
+    );
+    assert_empty_with_notes(
+        &assert_explicit_matches_omitted(&bundle_dir, &["--trust", "human-reviewed"]),
+        &[
+            "note: no concept has trust 'human-reviewed'; known values are 'unverified', 'machine-confirmed', 'human-reviewed'.",
+        ],
+    );
+}
+
 #[test]
 fn trust_filter_covers_all_three_tiers_and_stale_verification_only() {
     // 1. Mixed bundle covering all three trust tiers (matching concepts).
