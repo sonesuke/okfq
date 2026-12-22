@@ -2736,3 +2736,60 @@ fn json_report_on_synthetic_nested_hierarchy_and_empty_directory_round_trips_wit
         serde_json::json!([])
     );
 }
+
+#[test]
+fn rejected_format_forms_and_invalid_depth_exit_2_for_explicit_and_omitted_bundle() {
+    // Nearest existing runs: `format_json_fixture_emits_nested_tree_round_trips_counts_and_structured_errors`
+    // (`--format yaml` with `--bundle docs`; `--depth -1` under `json` with `--bundle docs`).
+    let temp = TempDir::new("toc-rejected-format");
+    let bundle_dir = temp.child("docs");
+    populate_nested_hierarchy(&bundle_dir);
+    let before = fingerprint_tree(&bundle_dir);
+
+    let cases: &[(&[&str], &str)] = &[
+        (&["--format", "yaml"], "invalid --format value 'yaml'"),
+        (&["--format=yaml"], "invalid --format value 'yaml'"),
+        (&["--format", "JSON"], "invalid --format value 'JSON'"),
+        (&["--format", "Text"], "invalid --format value 'Text'"),
+        (&["--format", ""], "invalid --format value ''"),
+        (&["--format="], "invalid --format value ''"),
+        (&["--format"], "missing value for --format"),
+        (
+            &["--format", "text", "--format", "text"],
+            "duplicate --format",
+        ),
+    ];
+    for (format_args, needle) in cases {
+        for output in [
+            run_toc_bundle(&bundle_dir, format_args),
+            run_toc_omitted(&bundle_dir, format_args),
+        ] {
+            assert_operational_error(&output, &[needle, "okfq help"]);
+            assert_eq!(output.stderr.lines().count(), 2, "{:?}", output.stderr);
+        }
+    }
+
+    // `--format json --format text`: the exact invocation of the in-crate parse check, a JSON
+    // `usage` error because `json` was parsed first.
+    let repeated = ["--format", "json", "--format", "text"];
+    for output in [
+        run_toc_bundle(&bundle_dir, &repeated),
+        run_toc_omitted(&bundle_dir, &repeated),
+    ] {
+        assert_json_error(&output, "usage", None);
+        assert!(output.stderr.contains("duplicate --format"));
+    }
+
+    // `invalid --depth` under `json` with `--bundle <path>` and with `--bundle` omitted.
+    for depth in [
+        &["--depth", "-1"][..],
+        &["--depth=abc"][..],
+        &["--depth", ""][..],
+    ] {
+        let mut args = vec!["--format", "json"];
+        args.extend_from_slice(depth);
+        assert_json_error(&run_toc_bundle(&bundle_dir, &args), "invalid_query", None);
+        assert_json_error(&run_toc_omitted(&bundle_dir, &args), "invalid_query", None);
+    }
+    assert_eq!(fingerprint_tree(&bundle_dir), before);
+}

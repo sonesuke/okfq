@@ -3693,6 +3693,15 @@ fn permission_denied_md_file_exits_2_from_absent_index_with_explicit_and_omitted
             (
                 vec![
                     OsStr::new("index"),
+                    bundle_dir.as_os_str(),
+                    OsStr::new("--format"),
+                    OsStr::new("json"),
+                ],
+                None,
+            ),
+            (
+                vec![
+                    OsStr::new("index"),
                     OsStr::new("--format=json"),
                     OsStr::new("--force"),
                 ],
@@ -4003,4 +4012,64 @@ fn prune_from_removed_cwd_removes_stale_index_and_keeps_present_one() {
         fingerprint_tree(&fixture.keep_idx),
         fixture.keep_fingerprint
     );
+}
+
+#[test]
+fn repeated_format_flag_with_json_then_text_exits_2_with_json_usage_error_for_every_bundle_spelling()
+ {
+    // Nearest existing run: `explicit_bundle_with_invalid_format_value_exits_2_with_two_line_diagnostic`
+    // (the repeated `--format text --format text`, whose diagnostic is plain text because no
+    // `json` value was parsed before the failure). `--format json --format text` is the exact
+    // invocation of the `unit (CI)` check `parses_format_flag_on_all_eight_domain_commands_and_rejects_invalid_and_help_version`.
+    let temp = TempDir::new("index-cli-repeated-format-json");
+    let cache = IsolatedCache::new(&temp);
+    let bundle_dir = temp.child("bundle");
+    populate_mixed_bundle(&bundle_dir);
+    let bundle_before = fingerprint_tree(&bundle_dir);
+
+    for (args, cwd) in [
+        (
+            vec![
+                OsStr::new("index"),
+                OsStr::new("--bundle"),
+                bundle_dir.as_os_str(),
+                OsStr::new("--format"),
+                OsStr::new("json"),
+                OsStr::new("--format"),
+                OsStr::new("text"),
+            ],
+            None,
+        ),
+        (
+            vec![
+                OsStr::new("index"),
+                bundle_dir.as_os_str(),
+                OsStr::new("--format"),
+                OsStr::new("json"),
+                OsStr::new("--format"),
+                OsStr::new("text"),
+            ],
+            None,
+        ),
+        (
+            vec![
+                OsStr::new("index"),
+                OsStr::new("--format"),
+                OsStr::new("json"),
+                OsStr::new("--format"),
+                OsStr::new("text"),
+            ],
+            Some(bundle_dir.as_path()),
+        ),
+    ] {
+        let value = assert_json_error(&run_okfq(&args, cwd, &cache), "usage");
+        assert!(
+            value["error"]["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("duplicate --format")),
+            "{value}"
+        );
+    }
+    assert!(!cache.app_cache_dir().exists());
+    assert_eq!(fingerprint_tree(&bundle_dir), bundle_before);
 }
