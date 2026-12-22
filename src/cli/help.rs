@@ -214,7 +214,7 @@ const FIND_HELP: &str = "\
 okfq find - List concepts in an OKF v0.3 bundle matching filter predicates
 
 Usage:
-  okfq find [--bundle <path> | <bundle>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale] [--list-types] [--quiet] [--format <fmt>]
+  okfq find [--bundle <path> | <bundle>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>]... [--trust <tier>] [--stale] [--list-types] [--quiet] [--format <fmt>]
   okfq find <--help|-h>
 
 Summary:
@@ -240,7 +240,7 @@ Options:
   --where <field=value>  Require frontmatter key or dotted path equality; repeatable, AND (default: none)
   --match <pattern>      Match title, description, or body text; at most once (default: none)
   --regex                Treat --match <pattern> as a regular expression; requires --match (default: case-insensitive substring)
-  --status <status>      Match effective status (known: draft, stable, deprecated; absent defaults to stable); writes a stderr note if absent from bundle (default: all statuses)
+  --status <status>      Match effective status (known: draft, stable, deprecated; absent defaults to stable); repeatable, OR; writes a stderr note if absent from bundle (default: all statuses)
   --trust <tier>         Match trust tier: unverified, machine-confirmed, or human-reviewed; writes a stderr note if absent from bundle (default: all tiers)
   --stale                Match concepts with past or malformed stale_after (default: disabled)
   --list-types           List distinct concept types and counts (<type>\\t<count>) among matched concepts instead of paths (default: disabled)
@@ -760,7 +760,7 @@ mod tests {
             (
                 HelpTopic::Find,
                 &[
-                    "okfq find [--bundle <path> | <bundle>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale] [--list-types] [--quiet] [--format <fmt>]",
+                    "okfq find [--bundle <path> | <bundle>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>]... [--trust <tier>] [--stale] [--list-types] [--quiet] [--format <fmt>]",
                     "<bundle>",
                     "--bundle <path>",
                     "default: .",

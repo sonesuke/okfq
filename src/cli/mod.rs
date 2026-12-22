@@ -1,7 +1,7 @@
 //! Thin CLI adapter wiring `okfq deadlinks [--bundle <path> | <bundle>] [--quiet] [--format <fmt>]`,
 //! `okfq validate [--bundle <path> | <bundle>] [--strict] [--quiet] [--format <fmt>]`,
 //! `okfq format [--bundle <path> | <bundle>] [--check] [--quiet] [--format <fmt>]`,
-//! `okfq find [--bundle <path> | <bundle>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale] [--list-types] [--quiet] [--format <fmt>]`,
+//! `okfq find [--bundle <path> | <bundle>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>]... [--trust <tier>] [--stale] [--list-types] [--quiet] [--format <fmt>]`,
 //! `okfq links [--bundle <path>] <concept> [--depth <n>] [--direction <dir>] [--edge <kind>] [--quiet] [--format <fmt>]`,
 //! `okfq toc [--bundle <path>] [<subdir>] [--depth <n>] [--quiet] [--format <fmt>]`,
 //! `okfq index [--bundle <path> | <bundle>] [--force] [--quiet] [--format <fmt>]`,
