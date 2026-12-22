@@ -600,6 +600,17 @@ fn version_succeeds_and_matches_existing_directory_under_unresolvable_cwd() {
 // -----------------------------------------------------------------------------
 
 #[test]
+fn version_after_help_emits_only_the_version_line() {
+    // Nearest run: repeated_invocations_produce_byte_for_byte_identical_output.
+    let temp = TempDir::new("version-after-help");
+    let cwd = Some(temp.path());
+    let help = run_okfq(["help", "version"], cwd);
+    assert_help_success(&help);
+    assert!(help.stdout.contains("okfq version <--help|-h>"));
+    assert_version_success(&run_okfq(["version"], cwd), &expected_version_line());
+}
+
+#[test]
 fn repeated_invocations_produce_byte_for_byte_identical_output() {
     let temp = TempDir::new("version-repeat");
 
