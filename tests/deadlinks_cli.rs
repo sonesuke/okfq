@@ -1361,3 +1361,457 @@ fn bundle_root_without_index_md_notes_nearest_ancestor_declaring_okf_version() {
     let root = run_deadlinks_bundle(&fixture.bundle_root);
     assert_eq!(root.stderr, "okfq deadlinks: 1 concept, 0 dead links\n");
 }
+
+// -----------------------------------------------------------------------------
+// Rows and combinations recorded under `## Uncovered` of `docs/quality-assurance/deadlinks.md`
+// -----------------------------------------------------------------------------
+
+/// The three spellings of `--bundle path` that select an existing directory.
+#[derive(Clone, Copy, Debug)]
+enum Spelling {
+    /// `--bundle <path>` (`existing directory`).
+    Flag,
+    /// `<bundle>` (`positional existing directory`).
+    Positional,
+    /// No bundle argument, run from the directory (`omitted`).
+    Omitted,
+}
+
+const SPELLINGS: [Spelling; 3] = [Spelling::Flag, Spelling::Positional, Spelling::Omitted];
+
+fn run_spelled(spelling: Spelling, bundle: &Path, options: &[&str]) -> CliOutput {
+    let mut args: Vec<&OsStr> = vec![OsStr::new("deadlinks")];
+    let mut cwd = None;
+    match spelling {
+        Spelling::Flag => {
+            args.push(OsStr::new("--bundle"));
+            args.push(bundle.as_os_str());
+        }
+        Spelling::Positional => args.push(bundle.as_os_str()),
+        Spelling::Omitted => cwd = Some(bundle),
+    }
+    args.extend(options.iter().map(OsStr::new));
+    run_okfq(args, cwd)
+}
+
+/// `valid file-relative targets` (2 concepts), the fixture of
+/// `valid_file_relative_targets_exit_0_both_explicit_and_omitted`.
+fn write_valid_file_relative_bundle(bundle_dir: &Path) {
+    create_dir(&bundle_dir.join("tables/archive"));
+    write_file(&bundle_dir.join("tables/schema.sql"), "SELECT 1;\n");
+    write_file(
+        &bundle_dir.join("tables/orders.md"),
+        "---\ntype: Table\n---\n\n# Orders\n\nSee [self](#orders) and [sub](archive/).\n",
+    );
+    write_file(
+        &bundle_dir.join("metrics/gmv.md"),
+        "---\ntype: Metric\nresource: ../tables/schema.sql\n---\n\nSee [orders](../tables/orders.md).\n",
+    );
+}
+
+const VALID_CONCEPTS: usize = 2;
+
+/// `broken Markdown link target` only (1 concept, no broken OKF path field).
+fn write_broken_markdown_link_bundle(bundle_dir: &Path) {
+    write_file(
+        &bundle_dir.join("a.md"),
+        "---\ntype: Concept\n---\n\nSee [broken](missing.md).\n",
+    );
+}
+
+const BROKEN_FINDINGS: &[&str] = &["a.md:5: markdown link: missing.md"];
+
+fn assert_stderr_empty_and_code(output: &CliOutput, code: i32) {
+    assert_eq!(
+        output.code,
+        Some(code),
+        "stdout={:?}, stderr={:?}",
+        output.stdout,
+        output.stderr
+    );
+    assert!(
+        output.stderr.is_empty(),
+        "expected empty stderr, got {:?}",
+        output.stderr
+    );
+}
+
+/// Asserts a compact `JSON report` on `stdout` and returns the findings.
+fn json_report(output: &CliOutput, bundle: &Path, status: &str) -> Vec<serde_json::Value> {
+    assert!(output.stdout.ends_with('\n') && output.stdout.lines().count() == 1);
+    let value: serde_json::Value =
+        serde_json::from_str(&output.stdout).expect("stdout must be a JSON report");
+    let canonical = std::fs::canonicalize(bundle).expect("bundle canonicalizes");
+    assert_eq!(value["schema"], 1);
+    assert_eq!(value["command"], "deadlinks");
+    assert_eq!(value["bundle"], canonical.to_string_lossy().as_ref());
+    assert_eq!(value["status"], status);
+    value["findings"]
+        .as_array()
+        .expect("findings array")
+        .clone()
+}
+
+fn assert_json_error(output: &CliOutput, kind: &str) -> serde_json::Value {
+    assert_eq!(
+        output.code,
+        Some(2),
+        "stdout={:?}, stderr={:?}",
+        output.stdout,
+        output.stderr
+    );
+    assert!(
+        output.stdout.is_empty(),
+        "expected empty stdout, got {:?}",
+        output.stdout
+    );
+    assert!(output.stderr.ends_with('\n') && output.stderr.lines().count() == 1);
+    let value: serde_json::Value =
+        serde_json::from_str(&output.stderr).expect("stderr must be a JSON error object");
+    assert_eq!(value["schema"], 1);
+    assert_eq!(value["command"], "deadlinks");
+    assert_eq!(value["status"], "error");
+    assert_eq!(value["error"]["kind"], kind);
+    assert!(value["error"]["message"].is_string());
+    value
+}
+
+/// Row 6 at `existing directory` (`--bundle <path> --format yaml`). Nearest existing run:
+/// `format_json_fixture_round_trips_counts_and_emits_structured_errors` (fifth block), which
+/// passes the bundle positionally.
+#[test]
+fn invalid_format_with_explicit_bundle_exits_2_with_two_line_diagnostic() {
+    let temp = TempDir::new("deadlinks-invalid-format-flag");
+    let bundle_dir = temp.child("bundle");
+    write_broken_markdown_link_bundle(&bundle_dir);
+
+    let output = run_okfq(
+        [
+            OsStr::new("deadlinks"),
+            OsStr::new("--bundle"),
+            bundle_dir.as_os_str(),
+            OsStr::new("--format"),
+            OsStr::new("yaml"),
+        ],
+        None,
+    );
+    assert_operational_error(&output, &["invalid --format value 'yaml'", "okfq help"]);
+    assert_eq!(output.stderr.lines().count(), 2);
+    assert!(!output.stderr.contains("okfq deadlinks:"));
+}
+
+/// Rows 7 and 8 at `existing directory` (`--bundle <path> --strict`, `text` and `json`). Nearest
+/// existing runs: `quiet_suppresses_stderr_summary_preserves_findings_and_errors_and_rejects_invalid_flags`
+/// (`--strict` with `omitted`) and `format_json_fixture_round_trips_counts_and_emits_structured_errors`
+/// (fifth block, `--format json --unknown` with `omitted`).
+#[test]
+fn invalid_usage_with_explicit_bundle_exits_2_in_text_and_json() {
+    let temp = TempDir::new("deadlinks-invalid-usage-flag");
+    let bundle_dir = temp.child("bundle");
+    write_broken_markdown_link_bundle(&bundle_dir);
+
+    let text = run_spelled(Spelling::Flag, &bundle_dir, &["--strict"]);
+    assert_operational_error(
+        &text,
+        &[
+            "--strict",
+            "Run 'okfq help' for the full synopsis, or 'okfq help <subcommand>' for details.",
+        ],
+    );
+    assert_eq!(text.stderr.lines().count(), 2);
+
+    let json = run_spelled(
+        Spelling::Flag,
+        &bundle_dir,
+        &["--format", "json", "--strict"],
+    );
+    let error = assert_json_error(&json, "usage");
+    assert!(error["error"].get("path").is_none());
+    assert!(
+        error["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("--strict"))
+    );
+}
+
+/// Rows 24 and 25 (`--bundle <path> --quiet`, `text`). Nearest existing run:
+/// `quiet_suppresses_stderr_summary_preserves_findings_and_errors_and_rejects_invalid_flags`, which
+/// passes `--quiet` with a positional bundle.
+#[test]
+fn quiet_with_explicit_bundle_suppresses_summary_and_keeps_findings() {
+    let temp = TempDir::new("deadlinks-quiet-flag-bundle");
+    let valid_dir = temp.child("valid");
+    write_valid_file_relative_bundle(&valid_dir);
+    let broken_dir = temp.child("broken");
+    write_broken_markdown_link_bundle(&broken_dir);
+    let before = (fingerprint_tree(&valid_dir), fingerprint_tree(&broken_dir));
+
+    let clean = run_spelled(Spelling::Flag, &valid_dir, &["--quiet"]);
+    assert_stderr_empty_and_code(&clean, 0);
+    assert!(clean.stdout.is_empty());
+
+    let broken = run_spelled(Spelling::Flag, &broken_dir, &["--quiet"]);
+    assert_stderr_empty_and_code(&broken, 1);
+    assert_eq!(broken.stdout, "a.md:5: markdown link: missing.md\n");
+
+    // `--quiet` before `--bundle` gives the same outcome.
+    let leading = run_okfq(
+        [
+            OsStr::new("deadlinks"),
+            OsStr::new("--quiet"),
+            OsStr::new("--bundle"),
+            broken_dir.as_os_str(),
+        ],
+        None,
+    );
+    assert_stderr_empty_and_code(&leading, 1);
+    assert_eq!(leading.stdout, broken.stdout);
+    assert_eq!(
+        (fingerprint_tree(&valid_dir), fingerprint_tree(&broken_dir)),
+        before,
+        "okfq deadlinks must leave the bundles unchanged"
+    );
+}
+
+/// Rows 26, 27 and 28 (`--bundle <path>`, `json`). Nearest existing run:
+/// `format_json_fixture_round_trips_counts_and_emits_structured_errors` (first to third blocks),
+/// which passes the bundle positionally on a `no references` bundle and on a bundle that also
+/// carries `broken OKF path field target`.
+#[test]
+fn format_json_with_explicit_bundle_reports_valid_and_broken_bundles() {
+    let temp = TempDir::new("deadlinks-json-flag-bundle");
+    let valid_dir = temp.child("valid");
+    write_valid_file_relative_bundle(&valid_dir);
+    let broken_dir = temp.child("broken");
+    write_broken_markdown_link_bundle(&broken_dir);
+    let before = (fingerprint_tree(&valid_dir), fingerprint_tree(&broken_dir));
+
+    // Row 26.
+    let clean = run_spelled(Spelling::Flag, &valid_dir, &["--format", "json"]);
+    assert_eq!(clean.code, Some(0));
+    assert_eq!(
+        clean.stderr,
+        format!(
+            "okfq deadlinks: {}, 0 dead links\n",
+            counted(VALID_CONCEPTS, "concept", "concepts")
+        )
+    );
+    assert!(json_report(&clean, &valid_dir, "ok").is_empty());
+
+    // Row 27.
+    let broken = run_spelled(Spelling::Flag, &broken_dir, &["--format=json"]);
+    assert_eq!(broken.code, Some(1));
+    assert_eq!(broken.stderr, "okfq deadlinks: 1 concept, 1 dead link\n");
+    let findings = json_report(&broken, &broken_dir, "findings");
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0]["path"], "a.md");
+    assert_eq!(findings[0]["line"], 5);
+    assert_eq!(findings[0]["kind"], "markdown link");
+    assert_eq!(findings[0]["detail"], "missing.md");
+
+    // Row 28.
+    let quiet = run_spelled(
+        Spelling::Flag,
+        &broken_dir,
+        &["--format", "json", "--quiet"],
+    );
+    assert_stderr_empty_and_code(&quiet, 1);
+    assert_eq!(quiet.stdout, broken.stdout);
+    assert_eq!(
+        (fingerprint_tree(&valid_dir), fingerprint_tree(&broken_dir)),
+        before,
+        "okfq deadlinks must leave the bundles unchanged"
+    );
+}
+
+/// `--format text` and `--format=text` passed explicitly at every spelling of `--bundle path`
+/// (`existing directory`, `positional existing directory`, `omitted`), alone and with `--quiet`.
+/// Nearest existing run: `format_json_fixture_round_trips_counts_and_emits_structured_errors`
+/// (first block), which passes `--format text` once, positionally, on a `no references` bundle.
+#[test]
+fn format_text_passed_explicitly_matches_the_default_at_every_spelling() {
+    let temp = TempDir::new("deadlinks-explicit-text");
+    let valid_dir = temp.child("valid");
+    write_valid_file_relative_bundle(&valid_dir);
+    let broken_dir = temp.child("broken");
+    write_broken_markdown_link_bundle(&broken_dir);
+
+    for spelling in SPELLINGS {
+        for format in [&["--format", "text"][..], &["--format=text"][..]] {
+            assert_no_findings(&run_spelled(spelling, &valid_dir, format), VALID_CONCEPTS);
+            assert_dead_link_findings(
+                &run_spelled(spelling, &broken_dir, format),
+                1,
+                BROKEN_FINDINGS,
+            );
+
+            let mut quiet: Vec<&str> = format.to_vec();
+            quiet.push("--quiet");
+            let clean = run_spelled(spelling, &valid_dir, &quiet);
+            assert_stderr_empty_and_code(&clean, 0);
+            assert!(clean.stdout.is_empty());
+            let broken = run_spelled(spelling, &broken_dir, &quiet);
+            assert_stderr_empty_and_code(&broken, 1);
+            assert_eq!(broken.stdout, "a.md:5: markdown link: missing.md\n");
+        }
+    }
+}
+
+/// `--quiet` and `json` at the positional and `omitted` spellings of `--bundle path`, which the
+/// notes define as equal to `existing directory`. Nearest existing run:
+/// `format_json_fixture_round_trips_counts_and_emits_structured_errors` (second and third blocks).
+#[test]
+fn quiet_and_json_hold_at_the_positional_and_omitted_spellings() {
+    let temp = TempDir::new("deadlinks-spelling-quiet-json");
+    let valid_dir = temp.child("valid");
+    write_valid_file_relative_bundle(&valid_dir);
+    let broken_dir = temp.child("broken");
+    write_broken_markdown_link_bundle(&broken_dir);
+
+    for spelling in [Spelling::Positional, Spelling::Omitted] {
+        let clean_quiet = run_spelled(spelling, &valid_dir, &["--quiet"]);
+        assert_stderr_empty_and_code(&clean_quiet, 0);
+        assert!(clean_quiet.stdout.is_empty());
+        let broken_quiet = run_spelled(spelling, &broken_dir, &["--quiet"]);
+        assert_stderr_empty_and_code(&broken_quiet, 1);
+        assert_eq!(broken_quiet.stdout, "a.md:5: markdown link: missing.md\n");
+
+        let clean_json = run_spelled(spelling, &valid_dir, &["--format", "json"]);
+        assert_eq!(clean_json.code, Some(0));
+        assert_eq!(
+            clean_json.stderr,
+            "okfq deadlinks: 2 concepts, 0 dead links\n"
+        );
+        assert!(json_report(&clean_json, &valid_dir, "ok").is_empty());
+
+        let broken_json = run_spelled(spelling, &broken_dir, &["--format=json"]);
+        assert_eq!(broken_json.code, Some(1));
+        assert_eq!(
+            broken_json.stderr,
+            "okfq deadlinks: 1 concept, 1 dead link\n"
+        );
+        assert_eq!(json_report(&broken_json, &broken_dir, "findings").len(), 1);
+
+        let broken_json_quiet =
+            run_spelled(spelling, &broken_dir, &["--format", "json", "--quiet"]);
+        assert_stderr_empty_and_code(&broken_json_quiet, 1);
+        assert_eq!(broken_json_quiet.stdout, broken_json.stdout);
+    }
+}
+
+/// Rows 6, 7 and 8 at the positional and `omitted` spellings. Nearest existing run:
+/// `invalid_usage_with_explicit_bundle_exits_2_in_text_and_json` and
+/// `invalid_format_with_explicit_bundle_exits_2_with_two_line_diagnostic`.
+#[test]
+fn invalid_format_and_invalid_usage_hold_at_the_positional_and_omitted_spellings() {
+    let temp = TempDir::new("deadlinks-spelling-invalid");
+    let bundle_dir = temp.child("bundle");
+    write_broken_markdown_link_bundle(&bundle_dir);
+
+    for spelling in [Spelling::Positional, Spelling::Omitted] {
+        let bad_format = run_spelled(spelling, &bundle_dir, &["--format", "yaml"]);
+        assert_operational_error(&bad_format, &["invalid --format value 'yaml'", "okfq help"]);
+        assert_eq!(bad_format.stderr.lines().count(), 2);
+
+        let text = run_spelled(spelling, &bundle_dir, &["--strict"]);
+        assert_operational_error(&text, &["--strict", "okfq help"]);
+        assert_eq!(text.stderr.lines().count(), 2);
+
+        let json = run_spelled(spelling, &bundle_dir, &["--format", "json", "--strict"]);
+        assert_json_error(&json, "usage");
+    }
+}
+
+/// `JSON error object` on `exit status` `2` for `non-directory path`, `conflicting --bundle and
+/// positional <bundle>` and a repeated `--format` after `--format json`. Nearest existing runs:
+/// `format_json_fixture_round_trips_counts_and_emits_structured_errors` (fourth block, `missing path`)
+/// and the `text` runs of `non_directory_path_exits_2_naming_bundle_path_on_stderr` and
+/// `positional_bundle_matches_explicit_bundle_and_rejects_conflict_with_two_line_diagnostic`.
+#[test]
+fn json_error_object_on_exit_2_for_non_directory_conflicting_and_repeated_format() {
+    let temp = TempDir::new("deadlinks-json-error-levels");
+    let bundle_dir = temp.child("bundle");
+    write_broken_markdown_link_bundle(&bundle_dir);
+    let readme = temp.child("README.md");
+    write_file(&readme, "# Not a bundle directory\n");
+
+    // `non-directory path`, with and without `--quiet`.
+    for options in [
+        &["--format", "json"][..],
+        &["--format", "json", "--quiet"][..],
+    ] {
+        let output = run_spelled(Spelling::Flag, &readme, options);
+        let error = assert_json_error(&output, "bundle_not_directory");
+        assert_eq!(error["error"]["path"], readme.to_string_lossy().as_ref());
+    }
+    let positional = run_spelled(Spelling::Positional, &readme, &["--format=json"]);
+    assert_json_error(&positional, "bundle_not_directory");
+
+    // `missing path` with `--bundle <path>` (the existing run is positional).
+    let missing = temp.child("no-such-bundle");
+    let missing_output = run_spelled(Spelling::Flag, &missing, &["--format", "json"]);
+    let missing_error = assert_json_error(&missing_output, "bundle_not_found");
+    assert_eq!(
+        missing_error["error"]["path"],
+        missing.to_string_lossy().as_ref()
+    );
+
+    // `conflicting --bundle and positional <bundle>`, with and without `--quiet`.
+    for extra in [&[][..], &["--quiet"][..]] {
+        let mut args: Vec<&OsStr> = vec![
+            OsStr::new("deadlinks"),
+            OsStr::new("--format"),
+            OsStr::new("json"),
+            OsStr::new("--bundle"),
+            bundle_dir.as_os_str(),
+            bundle_dir.as_os_str(),
+        ];
+        args.extend(extra.iter().map(OsStr::new));
+        let output = run_okfq(args, None);
+        let error = assert_json_error(&output, "usage");
+        assert!(
+            error["error"]["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("cannot specify both --bundle"))
+        );
+    }
+
+    // A repeated `--format` after `--format json` is an exit-`2` error written as `JSON error object`.
+    let repeated = run_okfq(
+        [
+            OsStr::new("deadlinks"),
+            OsStr::new("--format"),
+            OsStr::new("json"),
+            OsStr::new("--format"),
+            OsStr::new("json"),
+            bundle_dir.as_os_str(),
+        ],
+        None,
+    );
+    assert_json_error(&repeated, "usage");
+}
+
+/// `JSON error object` for `omitted (unresolvable current working directory)`. Nearest existing
+/// run: `omitted_bundle_with_removed_current_working_directory_exits_2` (`text`).
+#[cfg(unix)]
+#[test]
+fn removed_current_working_directory_emits_json_error_object_with_format_json() {
+    let temp = TempDir::new("deadlinks-removed-cwd-json");
+    let doomed_dir = temp.child("doomed");
+    create_dir(&doomed_dir);
+
+    let raw_output = Command::new("sh")
+        .arg("-c")
+        .arg(r#"cd "$1" && rmdir "$1" && exec "$2" deadlinks --format json"#)
+        .arg("sh")
+        .arg(&doomed_dir)
+        .arg(OKFQ_BIN)
+        .output()
+        .expect("shell helper must execute okfq");
+    let output = CliOutput {
+        code: raw_output.status.code(),
+        stdout: String::from_utf8(raw_output.stdout).expect("stdout must be UTF-8"),
+        stderr: String::from_utf8(raw_output.stderr).expect("stderr must be UTF-8"),
+    };
+    assert_json_error(&output, "current_dir_unresolvable");
+}
