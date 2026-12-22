@@ -16,7 +16,7 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::common::{TempDir, create_dir, fingerprint_tree, write_file};
+use crate::common::{TempDir, counted, create_dir, fingerprint_tree, write_file};
 #[cfg(unix)]
 use crate::common::{UnreadableGuard, permission_bits_are_enforced, symlink};
 
@@ -63,6 +63,14 @@ fn run_find_omitted(cwd: &Path, filter_args: &[&str]) -> CliOutput {
 }
 
 fn assert_no_concept_paths(output: &CliOutput) {
+    assert_no_output_with_summary(output, "okfq find: 0 results\n");
+}
+
+fn assert_no_types(output: &CliOutput) {
+    assert_no_output_with_summary(output, "okfq find: 0 types (0 concepts)\n");
+}
+
+fn assert_no_output_with_summary(output: &CliOutput, expected_summary: &str) {
     assert_eq!(
         output.code,
         Some(0),
@@ -76,7 +84,7 @@ fn assert_no_concept_paths(output: &CliOutput) {
         output.stdout
     );
     assert_eq!(
-        output.stderr, "okfq find: 0 results\n",
+        output.stderr, expected_summary,
         "expected exact zero-result stderr summary, got {:?}",
         output.stderr
     );
@@ -92,7 +100,10 @@ fn assert_sorted_concept_paths(output: &CliOutput, expected_paths: &[&str]) {
     );
     assert_eq!(
         output.stderr,
-        format!("okfq find: {} results\n", expected_paths.len()),
+        format!(
+            "okfq find: {}\n",
+            counted(expected_paths.len(), "result", "results")
+        ),
         "expected exact stderr summary on matching concepts, got {:?}",
         output.stderr
     );
@@ -108,6 +119,14 @@ fn assert_sorted_concept_paths(output: &CliOutput, expected_paths: &[&str]) {
 }
 
 fn assert_empty_with_notes(output: &CliOutput, expected_notes: &[&str]) {
+    assert_empty_with_notes_and_summary(output, expected_notes, "okfq find: 0 results");
+}
+
+fn assert_empty_with_notes_and_summary(
+    output: &CliOutput,
+    expected_notes: &[&str],
+    expected_summary: &str,
+) {
     assert_eq!(
         output.code,
         Some(0),
@@ -120,7 +139,7 @@ fn assert_empty_with_notes(output: &CliOutput, expected_notes: &[&str]) {
         "expected empty stdout on absent filter value note, got {:?}",
         output.stdout
     );
-    let expected_stderr = format!("{}\nokfq find: 0 results\n", expected_notes.join("\n"));
+    let expected_stderr = format!("{}\n{expected_summary}\n", expected_notes.join("\n"));
     assert_eq!(
         output.stderr, expected_stderr,
         "expected exact LF-terminated stderr note(s) followed by summary"
@@ -134,6 +153,25 @@ fn type_lines(counts: &std::collections::BTreeMap<String, usize>) -> Vec<String>
         .collect()
 }
 
+/// Builds the `--list-types` summary from `<type>\t<count>` lines.
+fn list_types_summary_from_lines(lines: &[impl std::borrow::Borrow<str>]) -> String {
+    let concepts: usize = lines
+        .iter()
+        .map(|line| {
+            let (_, count) = line
+                .borrow()
+                .rsplit_once('\t')
+                .expect("type line has a tab");
+            count.parse::<usize>().expect("type count is decimal")
+        })
+        .sum();
+    format!(
+        "okfq find: {} ({})\n",
+        counted(lines.len(), "type", "types"),
+        counted(concepts, "concept", "concepts")
+    )
+}
+
 fn assert_sorted_lines(output: &CliOutput, expected_lines: &[impl std::borrow::Borrow<str>]) {
     assert_eq!(
         output.code,
@@ -144,7 +182,7 @@ fn assert_sorted_lines(output: &CliOutput, expected_lines: &[impl std::borrow::B
     );
     assert_eq!(
         output.stderr,
-        format!("okfq find: {} results\n", expected_lines.len()),
+        list_types_summary_from_lines(expected_lines),
         "expected exact stderr summary, got {:?}",
         output.stderr
     );
@@ -1044,7 +1082,7 @@ fn status_filter_defaults_absent_to_stable_and_retains_unknown_raw_values() {
     assert_eq!(mixed_status.stdout, "draft.md\n");
     assert_eq!(
         mixed_status.stderr,
-        "note: no concept has status 'archived'; known values are 'draft', 'stable', 'deprecated'.\nokfq find: 1 results\n"
+        "note: no concept has status 'archived'; known values are 'draft', 'stable', 'deprecated'.\nokfq find: 1 result\n"
     );
     assert_empty_with_notes(
         &assert_explicit_matches_omitted(
@@ -1673,16 +1711,13 @@ fn list_types_outputs_sorted_tab_separated_counts_for_docs_and_filtered_sets() {
     assert_eq!(positional.stdout, omitted.stdout);
     assert_eq!(
         flag_before.stderr,
-        format!("okfq find: {} results\n", expected_all.len())
+        list_types_summary_from_lines(&expected_all)
     );
     assert_eq!(
         explicit.stderr,
-        format!("okfq find: {} results\n", expected_all.len())
+        list_types_summary_from_lines(&expected_all)
     );
-    assert_eq!(
-        omitted.stderr,
-        format!("okfq find: {} results\n", expected_all.len())
-    );
+    assert_eq!(omitted.stderr, list_types_summary_from_lines(&expected_all));
 
     // Combined with `--tag okfq`, counts reflect only concepts tagged `okfq` (`Constraint` has no
     // `okfq` tag, so it is omitted).
@@ -1712,14 +1747,14 @@ fn list_types_outputs_sorted_tab_separated_counts_for_docs_and_filtered_sets() {
     );
 
     // Combined with a non-matching `--tag`: empty stdout, empty stderr, exit 0.
-    assert_no_concept_paths(&run_okfq(
+    assert_no_types(&run_okfq(
         ["find", "docs", "--list-types", "--tag", "no-such-tag"],
         Some(&repo_root),
     ));
 
     // Synthetic bundle verifying Unicode code-point ordering, excluded files, and empty bundle.
     let empty_temp = TempDir::new("find-list-types-empty");
-    assert_no_concept_paths(&assert_explicit_matches_omitted(
+    assert_no_types(&assert_explicit_matches_omitted(
         empty_temp.path(),
         &["--list-types"],
     ));
@@ -1839,7 +1874,7 @@ fn absent_filter_value_notes_for_type_status_trust_repeated_type_and_absence_whe
     assert_eq!(repeated_mixed.stdout, "actors/developer.md\n");
     assert_eq!(
         repeated_mixed.stderr,
-        "note: no concept has type 'Use_Case'; see 'okfq find --list-types'.\nokfq find: 1 results\n"
+        "note: no concept has type 'Use_Case'; see 'okfq find --list-types'.\nokfq find: 1 result\n"
     );
 
     //    - both absent (`Use_Case`, `behavior`, plus duplicate `Use_Case`): empty stdout, one line
@@ -1858,12 +1893,13 @@ fn absent_filter_value_notes_for_type_status_trust_repeated_type_and_absence_whe
     );
 
     //    - `--list-types` with absent `--type`: empty stdout, exact stderr note, exit 0.
-    assert_empty_with_notes(
+    assert_empty_with_notes_and_summary(
         &run_okfq(
             ["find", "docs", "--list-types", "--type", "behavior"],
             Some(&repo_root),
         ),
         &["note: no concept has type 'behavior'; see 'okfq find --list-types'."],
+        "okfq find: 0 types (0 concepts)",
     );
 
     // 5. Absence of any note for exact matches (`--type "Use Case"`, `--status stable`, `--trust
@@ -1916,7 +1952,7 @@ fn absent_filter_value_notes_for_type_status_trust_repeated_type_and_absence_whe
         ],
         Some(&repo_root),
     ));
-    assert_no_concept_paths(&run_okfq(
+    assert_no_types(&run_okfq(
         [
             "find",
             "docs",
@@ -2172,4 +2208,29 @@ fn format_json_fixture_round_trips_paths_and_list_types_and_emits_structured_err
     let bad_fmt = run_okfq(["find", "docs", "--format", "yaml"], Some(&repo_root));
     assert_operational_error(&bad_fmt, &["invalid --format value 'yaml'", "okfq help"]);
     assert_eq!(bad_fmt.stderr.lines().count(), 2);
+}
+
+#[test]
+fn list_types_summary_labels_types_and_uses_singular_nouns_for_one() {
+    let temp = TempDir::new("find-list-types-summary");
+    let bundle_dir = temp.child("bundle");
+    write_file(&bundle_dir.join("a.md"), "---\ntype: Behavior\n---\n");
+
+    // One type holding one concept: singular nouns for both counts.
+    let single = assert_explicit_matches_omitted(&bundle_dir, &["--list-types"]);
+    assert_eq!(single.code, Some(0));
+    assert_eq!(single.stdout, "Behavior\t1\n");
+    assert_eq!(single.stderr, "okfq find: 1 type (1 concept)\n");
+
+    // Several types: the first count is types, the parenthesised count is concepts.
+    write_file(&bundle_dir.join("b.md"), "---\ntype: Behavior\n---\n");
+    write_file(&bundle_dir.join("c.md"), "---\ntype: Actor\n---\n");
+    let several = assert_explicit_matches_omitted(&bundle_dir, &["--list-types"]);
+    assert_eq!(several.stdout, "Actor\t1\nBehavior\t2\n");
+    assert_eq!(several.stderr, "okfq find: 2 types (3 concepts)\n");
+
+    // Without `--list-types` a single match reports `1 result`.
+    let paths = assert_explicit_matches_omitted(&bundle_dir, &["--type", "Actor"]);
+    assert_eq!(paths.stdout, "c.md\n");
+    assert_eq!(paths.stderr, "okfq find: 1 result\n");
 }

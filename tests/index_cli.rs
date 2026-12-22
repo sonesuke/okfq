@@ -27,7 +27,7 @@ use okfq::{
     INDEX_SCHEMA_VERSION, SearchTokenizers, derive_bundle_key, is_utc_rfc3339_seconds,
 };
 
-use crate::common::{TempDir, create_dir, fingerprint_tree, write_file};
+use crate::common::{TempDir, counted, create_dir, fingerprint_tree, write_file};
 #[cfg(unix)]
 use crate::common::{UnreadableGuard, permission_bits_are_enforced, symlink};
 
@@ -186,7 +186,10 @@ fn assert_index_written(
     );
     assert_eq!(
         output.stderr,
-        format!("okfq index: {expected_count} concepts ({expected_state})\n"),
+        format!(
+            "okfq index: {} ({expected_state})\n",
+            counted(expected_count, "concept", "concepts")
+        ),
         "expected exact stderr summary on build success, got {:?}",
         output.stderr
     );
@@ -222,7 +225,10 @@ fn assert_already_up_to_date(output: &CliOutput, expected_count: usize, expected
     );
     assert_eq!(
         output.stderr,
-        format!("okfq index: {expected_count} concepts (up to date)\n"),
+        format!(
+            "okfq index: {} (up to date)\n",
+            counted(expected_count, "concept", "concepts")
+        ),
         "expected exact stderr summary on up-to-date success, got {:?}",
         output.stderr
     );
@@ -839,7 +845,7 @@ fn japanese_english_and_mixed_concepts_build_noop_stale_rebuild_and_force_flows(
     assert!(search_new.stdout.contains("en/tables.md:"));
     assert_eq!(
         search_new.stderr,
-        "okfq search: 1 results (index: up to date)\n"
+        "okfq search: 1 result (index: up to date)\n"
     );
 
     // Add concept -> stale -> --force rebuilds (4 concepts).
@@ -1145,7 +1151,7 @@ fn excluded_targets_dot_paths_schema_external_symlinks_and_malformed_frontmatter
     assert!(valid_hit.stdout.starts_with("valid-one.md: "));
     assert_eq!(
         valid_hit.stderr,
-        "okfq search: 1 results (index: up to date)\n"
+        "okfq search: 1 result (index: up to date)\n"
     );
 
     let valid_beta = run_okfq(
@@ -1845,7 +1851,7 @@ fn broken_stdout_reports_operational_error_without_panicking_and_other_commands_
                 docs_arg,
             ],
             format!(
-                "okfq format: {} formatted, 0 need formatting, 0 invalid\n",
+                "okfq format: {} already formatted, 0 need formatting, 0 invalid\n",
                 DOCS.markdown
             ),
         ),
@@ -2756,7 +2762,7 @@ fn index_remove_deletes_named_bundle_index_leaves_bundle_and_siblings_untouched_
     // Listing now shows only `sibling_bundle`.
     let list_after = run_okfq(["index", "--list"], None, &cache);
     assert_eq!(list_after.code, Some(0));
-    assert_eq!(list_after.stderr, "okfq index: 1 indexes\n");
+    assert_eq!(list_after.stderr, "okfq index: 1 index\n");
     assert!(list_after.stdout.contains(&canon_sibling));
     assert!(list_after.stdout.contains(&key_sibling));
     assert!(!list_after.stdout.contains(&key_target));

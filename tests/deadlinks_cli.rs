@@ -14,7 +14,7 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::common::{TempDir, create_dir, fingerprint_tree, write_file};
+use crate::common::{TempDir, counted, create_dir, fingerprint_tree, write_file};
 #[cfg(unix)]
 use crate::common::{UnreadableGuard, permission_bits_are_enforced, symlink};
 
@@ -74,7 +74,10 @@ fn assert_no_findings(output: &CliOutput, expected_concepts: usize) {
     );
     assert_eq!(
         output.stderr,
-        format!("okfq deadlinks: {expected_concepts} concepts, 0 dead links\n"),
+        format!(
+            "okfq deadlinks: {}, 0 dead links\n",
+            counted(expected_concepts, "concept", "concepts")
+        ),
         "expected exact stderr summary, got {:?}",
         output.stderr
     );
@@ -95,8 +98,9 @@ fn assert_dead_link_findings(
     assert_eq!(
         output.stderr,
         format!(
-            "okfq deadlinks: {expected_concepts} concepts, {} dead links\n",
-            expected_lines.len()
+            "okfq deadlinks: {}, {}\n",
+            counted(expected_concepts, "concept", "concepts"),
+            counted(expected_lines.len(), "dead link", "dead links")
         ),
         "expected exact stderr summary on dead-link findings, got {:?}",
         output.stderr
@@ -1190,7 +1194,7 @@ fn format_json_fixture_round_trips_counts_and_emits_structured_errors() {
     assert_eq!(clean_json.code, Some(0));
     assert_eq!(
         clean_json.stderr,
-        "okfq deadlinks: 1 concepts, 0 dead links\n"
+        "okfq deadlinks: 1 concept, 0 dead links\n"
     );
     assert!(clean_json.stdout.ends_with('\n') && !clean_json.stdout.contains('\r'));
     assert_eq!(clean_json.stdout.lines().count(), 1);
