@@ -213,6 +213,24 @@ Scenarios in which a [`Developer`](../actors/developer.md) runs [`links`](../beh
   - `standard output` = `JSON report`
   - `standard error` = `summary line`
 
+### Traverse a multi-hop chain up to depth 2 and emit a JSON report with `--format json`
+
+- **Subject:** `alice` ([`Developer`](../actors/developer.md))
+- **Starting state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `multi-hop chain`
+  - `exit status` = `not run`
+  - `standard output` = `not run`
+  - `standard error` = `not run`
+- **Steps:**
+  1. `alice` runs [`links`](../behaviors/links.md) with `traversal options` = `--depth 2`, `<concept>` = `concept file path`, `--format` = `json`.
+- **Expected ending state:**
+  - `--bundle path` = `existing directory`
+  - `bundle content` = `multi-hop chain`
+  - `exit status` = `0`
+  - `standard output` = `JSON report`
+  - `standard error` = `summary line`
+
 ### Traverse links in the current working directory when `--bundle` is omitted
 
 - **Subject:** `alice` ([`Developer`](../actors/developer.md))
