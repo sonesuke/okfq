@@ -1,7 +1,7 @@
 ---
 type: Quality Assurance
 title: Traverse Links in an OKF Bundle
-description: Quality assurance for use-cases/traverse-links.md, pairing ranked specification checks with a planned persona trial for Traverse Links in an OKF Bundle.
+description: Quality assurance for use-cases/traverse-links.md, pairing ranked specification checks with a recorded persona trial for Traverse Links in an OKF Bundle.
 tags:
   - okfq
   - quality-assurance
@@ -43,11 +43,44 @@ For the three planned `e2e (AI)` checks, prepare a bundle with a three-concept c
 
 ### Persona trial
 
-This planned trial evaluates whether the specified persona can reach the goal on their own. The persona chooses the steps without receiving the scenario's step sequence, and the trial is not counted as a ranked specification check.
+This trial evaluates whether the specified persona can reach the goal on their own. The persona chooses the steps without receiving the scenario's step sequence, and the trial is not counted as a ranked specification check.
 
-| Persona               | Goal                                                                                                                                                          | Status  | Success basis                                                                                                                                                                                                                                                                       |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `alice` (`Developer`) | Discover concepts connected to a given starting concept in an OKF bundle across directions, depths, and edge kinds using `okfq` without modifying the bundle. | planned | Given only a prepared OKF bundle with multi-hop Markdown links and OKF path fields, a starting concept, and the goal (without command scripts or flag names), `alice` independently traverses the graph, identifies incoming and multi-hop neighbors, and leaves the bundle intact. |
+| Persona               | Goal                                                                                                                                                          | Status   | Success basis                                                                                                                                                                                                                                                                       |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `alice` (`Developer`) | Discover concepts connected to a given starting concept in an OKF bundle across directions, depths, and edge kinds using `okfq` without modifying the bundle. | achieved | Given only a prepared OKF bundle with multi-hop Markdown links and OKF path fields, a starting concept, and the goal (without command scripts or flag names), `alice` independently traverses the graph, identifies incoming and multi-hop neighbors, and leaves the bundle intact. |
+
+#### Trial record: v0.1.1, 2026-12-22
+
+- **Executor:** an AI agent role-playing `alice` (`Developer`), independent of the implementer, given only the persona, the goal and the starting state, never the scenario steps, command scripts or flag names. It stands in for a human `Developer`, so its clock readings are not human costs and support no cost or reversal claim.
+- **Implementation:** the `v0.1.1` `aarch64-darwin` release binary.
+- **Starting state:** a formatted six-concept bundle in which `guides/setup.md` links to `concepts/cache.md` and `guides/deploy.md`, is linked from `concepts/release.md` by a body link and from `reference/cli/flags.md` by a `sources[].resource` path field, and reaches `concepts/search-index.md` only at two hops.
+- **Actions chosen, in order** (recorded by a logging wrapper around `okfq`):
+  1. `okfq --help` (exit `0`)
+  2. `okfq help links` (exit `0`)
+  3. `okfq links --bundle handbook guides/setup.md --direction in` (exit `2`)
+  4. `okfq links --bundle handbook guides/setup.md --direction out` (exit `2`)
+  5. `okfq links --bundle handbook guides/setup.md --direction in --edge path-field` (exit `2`)
+  6. `okfq links --bundle handbook guides/setup.md --direction in --edge link` (exit `2`)
+  7. `okfq links --bundle handbook guides/setup.md --depth 2` (exit `2`)
+  8. `okfq links --bundle handbook guides/setup.md --format json` (exit `0`)
+  9. `okfq links --bundle handbook guides/setup.md --direction in` (exit `0`)
+  10. `okfq links --bundle handbook guides/setup.md --direction out` (exit `0`)
+  11. `okfq links --bundle handbook guides/setup.md --direction in --edge path-field` (exit `0`)
+  12. `okfq links --bundle handbook guides/setup.md --direction in --edge link` (exit `0`)
+  13. `okfq links --bundle handbook guides/setup.md --direction out --edge path-field` (exit `0`)
+  14. `okfq links --bundle handbook guides/setup.md --depth 2` (exit `0`)
+  15. `okfq links --bundle handbook guides/setup.md --depth 2 --format json` (exit `0`)
+  16. `okfq links --bundle handbook concepts/release.md --quiet` (exit `0`)
+  17. `okfq links --bundle handbook reference/cli/flags.md --quiet` (exit `0`)
+  18. `okfq links --bundle handbook concepts/cache.md --quiet` (exit `0`)
+  19. `okfq links --bundle handbook guides/deploy.md --quiet` (exit `0`)
+- **Gave up:** no.
+- **Observed result:** The executor reported incoming `concepts/release.md` and `reference/cli/flags.md`, outgoing `concepts/cache.md` and `guides/deploy.md`, the path-field edge from `reference/cli/flags.md` (via `--edge path-field` and `--edge link`), and the five concepts within two hops, matching the expected results; the bundle hashes were unchanged.
+- **Verdict:** achieved, judged from the observed state against the success basis above.
+- **Clock (seconds from the first `okfq` call):** learned 2.5, started 5.3, achieved 10.5 (action 14).
+- **Friction observed:**
+  - Output shows neither edge kind, direction nor hop distance, so answering required one filtered query per question and reconstructing hops by hand.
+  - The first five calls exited `2` because the executor's shell passed `--direction in` as one argument; okfq's message quoted the whole argument, which revealed the cause.
 
 ## Judgement
 
@@ -55,4 +88,4 @@ Thirteen of the sixteen scenarios are checked by `e2e (CI)` integration tests in
 
 Three scenarios descend from `e2e (CI)` to planned `e2e (AI)` because no existing `tests/links_cli.rs` test currently passes `<concept>` as a `concept file path` with those exact options: `cyclic_graph_and_self_link_only_terminate_and_exclude_starting_concept` runs `--depth 2` with a `concept ID` (and adds `--direction out` when passing a `concept file path`), while `quiet_suppresses_stderr_summary_while_preserving_results_and_errors` and `format_json_fixture_round_trips_counts_and_emits_structured_errors` pass a `concept ID` (`use-cases/validate-bundle`) rather than a `concept file path`. None of those existing tests are double-counted on the three descended rows. Because `okfq links` is a non-interactive CLI command, an independent AI executor can observe both streams, exit status, and bundle state directly, making `e2e (AI)` the highest remaining reachable e2e method above `e2e (human)` and `unit (CI)` until follow-up `e2e (CI)` tests are added.
 
-The planned persona trial complements these specification checks by testing whether `alice` (`Developer`) can identify connected concepts by direction, depth, and edge kind without being handed the scenario's step sequence. Single-operation factor combinations and any unobservable requirements are addressed in `docs/quality-assurance/links.md` and `docs/quality-assurance/okf-v0-3-conformance.md`.
+The recorded persona trial complements these specification checks by testing whether `alice` (`Developer`) can identify connected concepts by direction, depth, and edge kind without being handed the scenario's step sequence. Single-operation factor combinations and any unobservable requirements are addressed in `docs/quality-assurance/links.md` and `docs/quality-assurance/okf-v0-3-conformance.md`.

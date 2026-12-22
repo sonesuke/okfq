@@ -1,7 +1,7 @@
 ---
 type: Quality Assurance
 title: Find Concepts in an OKF Bundle
-description: Quality assurance for use-cases/find-concepts.md, pairing ranked specification checks with a planned persona trial for Find Concepts in an OKF Bundle.
+description: Quality assurance for use-cases/find-concepts.md, pairing ranked specification checks with a recorded persona trial for Find Concepts in an OKF Bundle.
 tags:
   - okfq
   - quality-assurance
@@ -50,11 +50,36 @@ For every planned `e2e (AI)` check, an executor independent of the implementer r
 
 ### Persona trial
 
-This planned trial evaluates whether the specified persona can reach the goal on their own. The persona chooses the steps without receiving the scenario's step sequence, and the trial is not counted as a ranked specification check.
+This trial evaluates whether the specified persona can reach the goal on their own. The persona chooses the steps without receiving the scenario's step sequence, and the trial is not counted as a ranked specification check.
 
-| Persona               | Goal                                                                                                                                                    | Status  | Success basis                                                                                                                                                                                                                                                        |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `alice` (`Developer`) | Discover what concept types exist in an OKF bundle and locate the matching concepts for a filtering question using `okfq` without modifying the bundle. | planned | Given only a prepared OKF bundle with varied types, tags, statuses, and trust metadata and the goal (without command scripts or flag names), `alice` independently invokes `okfq`, identifies the concept types and matching paths, and leaves the bundle unchanged. |
+| Persona               | Goal                                                                                                                                                    | Status   | Success basis                                                                                                                                                                                                                                                        |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `alice` (`Developer`) | Discover what concept types exist in an OKF bundle and locate the matching concepts for a filtering question using `okfq` without modifying the bundle. | achieved | Given only a prepared OKF bundle with varied types, tags, statuses, and trust metadata and the goal (without command scripts or flag names), `alice` independently invokes `okfq`, identifies the concept types and matching paths, and leaves the bundle unchanged. |
+
+#### Trial record: v0.1.1, 2026-12-22
+
+- **Executor:** an AI agent role-playing `alice` (`Developer`), independent of the implementer, given only the persona, the goal and the starting state, never the scenario steps, command scripts or flag names. It stands in for a human `Developer`, so its clock readings are not human costs and support no cost or reversal claim.
+- **Implementation:** the `v0.1.1` `aarch64-darwin` release binary.
+- **Starting state:** a formatted, conformant six-concept bundle with types `Concept` (3), `Guide` (2) and `Reference` (1), tags, `stable`/`draft`/`deprecated` statuses and AI-generated and human-verified provenance.
+- **Actions chosen, in order** (recorded by a logging wrapper around `okfq`):
+  1. `okfq --help` (exit `0`)
+  2. `okfq help find` (exit `0`)
+  3. `okfq find handbook --list-types` (exit `0`)
+  4. `okfq find handbook` (exit `0`)
+  5. `okfq find handbook --tag performance` (exit `0`)
+  6. `okfq find handbook --tag performance --status deprecated` (exit `0`)
+  7. `okfq find handbook --tag performance --status draft --status stable` (exit `2`)
+  8. `okfq find handbook --tag performance --status draft` (exit `0`)
+  9. `okfq find handbook --tag performance --status stable` (exit `0`)
+  10. `okfq find handbook --type Guide --status draft` (exit `0`)
+  11. `okfq find handbook --type guide --status draft` (exit `0`)
+- **Gave up:** no.
+- **Observed result:** The executor reported the types with counts `Concept 3`, `Guide 2`, `Reference 1`, `concepts/cache.md` for "tagged performance and not deprecated", and `guides/deploy.md` for "draft Guides", matching the expected answers; the bundle hashes were unchanged.
+- **Verdict:** achieved, judged from the observed state against the success basis above.
+- **Clock (seconds from the first `okfq` call):** learned 2.9, started 7.0, achieved 12.1 (action 10).
+- **Friction observed:**
+  - "Not deprecated" has no direct filter: `--status` is not repeatable and there is no negation, so `find handbook --tag performance --status draft --status stable` failed with `error: duplicate --status option` (exit `2`) and the executor ran one query per status.
+  - With `--list-types`, the summary `okfq find: 3 results` counts type rows, which the executor first read as three concepts.
 
 ## Judgement
 
@@ -62,4 +87,4 @@ Fourteen of the twenty-three scenarios are checked by `e2e (CI)` integration tes
 
 Nine scenarios descend from `e2e (CI)` to planned `e2e (AI)` because no existing `tests/find_cli.rs` test currently executes their exact input combinations: `positional_bundle_works_before_between_and_after_find_flags` combines `--type` and `--tag` instead of `--tag` alone; `list_types_outputs_sorted_tab_separated_counts_for_docs_and_filtered_sets`, `absent_filter_value_notes_for_type_status_trust_repeated_type_and_absence_when_present`, and `quiet_suppresses_summary_and_absent_filter_notes_while_preserving_results_and_errors` pass a positional `<bundle>` (`docs`) instead of `--bundle <path>` (`existing directory`) for the filtered `--list-types`, absent-value note, excluded-present-value, and `--quiet` scenarios; `format_json_fixture_round_trips_paths_and_list_types_and_emits_structured_errors` passes positional `<bundle>` with `--type Behavior` instead of `--bundle <path>` with `filter arguments` `none`; and `combined_filters_and_repeated_invocation_determinism_leave_bundle_unchanged` repeats combined filters instead of `--tag` alone. None of those existing tests are double-counted on the nine descended rows. Because `okfq find` is a non-interactive CLI command, an independent AI executor can observe all streams, exit status, and bundle fingerprints directly, making `e2e (AI)` the highest remaining reachable e2e method above `e2e (human)` and `unit (CI)` until follow-up `e2e (CI)` tests are added.
 
-The planned persona trial complements these specification checks by testing whether `alice` (`Developer`) can independently discover available types, choose appropriate filters, and recover from absent filter values without being given the scenario's step sequence. Single-operation factor combinations and any unobservable requirements are addressed in `docs/quality-assurance/find.md` and `docs/quality-assurance/okf-v0-3-conformance.md`.
+The recorded persona trial complements these specification checks by testing whether `alice` (`Developer`) can independently discover available types, choose appropriate filters, and recover from absent filter values without being given the scenario's step sequence. Single-operation factor combinations and any unobservable requirements are addressed in `docs/quality-assurance/find.md` and `docs/quality-assurance/okf-v0-3-conformance.md`.

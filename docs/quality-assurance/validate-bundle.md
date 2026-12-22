@@ -1,7 +1,7 @@
 ---
 type: Quality Assurance
 title: Validate an OKF Bundle
-description: Quality assurance for use-cases/validate-bundle.md, pairing ranked specification checks with a planned persona trial for Validate an OKF Bundle.
+description: Quality assurance for use-cases/validate-bundle.md, pairing ranked specification checks with a recorded persona trial for Validate an OKF Bundle.
 tags:
   - okfq
   - quality-assurance
@@ -45,11 +45,35 @@ For every planned `e2e (AI)` check, an executor independent of the implementer r
 
 ### Persona trial
 
-This planned trial evaluates whether the specified persona can reach the goal on their own. The persona chooses the steps without receiving the scenario's step sequence, and the trial is not counted as a ranked specification check.
+This trial evaluates whether the specified persona can reach the goal on their own. The persona chooses the steps without receiving the scenario's step sequence, and the trial is not counted as a ranked specification check.
 
-| Persona               | Goal                                                                                                                                                                                                                         | Status  | Success basis                                                                                                                                                                                                                                                                                 |
-| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `alice` (`Developer`) | Validate an OKF bundle for OKF v0.3 conformance and optional `.schema/` frontmatter validation using `okfq`, distinguish errors from warnings, and decide whether to treat warnings as failing without modifying the bundle. | planned | Given only a prepared OKF bundle with conformance errors, warnings, and `.schema/` schemas and the goal (without command scripts or flag names), `alice` independently validates the bundle, distinguishes errors from warnings, enforces a warning-free check, and leaves the bundle intact. |
+| Persona               | Goal                                                                                                                                                                                                                         | Status   | Success basis                                                                                                                                                                                                                                                                                 |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `alice` (`Developer`) | Validate an OKF bundle for OKF v0.3 conformance and optional `.schema/` frontmatter validation using `okfq`, distinguish errors from warnings, and decide whether to treat warnings as failing without modifying the bundle. | achieved | Given only a prepared OKF bundle with conformance errors, warnings, and `.schema/` schemas and the goal (without command scripts or flag names), `alice` independently validates the bundle, distinguishes errors from warnings, enforces a warning-free check, and leaves the bundle intact. |
+
+#### Trial record: v0.1.1, 2026-12-22
+
+- **Executor:** an AI agent role-playing `alice` (`Developer`), independent of the implementer, given only the persona, the goal and the starting state, never the scenario steps, command scripts or flag names. It stands in for a human `Developer`, so its clock readings are not human costs and support no cost or reversal claim.
+- **Implementation:** the `v0.1.1` `aarch64-darwin` release binary.
+- **Starting state:** a formatted bundle with a frontmatter block in subdirectory `concepts/index.md`, a duplicated `title` key in `concepts/release.md`, an unknown status `wip` in `guides/deploy.md`, and `.schema/Guide.json` (`x-okf-type: Guide`) requiring `owner`, which both Guides lack.
+- **Actions chosen, in order** (recorded by a logging wrapper around `okfq`):
+  1. `okfq --help` (exit `0`)
+  2. `okfq help validate` (exit `0`)
+  3. `okfq validate handbook` (exit `1`)
+  4. `okfq validate --strict handbook` (exit `1`)
+  5. `okfq validate --format json handbook` (exit `1`)
+  6. `okfq validate --strict --format json handbook` (exit `1`)
+  7. `okfq validate handbook/guides` (exit `0`)
+  8. `okfq validate --strict handbook/guides` (exit `1`)
+  9. `okfq validate handbook/reference` (exit `0`)
+  10. `okfq validate --strict handbook/reference` (exit `0`)
+- **Gave up:** no.
+- **Observed result:** `validate handbook` exited `1` with four errors (subdirectory `index.md` frontmatter, duplicate key, two schema violations) and one warning (`wip`), which the executor classified correctly. To show `--strict` failing on warnings alone without editing the bundle, the executor validated `handbook/guides` (exit `0`, one warning) and the same with `--strict` (exit `1`). The bundle hashes were unchanged.
+- **Verdict:** achieved, judged from the observed state against the success basis above.
+- **Clock (seconds from the first `okfq` call):** learned 2.7, started 5.2, achieved 18.0 (action 8).
+- **Friction observed:**
+  - `okfq help validate` never mentions JSON Schema or `.schema/`; the executor expected a schema flag and learned of automatic `.schema/` matching only from the output.
+  - `validate handbook/guides` accepted a directory without a root `index.md` as the bundle root and silently dropped the root `.schema/` rules, so a mistaken root can yield a falsely clean schema result.
 
 ## Judgement
 
@@ -57,4 +81,4 @@ Fifteen of the eighteen scenarios are checked by `e2e (CI)` integration tests in
 
 Three scenarios descend from `e2e (CI)` to planned `e2e (AI)` because no existing `tests/validate_cli.rs` test currently executes their exact input combinations: `strict_fails_on_warnings_only_passes_on_clean_and_quiet_suppresses_summary_only` passes a positional `<bundle>` (and mixes `non-concept .md file` with `unknown vocabulary value`) instead of `--bundle <path>` (`existing directory`) with `non-concept .md file` for `--strict` and `--strict --quiet`; and `format_json_fixture_round_trips_counts_and_emits_structured_errors` passes a positional `<bundle>` and `--quiet` on its `conformance error and warning` fixture instead of `--bundle <path>` with `validate options` `default` (without `--quiet`). None of those existing tests are double-counted on the three descended rows. The three combinations are rows 36, 41 and 45 under `## Uncovered` of [validate.md](validate.md), which records them as gaps in `tests/validate_cli.rs` under the behaviour-design policy; the planned `e2e (AI)` rows here and those rows are the same gaps, and one follow-up `e2e (CI)` test closes both (see [index.md](index.md)). Because `okfq validate` is a non-interactive CLI command, an independent AI executor can observe exit status, both streams, and bundle state directly, making `e2e (AI)` the highest remaining reachable e2e method above `e2e (human)` and `unit (CI)` until follow-up `e2e (CI)` tests are added.
 
-The planned persona trial complements these specification checks by testing whether `alice` (`Developer`) can validate a bundle, interpret conformance and schema diagnostics, and enforce warning-free validation without being handed the scenario's step sequence. Single-operation factor combinations and any unobservable requirements are addressed in `docs/quality-assurance/validate.md` and `docs/quality-assurance/okf-v0-3-conformance.md`.
+The recorded persona trial complements these specification checks by testing whether `alice` (`Developer`) can validate a bundle, interpret conformance and schema diagnostics, and enforce warning-free validation without being handed the scenario's step sequence. Single-operation factor combinations and any unobservable requirements are addressed in `docs/quality-assurance/validate.md` and `docs/quality-assurance/okf-v0-3-conformance.md`.

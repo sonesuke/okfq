@@ -1,7 +1,7 @@
 ---
 type: Quality Assurance
 title: Show a Table of Contents for an OKF Bundle
-description: Quality assurance for use-cases/show-toc.md, pairing ranked specification checks with a planned persona trial for Show a Table of Contents for an OKF Bundle.
+description: Quality assurance for use-cases/show-toc.md, pairing ranked specification checks with a recorded persona trial for Show a Table of Contents for an OKF Bundle.
 tags:
   - okfq
   - quality-assurance
@@ -42,11 +42,30 @@ For the planned `e2e (AI)` check, an executor independent of the implementer run
 
 ### Persona trial
 
-This planned trial evaluates whether the specified persona can reach the goal on their own. The persona chooses the steps without receiving the scenario's step sequence, and the trial is not counted as a ranked specification check.
+This trial evaluates whether the specified persona can reach the goal on their own. The persona chooses the steps without receiving the scenario's step sequence, and the trial is not counted as a ranked specification check.
 
-| Persona               | Goal                                                                                                                                           | Status  | Success basis                                                                                                                                                                                                                                                    |
-| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `alice` (`Developer`) | Inspect the structure of an OKF bundle and a specific subdirectory down to a chosen expansion depth using `okfq` without modifying the bundle. | planned | Given only a prepared nested OKF bundle and the goal (without command scripts or flag names), `alice` independently generates a full overview, narrows it to a subdirectory at a chosen depth, accurately describes the hierarchy, and leaves the bundle intact. |
+| Persona               | Goal                                                                                                                                           | Status   | Success basis                                                                                                                                                                                                                                                    |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `alice` (`Developer`) | Inspect the structure of an OKF bundle and a specific subdirectory down to a chosen expansion depth using `okfq` without modifying the bundle. | achieved | Given only a prepared nested OKF bundle and the goal (without command scripts or flag names), `alice` independently generates a full overview, narrows it to a subdirectory at a chosen depth, accurately describes the hierarchy, and leaves the bundle intact. |
+
+#### Trial record: v0.1.1, 2026-12-22
+
+- **Executor:** an AI agent role-playing `alice` (`Developer`), independent of the implementer, given only the persona, the goal and the starting state, never the scenario steps, command scripts or flag names. It stands in for a human `Developer`, so its clock readings are not human costs and support no cost or reversal claim.
+- **Implementation:** the `v0.1.1` `aarch64-darwin` release binary.
+- **Starting state:** a formatted six-concept bundle with three top-level sections and one nested subsection `reference/cli/`.
+- **Actions chosen, in order** (recorded by a logging wrapper around `okfq`):
+  1. `okfq --help` (exit `0`)
+  2. `okfq help toc` (exit `0`)
+  3. `okfq toc --bundle handbook` (exit `0`)
+  4. `okfq toc --bundle handbook reference --depth 0` (exit `0`)
+  5. `okfq toc --bundle handbook reference --depth 0 --format json` (exit `0`)
+- **Gave up:** no.
+- **Observed result:** `toc --bundle handbook` printed the full hierarchy and `toc --bundle handbook reference --depth 0` printed only `- cli/`; the executor's described hierarchy matched the expected output, and the bundle hashes were unchanged.
+- **Verdict:** achieved, judged from the observed state against the success basis above.
+- **Clock (seconds from the first `okfq` call):** learned 3.0, started 6.7, achieved 6.9 (action 4).
+- **Friction observed:**
+  - The positional argument of `toc` is the subdirectory, not the bundle, unlike `find`, `search`, `index`, `validate`, `deadlinks` and `format`; the executor avoided `okfq toc handbook` only because the help warns about it.
+  - At `--depth 0` the summary `okfq toc: 1 concepts` counts a concept inside the unexpanded `cli/` while showing no concept.
 
 ## Judgement
 
@@ -54,4 +73,4 @@ Fourteen of the fifteen scenarios are checked by `e2e (CI)` integration tests in
 
 One scenario descends from `e2e (CI)` to planned `e2e (AI)`: `quiet_suppresses_stderr_summary_and_counts_all_concepts_under_target_dir` runs `okfq toc --quiet --bundle docs behaviors` with `<subdir>` set to `behaviors` rather than `<subdir>` `omitted`. That existing test is not double-counted on the descended row. Because `okfq toc` is a non-interactive CLI command, an independent AI executor can run `okfq toc --bundle <bundle> --quiet` with `<subdir>` omitted and compare both streams directly, making `e2e (AI)` the highest remaining reachable e2e method above `e2e (human)` and `unit (CI)` until a follow-up `e2e (CI)` test is added.
 
-The planned persona trial complements these specification checks by testing whether `alice` (`Developer`) can explore a nested bundle's structure and adjust subdirectory scope and depth without being handed the scenario's step sequence. Single-operation factor combinations and any unobservable requirements are addressed in `docs/quality-assurance/toc.md` and `docs/quality-assurance/okf-v0-3-conformance.md`.
+The recorded persona trial complements these specification checks by testing whether `alice` (`Developer`) can explore a nested bundle's structure and adjust subdirectory scope and depth without being handed the scenario's step sequence. Single-operation factor combinations and any unobservable requirements are addressed in `docs/quality-assurance/toc.md` and `docs/quality-assurance/okf-v0-3-conformance.md`.
