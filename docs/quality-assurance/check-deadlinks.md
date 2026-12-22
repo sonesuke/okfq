@@ -1,7 +1,7 @@
 ---
 type: Quality Assurance
 title: Check an OKF Bundle for Broken Links
-description: Quality assurance for use-cases/check-deadlinks.md, pairing ranked specification checks with a planned persona trial for Check an OKF Bundle for Broken Links.
+description: Quality assurance for use-cases/check-deadlinks.md, pairing ranked specification checks with a recorded persona trial for Check an OKF Bundle for Broken Links.
 tags:
   - okfq
   - quality-assurance
@@ -42,11 +42,29 @@ For both planned `e2e (AI)` checks, prepare a temporary bundle containing a conc
 
 ### Persona trial
 
-This planned trial evaluates whether the specified persona can reach the goal on their own. The persona chooses the steps without receiving the scenario's step sequence, and the trial is not counted as a ranked specification check.
+This trial evaluates whether the specified persona can reach the goal on their own. The persona chooses the steps without receiving the scenario's step sequence, and the trial is not counted as a ranked specification check.
 
-| Persona               | Goal                                                                                                                                                                   | Status  | Success basis                                                                                                                                                                                                                                          |
-| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `alice` (`Developer`) | Check an OKF bundle for broken in-bundle Markdown links and OKF path fields using `okfq` and identify which in-bundle targets are broken without modifying the bundle. | planned | Given only a prepared OKF bundle containing valid, external, and broken references and the goal (without command scripts or flag names), `alice` independently invokes `okfq`, identifies every broken in-bundle target, and leaves the bundle intact. |
+| Persona               | Goal                                                                                                                                                                   | Status   | Success basis                                                                                                                                                                                                                                          |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `alice` (`Developer`) | Check an OKF bundle for broken in-bundle Markdown links and OKF path fields using `okfq` and identify which in-bundle targets are broken without modifying the bundle. | achieved | Given only a prepared OKF bundle containing valid, external, and broken references and the goal (without command scripts or flag names), `alice` independently invokes `okfq`, identifies every broken in-bundle target, and leaves the bundle intact. |
+
+#### Trial record: v0.1.1, 2026-12-22
+
+- **Executor:** an AI agent role-playing `alice` (`Developer`), independent of the implementer, given only the persona, the goal and the starting state, never the scenario steps, command scripts or flag names. It stands in for a human `Developer`, so its clock readings are not human costs and support no cost or reversal claim.
+- **Implementation:** the `v0.1.1` `aarch64-darwin` release binary.
+- **Starting state:** a formatted, conformant copy of a six-concept bundle with three planted broken references: a body link to the missing `../concepts/troubleshooting.md` in `guides/setup.md`, a case-mismatched body link `Cache.md` in `concepts/search-index.md`, and a `sources[].resource` path field `/concepts/rollback.md` in `guides/deploy.md`, plus one external `https://` link and valid root-relative and directory links.
+- **Actions chosen, in order** (recorded by a logging wrapper around `okfq`; arguments in POSIX shell quoting, so each quoted string is one argument):
+  1. `okfq --help` (exit `0`)
+  2. `okfq help deadlinks` (exit `0`)
+  3. `okfq deadlinks handbook` (exit `1`)
+  4. `okfq deadlinks handbook --format json --quiet` (exit `1`)
+- **Gave up:** no.
+- **Observed result:** `okfq deadlinks handbook` exited `1` and listed exactly the three planted references with file, line, kind and target; the external link was excluded. The executor's report named all three, and the bundle hashes were unchanged.
+- **Verdict:** achieved, judged from the observed state against the success basis above.
+- **Clock (seconds from the first `okfq` call):** learned 3.4, started 6.6, achieved 6.7 (action 3).
+- **Friction observed:**
+  - The summary `6 concepts` silently excludes the five reserved `index.md` files; the executor briefly suspected skipped files.
+  - The `Cache.md` finding gives no hint that the cause is a case mismatch, although the file opens on the case-insensitive macOS filesystem.
 
 ## Judgement
 
@@ -54,4 +72,4 @@ Thirteen of the fifteen scenarios are checked by `e2e (CI)` integration tests in
 
 Two scenarios descend from `e2e (CI)` to planned `e2e (AI)` because no existing `tests/deadlinks_cli.rs` test currently executes those exact input combinations: `quiet_suppresses_stderr_summary_preserves_findings_and_errors_and_rejects_invalid_flags` passes a positional `<bundle>` instead of `--bundle <path>` (`existing directory`), and `format_json_fixture_round_trips_counts_and_emits_structured_errors` passes a positional `<bundle>` against a fixture mixing a broken Markdown link with a broken OKF `resource` field instead of `--bundle <path>` with `broken Markdown link target`. Neither existing test is double-counted on those rows. Because `okfq deadlinks` is a non-interactive CLI command whose outputs and filesystem state are directly observable by an independent AI executor, `e2e (AI)` is the highest remaining reachable e2e method and avoids descending to `e2e (human)` or `unit (CI)` while remaining planned until executed or replaced by `e2e (CI)` tests.
 
-The planned persona trial complements these specification checks by testing whether `alice` (`Developer`) can discover how to run `okfq` and interpret broken-link output without being handed the scenario's step sequence. Single-operation factor combinations and any unobservable requirements are addressed in `docs/quality-assurance/deadlinks.md` and `docs/quality-assurance/okf-v0-3-conformance.md`.
+The recorded persona trial complements these specification checks by testing whether `alice` (`Developer`) can discover how to run `okfq` and interpret broken-link output without being handed the scenario's step sequence. Single-operation factor combinations and any unobservable requirements are addressed in `docs/quality-assurance/deadlinks.md` and `docs/quality-assurance/okf-v0-3-conformance.md`.

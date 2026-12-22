@@ -1,7 +1,7 @@
 ---
 type: Quality Assurance
 title: Show CLI Help for okfq
-description: Quality assurance for use-cases/show-help.md, pairing ranked specification checks with a planned persona trial for Show CLI Help for okfq.
+description: Quality assurance for use-cases/show-help.md, pairing ranked specification checks with a recorded persona trial for Show CLI Help for okfq.
 tags:
   - okfq
   - quality-assurance
@@ -40,11 +40,27 @@ Each row covers one scenario as a whole against its starting state, steps, and e
 
 ### Persona trial
 
-This planned trial evaluates whether the specified persona can reach the goal on their own. The persona chooses the steps without receiving the scenario's step sequence, and the trial is not counted as a ranked specification check.
+This trial evaluates whether the specified persona can reach the goal on their own. The persona chooses the steps without receiving the scenario's step sequence, and the trial is not counted as a ranked specification check.
 
-| Persona               | Goal                                                                                                                                                | Status  | Success basis                                                                                                                                                                                                                                     |
-| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `alice` (`Developer`) | Discover available `okfq` subcommands, options, defaults, exit statuses, and usage examples directly from the CLI without accessing the filesystem. | planned | Given only an installed `okfq` binary in a shell and the goal (without command scripts or flag names), `alice` independently discovers the subcommand list and a subcommand's options, defaults, and exit statuses solely from `okfq` CLI output. |
+| Persona               | Goal                                                                                                                                                | Status   | Success basis                                                                                                                                                                                                                                     |
+| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `alice` (`Developer`) | Discover available `okfq` subcommands, options, defaults, exit statuses, and usage examples directly from the CLI without accessing the filesystem. | achieved | Given only an installed `okfq` binary in a shell and the goal (without command scripts or flag names), `alice` independently discovers the subcommand list and a subcommand's options, defaults, and exit statuses solely from `okfq` CLI output. |
+
+#### Trial record: v0.1.1, 2026-12-22
+
+- **Executor:** an AI agent role-playing `alice` (`Developer`), independent of the implementer, given only the persona, the goal and the starting state, never the scenario steps, command scripts or flag names. It stands in for a human `Developer`, so its clock readings are not human costs and support no cost or reversal claim.
+- **Implementation:** the `v0.1.1` `aarch64-darwin` release binary.
+- **Starting state:** the installed `okfq` binary in a shell, with no bundle and no file access allowed.
+- **Actions chosen, in order** (recorded by a logging wrapper around `okfq`; arguments in POSIX shell quoting, so each quoted string is one argument):
+  1. `okfq --help` (exit `0`)
+  2. `okfq deadlinks --help` (exit `0`)
+  3. `okfq help deadlinks` (exit `0`)
+- **Gave up:** no.
+- **Observed result:** From `okfq --help` and `okfq deadlinks --help` the executor reported all ten subcommands, every `deadlinks` option with its default, and exit statuses `0`, `1` and `2` with their meanings, matching the binary's help; no file was read.
+- **Verdict:** achieved, judged from the observed state against the success basis above.
+- **Clock (seconds from the first `okfq` call):** learned 0.0, started 0.0, achieved 3.5 (action 2).
+- **Friction observed:**
+  - The executor briefly considered `links` as the broken-link checker before the one-line descriptions settled it on `deadlinks`.
 
 ## Judgement
 
@@ -52,4 +68,4 @@ All fifteen scenarios are checked at the top ranked method, `e2e (CI)`, by integ
 
 On Unix (including the Linux CI target), `help_succeeds_and_matches_existing_directory_under_unresolvable_cwd` checks `okfq -h`, `okfq find -h`, and bare `okfq` in removed and inaccessible working directories against an existing-directory baseline whose exact `exit status` and streams are established by `global_help_forms_emit_identical_stdout_exit_0_and_empty_stderr`, `subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands`, and `bare_okfq_exits_2_with_exact_two_line_usage_diagnostic`; non-Unix hosts do not execute that `#[cfg(unix)]` test. For the two-step repeatability scenario (`alice` then `bob`), `repeated_invocations_produce_byte_for_byte_identical_output` invokes `okfq help` twice and compares all three outputs byte for byte.
 
-The planned persona trial complements these specification checks by testing whether `alice` (`Developer`) can actually find subcommand usage, defaults, and exit statuses from the CLI output without being handed the scenario's step sequence. Single-operation factor combinations and any unobservable requirements are addressed in `docs/quality-assurance/help.md`.
+The recorded persona trial complements these specification checks by testing whether `alice` (`Developer`) can actually find subcommand usage, defaults, and exit statuses from the CLI output without being handed the scenario's step sequence. Single-operation factor combinations and any unobservable requirements are addressed in `docs/quality-assurance/help.md`.

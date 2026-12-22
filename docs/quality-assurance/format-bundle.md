@@ -1,7 +1,7 @@
 ---
 type: Quality Assurance
 title: Format an OKF Bundle
-description: Quality assurance for use-cases/format-bundle.md, pairing ranked specification checks with a planned persona trial for Format an OKF Bundle.
+description: Quality assurance for use-cases/format-bundle.md, pairing ranked specification checks with a recorded persona trial for Format an OKF Bundle.
 tags:
   - okfq
   - quality-assurance
@@ -47,11 +47,32 @@ For every planned `e2e (AI)` check, an executor independent of the implementer r
 
 ### Persona trial
 
-This planned trial evaluates whether the specified persona can reach the goal on their own. The persona chooses the steps without receiving the scenario's step sequence, and the trial is not counted as a ranked specification check.
+This trial evaluates whether the specified persona can reach the goal on their own. The persona chooses the steps without receiving the scenario's step sequence, and the trial is not counted as a ranked specification check.
 
-| Persona               | Goal                                                                                                                                                              | Status  | Success basis                                                                                                                                                                                                                                              |
-| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `alice` (`Developer`) | Check whether an OKF bundle needs formatting without changing files, then format a valid unformatted OKF bundle in place and confirm it stays clean using `okfq`. | planned | Given only a prepared OKF bundle with unformatted frontmatter and tables and the goal (without command scripts or flag names), `alice` independently inspects formatting read-only, formats the bundle in place, and confirms no files remain unformatted. |
+| Persona               | Goal                                                                                                                                                              | Status   | Success basis                                                                                                                                                                                                                                              |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `alice` (`Developer`) | Check whether an OKF bundle needs formatting without changing files, then format a valid unformatted OKF bundle in place and confirm it stays clean using `okfq`. | achieved | Given only a prepared OKF bundle with unformatted frontmatter and tables and the goal (without command scripts or flag names), `alice` independently inspects formatting read-only, formats the bundle in place, and confirms no files remain unformatted. |
+
+#### Trial record: v0.1.1, 2026-12-22
+
+- **Executor:** an AI agent role-playing `alice` (`Developer`), independent of the implementer, given only the persona, the goal and the starting state, never the scenario steps, command scripts or flag names. It stands in for a human `Developer`, so its clock readings are not human costs and support no cost or reversal claim.
+- **Implementation:** the `v0.1.1` `aarch64-darwin` release binary.
+- **Starting state:** an unformatted copy of the six-concept bundle (flow-style `tags` sequences in six concepts and an unaligned GFM table in `reference/cli/flags.md`).
+- **Actions chosen, in order** (recorded by a logging wrapper around `okfq`; arguments in POSIX shell quoting, so each quoted string is one argument):
+  1. `okfq --help` (exit `0`)
+  2. `okfq format --help` (exit `0`)
+  3. `okfq format --check handbook` (exit `1`)
+  4. `okfq format --check --format json handbook` (exit `1`)
+  5. `okfq format handbook` (exit `0`)
+  6. `okfq format --check handbook` (exit `0`)
+- **Gave up:** no.
+- **Observed result:** `format --check` exited `1` listing the six files without changing them; `format` rewrote exactly those six files (the table aligned, content otherwise identical to the reference formatting) and the final `format --check` exited `0` with `0 need formatting`. `validate` and `deadlinks` stayed clean afterwards.
+- **Verdict:** achieved, judged from the observed state against the success basis above.
+- **Clock (seconds from the first `okfq` call):** learned 4.4, started 7.9, achieved 16.5 (action 6).
+- **Friction observed:**
+  - In `--check` mode the summary `5 formatted, 6 need formatting` uses "formatted" for "already formatted", which the executor first read as files having been changed.
+  - The reason `frontmatter normalization` does not say what changes; the executor needed `--format json` and the file to see it meant flow-to-block sequences.
+  - Deviation: the executor briefly wrote and removed a checksum file just outside the workspace; it did not touch the bundle.
 
 ## Judgement
 
@@ -61,4 +82,4 @@ Five scenarios descend from `e2e (CI)` to planned `e2e (AI)` because no existing
 
 Because `write` mode modifies bundle files in place—making all-or-nothing rejection of invalid YAML and partial-write reporting irreversible once released—every mutating scenario remains at e2e (`e2e (CI)` or planned `e2e (AI)`) rather than descending to `unit (CI)`. An independent AI executor can run the real `okfq format` binary and compare file contents before and after, making `e2e (AI)` the highest remaining reachable e2e method until follow-up `e2e (CI)` tests are added.
 
-The planned persona trial complements these specification checks by testing whether `alice` (`Developer`) can safely check formatting read-only and apply in-place formatting without being handed the scenario's step sequence. Single-operation factor combinations and any unobservable requirements are addressed in `docs/quality-assurance/format.md` and `docs/quality-assurance/okf-v0-3-conformance.md`.
+The recorded persona trial complements these specification checks by testing whether `alice` (`Developer`) can safely check formatting read-only and apply in-place formatting without being handed the scenario's step sequence. Single-operation factor combinations and any unobservable requirements are addressed in `docs/quality-assurance/format.md` and `docs/quality-assurance/okf-v0-3-conformance.md`.

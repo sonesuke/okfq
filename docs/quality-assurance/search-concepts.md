@@ -1,7 +1,7 @@
 ---
 type: Quality Assurance
 title: Search Concepts in an OKF Bundle
-description: Quality assurance for use-cases/search-concepts.md, pairing ranked specification checks with a planned persona trial for Search Concepts in an OKF Bundle.
+description: Quality assurance for use-cases/search-concepts.md, pairing ranked specification checks with a recorded persona trial for Search Concepts in an OKF Bundle.
 tags:
   - okfq
   - quality-assurance
@@ -54,11 +54,32 @@ For every planned `e2e (AI)` check, an executor independent of the implementer r
 
 ### Persona trial
 
-This planned trial evaluates whether the specified persona can reach the goal on their own. The persona chooses the steps without receiving the scenario's step sequence, and the trial is not counted as a ranked specification check.
+This trial evaluates whether the specified persona can reach the goal on their own. The persona chooses the steps without receiving the scenario's step sequence, and the trial is not counted as a ranked specification check.
 
-| Persona               | Goal                                                                                                                                                                           | Status  | Success basis                                                                                                                                                                                                                                                |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `alice` (`Developer`) | Search an OKF bundle in Japanese and English with `okfq`, read ranked results and snippets, and inspect why a query matched or returned zero hits without altering the bundle. | planned | Given only a prepared bilingual OKF bundle, an isolated cache, and the goal (without command scripts or flag names), `alice` independently searches the bundle, identifies top-ranked concepts, diagnoses a zero-hit query, and leaves the bundle unchanged. |
+| Persona               | Goal                                                                                                                                                                           | Status   | Success basis                                                                                                                                                                                                                                                |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `alice` (`Developer`) | Search an OKF bundle in Japanese and English with `okfq`, read ranked results and snippets, and inspect why a query matched or returned zero hits without altering the bundle. | achieved | Given only a prepared bilingual OKF bundle, an isolated cache, and the goal (without command scripts or flag names), `alice` independently searches the bundle, identifies top-ranked concepts, diagnoses a zero-hit query, and leaves the bundle unchanged. |
+
+#### Trial record: v0.1.1, 2026-12-22
+
+- **Executor:** an AI agent role-playing `alice` (`Developer`), independent of the implementer, given only the persona, the goal and the starting state, never the scenario steps, command scripts or flag names. It stands in for a human `Developer`, so its clock readings are not human costs and support no cost or reversal claim.
+- **Implementation:** the `v0.1.1` `aarch64-darwin` release binary.
+- **Starting state:** a formatted bilingual six-concept bundle (one concept written in Japanese) with an isolated, empty cache.
+- **Actions chosen, in order** (recorded by a logging wrapper around `okfq`; arguments in POSIX shell quoting, so each quoted string is one argument):
+  1. `okfq --help` (exit `0`)
+  2. `okfq help search` (exit `0`)
+  3. `okfq search handbook 全文検索` (exit `0`)
+  4. `okfq search handbook 'compiled artifacts'` (exit `0`)
+  5. `okfq search --explain handbook kubernetes` (exit `0`)
+  6. `okfq search --explain handbook 全文検索` (exit `0`)
+  7. `okfq search --explain handbook 'compiled artifacts'` (exit `0`)
+- **Gave up:** no.
+- **Observed result:** `search handbook 全文検索` ranked `concepts/search-index.md` first, `search handbook "compiled artifacts"` ranked `concepts/cache.md` first, and `search --explain handbook kubernetes` showed the Japanese token `kubernetes` and English stem `kubernet` with zero hits each, which the executor used to conclude the term is absent. All matched the expected results; the bundle hashes were unchanged.
+- **Verdict:** achieved, judged from the observed state against the success basis above.
+- **Clock (seconds from the first `okfq` call):** learned 2.8, started 6.0, achieved 6.5 (action 5).
+- **Friction observed:**
+  - `--explain` showed the Japanese query 全文検索 tokenized as `全文|検|索`, so only `全文` matched and 検索, which the document contains, was not matched or highlighted. The top result was still correct, but a Japanese query can quietly reduce to one fragment.
+  - The English analyzer emits the unsplit Japanese string as a token that never matches, which reads as noise in `--explain`.
 
 ## Judgement
 
@@ -66,4 +87,4 @@ Seventeen of the twenty-seven scenarios are checked by `e2e (CI)` integration te
 
 Ten scenarios descend from `e2e (CI)` to planned `e2e (AI)` because no existing `tests/search_cli.rs` test currently asserts their exact input and output combinations: `search_explain_outputs_tokenization_and_hit_counts_respects_quiet_and_rejected_elsewhere` uses a Japanese query for first-search `--explain` and `--quiet --explain`, uses an English query for `--format json --explain`, and runs invalid `--explain` with omitted `--bundle` instead of `--bundle <path>`; `modified_bundle_rebuilds_automatically_while_no_index_rejects_stale_and_unchanged_never_rewrites` uses omitted `--bundle` for zero-match stale rebuild and positional `<bundle>` for `--quiet` stale rebuild instead of `--bundle <path>`; `snippets_enforce_120_uax11_columns_elisions_and_title_only_description_title_fallbacks` and `text_markers_bracket_escaping_zero_width_120_col_truncation_and_json_matches_offsets` do not assert `summary line` on `standard error` for the title-only match and up-to-date Japanese JSON scenarios; `format_json_fixture_colon_escaping_auto_index_states_no_index_and_structured_errors` uses positional `<bundle>` and an English query for first-search JSON; and `japanese_english_stemming_mixed_language_option_ordering_and_double_dash_queries` passes `--limit 2` rather than `default` options for the omitted-`--bundle` mixed-language query. None of those existing tests are double-counted on the ten descended rows. Because `okfq search` is a non-interactive CLI command, an independent AI executor can observe both streams, exit status, and index timestamps directly, making `e2e (AI)` the highest remaining reachable e2e method until follow-up `e2e (CI)` tests are added.
 
-The planned persona trial complements these specification checks by testing whether `alice` (`Developer`) can run bilingual full-text queries and diagnose tokenization and hit counts without being handed the scenario's step sequence. Single-operation factor combinations and any unobservable requirements are addressed in `docs/quality-assurance/search.md` and `docs/quality-assurance/okf-v0-3-conformance.md`.
+The recorded persona trial complements these specification checks by testing whether `alice` (`Developer`) can run bilingual full-text queries and diagnose tokenization and hit counts without being handed the scenario's step sequence. Single-operation factor combinations and any unobservable requirements are addressed in `docs/quality-assurance/search.md` and `docs/quality-assurance/okf-v0-3-conformance.md`.
