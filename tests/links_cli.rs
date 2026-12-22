@@ -2243,8 +2243,17 @@ fn format_json_fixture_round_trips_counts_and_emits_structured_errors() {
     assert!(!results.is_empty());
     for (item, expected_path) in results.iter().zip(text_lines.iter()) {
         let obj = item.as_object().expect("result object");
-        assert_eq!(obj.len(), 1);
+        assert_eq!(obj.len(), 4);
         assert_eq!(obj["path"], *expected_path);
+        assert_eq!(obj["hops"], 1);
+        let expected_dir = if *expected_path == "quality-assurance/validate-bundle.md" {
+            "in"
+        } else {
+            "out"
+        };
+        assert_eq!(obj["direction"], expected_dir);
+        assert_eq!(obj["kind"], "link");
+        assert!(obj.get("field").is_none());
     }
 
     // 2. Zero results + `--quiet`: empty results array, empty stderr.
@@ -2337,4 +2346,388 @@ fn format_json_fixture_round_trips_counts_and_emits_structured_errors() {
     );
     assert_operational_error(&bad_fmt, &["invalid --format value 'yaml'", "okfq help"]);
     assert_eq!(bad_fmt.stderr.lines().count(), 2);
+}
+
+#[test]
+fn format_json_reports_hops_direction_edge_kind_path_fields_and_shortest_edge_ties() {
+    let parse_json_report = |output: &CliOutput, canonical_bundle: &Path| -> serde_json::Value {
+        assert_eq!(
+            output.code,
+            Some(0),
+            "expected exit 0; stdout={:?}, stderr={:?}",
+            output.stdout,
+            output.stderr
+        );
+        assert!(output.stdout.ends_with('\n') && !output.stdout.contains('\r'));
+        assert_eq!(output.stdout.lines().count(), 1);
+        let val: serde_json::Value =
+            serde_json::from_str(&output.stdout).expect("valid links JSON report");
+        assert_eq!(val.as_object().expect("top-level object").len(), 5);
+        assert_eq!(val["schema"], 1);
+        assert_eq!(val["command"], "links");
+        assert_eq!(val["bundle"], canonical_bundle.to_string_lossy().as_ref());
+        assert_eq!(val["status"], "ok");
+        val
+    };
+
+    // 1. `isolated concept` with `concept file path` + `default` + `--format json` (Row 58).
+    {
+        let temp = TempDir::new("links-json-isolated");
+        let bundle_dir = temp.child("docs");
+        write_file(
+            &bundle_dir.join("use-cases/check-deadlinks.md"),
+            concept_doc("# Isolated"),
+        );
+        write_file(
+            &bundle_dir.join("other/unconnected.md"),
+            concept_doc("# Unconnected"),
+        );
+        let canonical = std::fs::canonicalize(&bundle_dir).expect("canonicalize isolated");
+
+        let out = assert_explicit_matches_omitted(
+            &bundle_dir,
+            "use-cases/check-deadlinks.md",
+            &["--format", "json"],
+        );
+        assert_eq!(out.stderr, "okfq links: 0 results\n");
+        let val = parse_json_report(&out, &canonical);
+        assert_eq!(val["results"], serde_json::json!([]));
+    }
+
+    // 2. `adjacent concepts` with `concept file path` + `default` (Row 57) and `--quiet` (Row 59)
+    //    under `--format json`.
+    {
+        let temp = TempDir::new("links-json-adjacent");
+        let bundle_dir = temp.child("docs");
+        write_file(
+            &bundle_dir.join("use-cases/check-deadlinks.md"),
+            concept_with_fm(
+                "resource: /targets/out-path.md",
+                "See [out link](../targets/out-link.md#sec).",
+            ),
+        );
+        write_file(
+            &bundle_dir.join("targets/out-link.md"),
+            concept_doc("# Out Link"),
+        );
+        write_file(
+            &bundle_dir.join("targets/out-path.md"),
+            concept_doc("# Out Path"),
+        );
+        write_file(
+            &bundle_dir.join("callers/in-link.md"),
+            concept_doc("Calls [check](../use-cases/check-deadlinks.md)."),
+        );
+        write_file(
+            &bundle_dir.join("callers/in-path.md"),
+            concept_with_fm("superseded_by: /use-cases/check-deadlinks.md", "# In Path"),
+        );
+        let canonical = std::fs::canonicalize(&bundle_dir).expect("canonicalize adjacent");
+
+        let expected_results = serde_json::json!([
+            {
+                "path": "callers/in-link.md",
+                "hops": 1,
+                "direction": "in",
+                "kind": "link"
+            },
+            {
+                "path": "callers/in-path.md",
+                "hops": 1,
+                "direction": "in",
+                "kind": "path-field",
+                "field": "superseded_by"
+            },
+            {
+                "path": "targets/out-link.md",
+                "hops": 1,
+                "direction": "out",
+                "kind": "link"
+            },
+            {
+                "path": "targets/out-path.md",
+                "hops": 1,
+                "direction": "out",
+                "kind": "path-field",
+                "field": "resource"
+            }
+        ]);
+
+        let default_json = assert_explicit_matches_omitted(
+            &bundle_dir,
+            "use-cases/check-deadlinks.md",
+            &["--format", "json"],
+        );
+        assert_eq!(default_json.stderr, "okfq links: 4 results\n");
+        let val = parse_json_report(&default_json, &canonical);
+        assert_eq!(val["results"], expected_results);
+
+        let quiet_json = assert_explicit_matches_omitted(
+            &bundle_dir,
+            "use-cases/check-deadlinks.md",
+            &["--quiet", "--format", "json"],
+        );
+        assert!(quiet_json.stderr.is_empty());
+        assert_eq!(quiet_json.stdout, default_json.stdout);
+    }
+
+    // 3. `multi-hop chain` with `concept file path` + `--depth 2` + `--format json` (Row 60),
+    //    covering 1-hop and 2-hop distances, mixed-direction 2-hop (`n/mixed-in.md`), all six OKF
+    //    path-field names across the chains, and shortest-edge tie-breaking (`n/diamond.md`).
+    {
+        let temp = TempDir::new("links-json-multi-hop");
+        let bundle_dir = temp.child("docs");
+        write_file(
+            &bundle_dir.join("use-cases/check-deadlinks.md"),
+            concept_with_fm("resource: /n/p1.md", "See [l1](../n/l1.md)."),
+        );
+        write_file(
+            &bundle_dir.join("n/l1.md"),
+            concept_doc("See [l2](l2.md) and [diamond](diamond.md)."),
+        );
+        write_file(&bundle_dir.join("n/l2.md"), concept_doc("See [l3](l3.md)."));
+        write_file(&bundle_dir.join("n/l3.md"), concept_doc("# L3"));
+        write_file(
+            &bundle_dir.join("n/p1.md"),
+            concept_with_fm(
+                "sources:\n  - resource: ./p2.md\n  - resource: ./diamond.md",
+                "# P1",
+            ),
+        );
+        write_file(
+            &bundle_dir.join("n/p2.md"),
+            concept_with_fm("superseded_by: /n/p3.md", "# P2"),
+        );
+        write_file(&bundle_dir.join("n/p3.md"), concept_doc("# P3"));
+        write_file(&bundle_dir.join("n/diamond.md"), concept_doc("# Diamond"));
+        write_file(
+            &bundle_dir.join("n/mixed-in.md"),
+            concept_doc("Points to [l1](l1.md)."),
+        );
+        write_file(
+            &bundle_dir.join("n/il1.md"),
+            concept_doc("Backlink to [start](../use-cases/check-deadlinks.md)."),
+        );
+        write_file(
+            &bundle_dir.join("n/il2.md"),
+            concept_doc("Backlink to [il1](il1.md)."),
+        );
+        write_file(
+            &bundle_dir.join("n/ip1.md"),
+            concept_with_fm(
+                "executor:\n  resource: /use-cases/check-deadlinks.md",
+                "# IP1",
+            ),
+        );
+        write_file(
+            &bundle_dir.join("n/ip2.md"),
+            concept_with_fm("attester:\n  resource: /n/ip1.md", "# IP2"),
+        );
+        write_file(
+            &bundle_dir.join("n/ip3.md"),
+            concept_with_fm("computation: ./ip2.md", "# IP3"),
+        );
+        let canonical = std::fs::canonicalize(&bundle_dir).expect("canonicalize multi-hop");
+
+        let d2_json = assert_explicit_matches_omitted(
+            &bundle_dir,
+            "use-cases/check-deadlinks.md",
+            &["--depth", "2", "--format", "json"],
+        );
+        assert_eq!(d2_json.stderr, "okfq links: 10 results\n");
+        let val = parse_json_report(&d2_json, &canonical);
+        assert_eq!(
+            val["results"],
+            serde_json::json!([
+                {
+                    "path": "n/diamond.md",
+                    "hops": 2,
+                    "direction": "out",
+                    "kind": "link"
+                },
+                {
+                    "path": "n/il1.md",
+                    "hops": 1,
+                    "direction": "in",
+                    "kind": "link"
+                },
+                {
+                    "path": "n/il2.md",
+                    "hops": 2,
+                    "direction": "in",
+                    "kind": "link"
+                },
+                {
+                    "path": "n/ip1.md",
+                    "hops": 1,
+                    "direction": "in",
+                    "kind": "path-field",
+                    "field": "executor.resource"
+                },
+                {
+                    "path": "n/ip2.md",
+                    "hops": 2,
+                    "direction": "in",
+                    "kind": "path-field",
+                    "field": "attester.resource"
+                },
+                {
+                    "path": "n/l1.md",
+                    "hops": 1,
+                    "direction": "out",
+                    "kind": "link"
+                },
+                {
+                    "path": "n/l2.md",
+                    "hops": 2,
+                    "direction": "out",
+                    "kind": "link"
+                },
+                {
+                    "path": "n/mixed-in.md",
+                    "hops": 2,
+                    "direction": "in",
+                    "kind": "link"
+                },
+                {
+                    "path": "n/p1.md",
+                    "hops": 1,
+                    "direction": "out",
+                    "kind": "path-field",
+                    "field": "resource"
+                },
+                {
+                    "path": "n/p2.md",
+                    "hops": 2,
+                    "direction": "out",
+                    "kind": "path-field",
+                    "field": "sources[].resource"
+                }
+            ])
+        );
+
+        // With `--edge path-field --depth 3`, `n/diamond.md` is reached via `sources[].resource`,
+        // and 3-hop `n/ip3.md` (`computation`) and `n/p3.md` (`superseded_by`) report `"hops": 3`.
+        let pf_d3_json = assert_explicit_matches_omitted(
+            &bundle_dir,
+            "use-cases/check-deadlinks.md",
+            &["--depth", "3", "--edge", "path-field", "--format", "json"],
+        );
+        assert_eq!(pf_d3_json.stderr, "okfq links: 7 results\n");
+        let pf_val = parse_json_report(&pf_d3_json, &canonical);
+        assert_eq!(
+            pf_val["results"],
+            serde_json::json!([
+                {
+                    "path": "n/diamond.md",
+                    "hops": 2,
+                    "direction": "out",
+                    "kind": "path-field",
+                    "field": "sources[].resource"
+                },
+                {
+                    "path": "n/ip1.md",
+                    "hops": 1,
+                    "direction": "in",
+                    "kind": "path-field",
+                    "field": "executor.resource"
+                },
+                {
+                    "path": "n/ip2.md",
+                    "hops": 2,
+                    "direction": "in",
+                    "kind": "path-field",
+                    "field": "attester.resource"
+                },
+                {
+                    "path": "n/ip3.md",
+                    "hops": 3,
+                    "direction": "in",
+                    "kind": "path-field",
+                    "field": "computation"
+                },
+                {
+                    "path": "n/p1.md",
+                    "hops": 1,
+                    "direction": "out",
+                    "kind": "path-field",
+                    "field": "resource"
+                },
+                {
+                    "path": "n/p2.md",
+                    "hops": 2,
+                    "direction": "out",
+                    "kind": "path-field",
+                    "field": "sources[].resource"
+                },
+                {
+                    "path": "n/p3.md",
+                    "hops": 3,
+                    "direction": "out",
+                    "kind": "path-field",
+                    "field": "superseded_by"
+                }
+            ])
+        );
+    }
+
+    // 4. Bidirectional and multi-edge tie-breaking (`"out"` before `"in"`, `"link"` before
+    //    `"path-field"`, `"field"` ascending by Unicode code point, bare-mapping `sources`).
+    {
+        let temp = TempDir::new("links-json-ties");
+        let bundle_dir = temp.child("docs");
+        write_file(
+            &bundle_dir.join("a.md"),
+            concept_with_fm(
+                "superseded_by: /b.md\nresource: /c.md\nsources:\n  resource: /c.md",
+                "# A",
+            ),
+        );
+        write_file(
+            &bundle_dir.join("b.md"),
+            concept_doc("Incoming link [a](a.md) loses to outgoing path-field under both."),
+        );
+        write_file(&bundle_dir.join("c.md"), concept_doc("# C"));
+        let canonical = std::fs::canonicalize(&bundle_dir).expect("canonicalize ties");
+
+        let both_out = assert_explicit_matches_omitted(&bundle_dir, "a.md", &["--format", "json"]);
+        let both_val = parse_json_report(&both_out, &canonical);
+        assert_eq!(
+            both_val["results"],
+            serde_json::json!([
+                {
+                    "path": "b.md",
+                    "hops": 1,
+                    "direction": "out",
+                    "kind": "path-field",
+                    "field": "superseded_by"
+                },
+                {
+                    "path": "c.md",
+                    "hops": 1,
+                    "direction": "out",
+                    "kind": "path-field",
+                    "field": "resource"
+                }
+            ])
+        );
+
+        let in_only = assert_explicit_matches_omitted(
+            &bundle_dir,
+            "a.md",
+            &["--direction", "in", "--format", "json"],
+        );
+        let in_val = parse_json_report(&in_only, &canonical);
+        assert_eq!(
+            in_val["results"],
+            serde_json::json!([
+                {
+                    "path": "b.md",
+                    "hops": 1,
+                    "direction": "in",
+                    "kind": "link"
+                }
+            ])
+        );
+    }
 }
