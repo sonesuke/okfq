@@ -227,6 +227,17 @@ struct IndexPruneReport<'a> {
 }
 
 #[derive(Serialize)]
+struct IndexRemoveReport<'a> {
+    schema: u32,
+    command: &'static str,
+    bundle: String,
+    status: &'static str,
+    bundle_key: &'a str,
+    index_dir: String,
+    removed: bool,
+}
+
+#[derive(Serialize)]
 struct SearchReport<'a> {
     schema: u32,
     command: &'static str,
@@ -521,6 +532,26 @@ pub(crate) fn serialize_index_prune(report: &PruneReport) -> Result<String, serd
             .iter()
             .map(CachedIndexJsonEntry::from_entry)
             .collect(),
+    };
+    serde_json::to_string(&payload)
+}
+
+/// Serializes `okfq index --remove <bundle> --format json` stdout payload as compact single-line
+/// JSON.
+pub(crate) fn serialize_index_remove(
+    bundle: &Path,
+    bundle_key: &str,
+    index_dir: &Path,
+    removed: bool,
+) -> Result<String, serde_json::Error> {
+    let payload = IndexRemoveReport {
+        schema: JSON_SCHEMA_VERSION,
+        command: "index",
+        bundle: path_to_string(bundle),
+        status: STATUS_OK,
+        bundle_key,
+        index_dir: path_to_string(index_dir),
+        removed,
     };
     serde_json::to_string(&payload)
 }

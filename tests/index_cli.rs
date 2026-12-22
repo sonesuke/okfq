@@ -2645,3 +2645,377 @@ fn older_schema_version_1_index_is_automatically_rebuilt_by_index_and_search() {
             .is_some_and(is_utc_rfc3339_seconds)
     );
 }
+
+#[test]
+fn index_remove_deletes_named_bundle_index_leaves_bundle_and_siblings_untouched_and_handles_absent_json_and_quiet()
+ {
+    let temp = TempDir::new("index-cli-remove");
+    let cache = IsolatedCache::new(&temp);
+    let target_bundle = temp.child("target-bundle");
+    let sibling_bundle = temp.child("sibling-bundle");
+    populate_mixed_bundle(&target_bundle);
+    write_file(
+        &sibling_bundle.join("sib.md"),
+        "---\ntype: Concept\ntitle: Sibling\n---\n\nSibling body.\n",
+    );
+
+    let root_target = BundleRoot::new(&target_bundle).expect("root_target");
+    let root_sibling = BundleRoot::new(&sibling_bundle).expect("root_sibling");
+    let canon_target = root_target.canonical_path().to_string_lossy().into_owned();
+    let canon_sibling = root_sibling.canonical_path().to_string_lossy().into_owned();
+    let key_target = derive_bundle_key(&root_target);
+    let key_sibling = derive_bundle_key(&root_sibling);
+    let target_idx = cache.expected_index_dir(&target_bundle);
+    let sibling_idx = cache.expected_index_dir(&sibling_bundle);
+
+    let target_bundle_fp = fingerprint_tree(&target_bundle);
+    let sibling_bundle_fp = fingerprint_tree(&sibling_bundle);
+
+    // 1. Removing when no cached index exists (empty cache): exit 0, empty stdout, `0 removed`,
+    //    creates no cache directories.
+    let absent_text = run_okfq(
+        [
+            OsStr::new("index"),
+            OsStr::new("--remove"),
+            target_bundle.as_os_str(),
+        ],
+        None,
+        &cache,
+    );
+    assert_eq!(absent_text.code, Some(0));
+    assert!(absent_text.stdout.is_empty());
+    assert_eq!(absent_text.stderr, "okfq index: 0 removed\n");
+    assert!(!cache.app_cache_dir().exists());
+
+    let absent_json = run_okfq(
+        [
+            OsStr::new("index"),
+            OsStr::new("--remove"),
+            target_bundle.as_os_str(),
+            OsStr::new("--format"),
+            OsStr::new("json"),
+        ],
+        None,
+        &cache,
+    );
+    assert_eq!(absent_json.code, Some(0));
+    assert_eq!(absent_json.stderr, "okfq index: 0 removed\n");
+    let absent_val: serde_json::Value =
+        serde_json::from_str(&absent_json.stdout).expect("valid absent remove JSON");
+    assert_eq!(absent_val["schema"], 1);
+    assert_eq!(absent_val["command"], "index");
+    assert_eq!(absent_val["bundle"], canon_target);
+    assert_eq!(absent_val["status"], "ok");
+    assert_eq!(absent_val["bundle_key"], key_target);
+    assert_eq!(absent_val["index_dir"], target_idx.display().to_string());
+    assert_eq!(absent_val["removed"], false);
+    assert!(!cache.app_cache_dir().exists());
+
+    // 2. Build both bundles, then remove only `target_bundle` in text mode.
+    assert_index_built(
+        &run_okfq(
+            [OsStr::new("index"), target_bundle.as_os_str()],
+            None,
+            &cache,
+        ),
+        3,
+        &target_idx,
+    );
+    assert_index_built(
+        &run_okfq(
+            [OsStr::new("index"), sibling_bundle.as_os_str()],
+            None,
+            &cache,
+        ),
+        1,
+        &sibling_idx,
+    );
+    let sibling_idx_fp = fingerprint_tree(&sibling_idx);
+
+    let remove_text = run_okfq(
+        [
+            OsStr::new("index"),
+            OsStr::new("--remove"),
+            target_bundle.as_os_str(),
+        ],
+        None,
+        &cache,
+    );
+    assert_eq!(remove_text.code, Some(0));
+    assert_eq!(
+        remove_text.stdout,
+        format!("removed: {canon_target} ({key_target})\n")
+    );
+    assert_eq!(remove_text.stderr, "okfq index: 1 removed\n");
+    assert!(!target_idx.exists());
+    assert!(sibling_idx.is_dir());
+    assert_eq!(fingerprint_tree(&target_bundle), target_bundle_fp);
+    assert_eq!(fingerprint_tree(&sibling_bundle), sibling_bundle_fp);
+    assert_eq!(fingerprint_tree(&sibling_idx), sibling_idx_fp);
+
+    // Listing now shows only `sibling_bundle`.
+    let list_after = run_okfq(["index", "--list"], None, &cache);
+    assert_eq!(list_after.code, Some(0));
+    assert_eq!(list_after.stderr, "okfq index: 1 indexes\n");
+    assert!(list_after.stdout.contains(&canon_sibling));
+    assert!(list_after.stdout.contains(&key_sibling));
+    assert!(!list_after.stdout.contains(&key_target));
+
+    // 3. Rebuild `target_bundle` and remove with `--quiet` in text mode.
+    assert_index_built(
+        &run_okfq(
+            [OsStr::new("index"), target_bundle.as_os_str()],
+            None,
+            &cache,
+        ),
+        3,
+        &target_idx,
+    );
+    let remove_quiet = run_okfq(
+        [
+            OsStr::new("index"),
+            OsStr::new("--remove"),
+            target_bundle.as_os_str(),
+            OsStr::new("--quiet"),
+        ],
+        None,
+        &cache,
+    );
+    assert_eq!(remove_quiet.code, Some(0));
+    assert_eq!(
+        remove_quiet.stdout,
+        format!("removed: {canon_target} ({key_target})\n")
+    );
+    assert!(remove_quiet.stderr.is_empty());
+    assert!(!target_idx.exists());
+
+    // 4. Rebuild `target_bundle` and remove with `--remove=<bundle> --quiet --format json`.
+    assert_index_built(
+        &run_okfq(
+            [OsStr::new("index"), target_bundle.as_os_str()],
+            None,
+            &cache,
+        ),
+        3,
+        &target_idx,
+    );
+    let remove_eq = format!("--remove={}", target_bundle.display());
+    let remove_json = run_okfq(
+        ["index", &remove_eq, "--quiet", "--format", "json"],
+        None,
+        &cache,
+    );
+    assert_eq!(remove_json.code, Some(0));
+    assert!(remove_json.stderr.is_empty());
+    assert!(remove_json.stdout.ends_with('\n') && !remove_json.stdout.contains('\r'));
+    assert_eq!(remove_json.stdout.lines().count(), 1);
+    let val: serde_json::Value =
+        serde_json::from_str(&remove_json.stdout).expect("valid remove JSON");
+    assert_eq!(val["schema"], 1);
+    assert_eq!(val["command"], "index");
+    assert_eq!(val["bundle"], canon_target);
+    assert_eq!(val["status"], "ok");
+    assert_eq!(val["bundle_key"], key_target);
+    assert_eq!(val["index_dir"], target_idx.display().to_string());
+    assert_eq!(val["removed"], true);
+    assert!(!target_idx.exists());
+    assert!(sibling_idx.is_dir());
+    assert_eq!(fingerprint_tree(&target_bundle), target_bundle_fp);
+    assert_eq!(fingerprint_tree(&sibling_bundle), sibling_bundle_fp);
+    assert_eq!(fingerprint_tree(&sibling_idx), sibling_idx_fp);
+
+    // 4b. Rebuild `target_bundle` and remove with `--remove <bundle> --format json` (non-quiet).
+    assert_index_built(
+        &run_okfq(
+            [OsStr::new("index"), target_bundle.as_os_str()],
+            None,
+            &cache,
+        ),
+        3,
+        &target_idx,
+    );
+    let remove_json_summary = run_okfq(
+        [
+            OsStr::new("index"),
+            OsStr::new("--remove"),
+            target_bundle.as_os_str(),
+            OsStr::new("--format"),
+            OsStr::new("json"),
+        ],
+        None,
+        &cache,
+    );
+    assert_eq!(remove_json_summary.code, Some(0));
+    assert_eq!(remove_json_summary.stderr, "okfq index: 1 removed\n");
+    let json_summary_val: serde_json::Value =
+        serde_json::from_str(&remove_json_summary.stdout).expect("valid remove JSON");
+    assert_eq!(json_summary_val["removed"], true);
+    assert!(!target_idx.exists());
+
+    // 5. Corrupt cached index for `target_bundle` is also removed cleanly.
+    write_file(&target_idx.join(INDEX_METADATA_FILENAME), "{corrupt");
+    let remove_corrupt = run_okfq(
+        [
+            OsStr::new("index"),
+            OsStr::new("--remove"),
+            target_bundle.as_os_str(),
+            OsStr::new("--format"),
+            OsStr::new("json"),
+        ],
+        None,
+        &cache,
+    );
+    assert_eq!(remove_corrupt.code, Some(0));
+    assert_eq!(remove_corrupt.stderr, "okfq index: 1 removed\n");
+    let corrupt_val: serde_json::Value =
+        serde_json::from_str(&remove_corrupt.stdout).expect("valid corrupt remove JSON");
+    assert_eq!(corrupt_val["removed"], true);
+    assert!(!target_idx.exists());
+}
+
+#[test]
+fn index_remove_rejects_invalid_paths_flag_combinations_and_inaccessible_cache() {
+    let temp = TempDir::new("index-cli-remove-errors");
+    let cache = IsolatedCache::new(&temp);
+    let bundle_dir = temp.child("bundle");
+    populate_mixed_bundle(&bundle_dir);
+    let bundle_fp = fingerprint_tree(&bundle_dir);
+    let bundle_str = bundle_dir.display().to_string();
+
+    // 1. Missing path and non-directory path exit 2 (text and JSON).
+    let missing_path = temp.child("does-not-exist");
+    let missing_str = missing_path.display().to_string();
+    assert_operational_error(
+        &run_okfq(["index", "--remove", &missing_str], None, &cache),
+        &[&missing_str],
+    );
+    assert_operational_error(&run_okfq(["index", "--remove="], None, &cache), &["error:"]);
+
+    let missing_json = run_okfq(
+        ["index", "--remove", &missing_str, "--format", "json"],
+        None,
+        &cache,
+    );
+    assert_eq!(missing_json.code, Some(2));
+    assert!(missing_json.stdout.is_empty());
+    let missing_err: serde_json::Value =
+        serde_json::from_str(&missing_json.stderr).expect("valid missing JSON error");
+    assert_eq!(missing_err["schema"], 1);
+    assert_eq!(missing_err["command"], "index");
+    assert_eq!(missing_err["status"], "error");
+    assert_eq!(missing_err["error"]["kind"], "bundle_not_found");
+
+    let regular_file = temp.child("not-a-dir.txt");
+    write_file(&regular_file, "hello\n");
+    let file_str = regular_file.display().to_string();
+    assert_operational_error(
+        &run_okfq(["index", "--remove", &file_str], None, &cache),
+        &[&file_str],
+    );
+
+    // 2. Invalid flag combinations exit 2 (text and JSON).
+    for (argv, needle) in [
+        (vec!["index", "--remove"], "missing value for --remove"),
+        (
+            vec!["index", "--remove", &bundle_str, "--remove", &bundle_str],
+            "duplicate --remove",
+        ),
+        (
+            vec!["index", "--remove", &bundle_str, "--bundle", &bundle_str],
+            "cannot combine --remove and --bundle",
+        ),
+        (
+            vec!["index", "--remove", &bundle_str, &bundle_str],
+            "cannot combine --remove and positional <bundle>",
+        ),
+        (
+            vec!["index", "--remove", &bundle_str, "--force"],
+            "cannot combine --remove and --force",
+        ),
+        (
+            vec!["index", "--list", "--remove", &bundle_str],
+            "cannot combine --list and --remove",
+        ),
+        (
+            vec!["index", "--prune", "--remove", &bundle_str],
+            "cannot combine --prune and --remove",
+        ),
+    ] {
+        let out = run_okfq(argv, None, &cache);
+        assert_operational_error(
+            &out,
+            &[
+                needle,
+                "Run 'okfq help' for the full synopsis, or 'okfq help <subcommand>' for details.",
+            ],
+        );
+        assert_eq!(out.stderr.lines().count(), 2);
+    }
+
+    let conflict_json = run_okfq(
+        [
+            "index",
+            "--remove",
+            &bundle_str,
+            "--prune",
+            "--format",
+            "json",
+        ],
+        None,
+        &cache,
+    );
+    assert_eq!(conflict_json.code, Some(2));
+    assert!(conflict_json.stdout.is_empty());
+    let conflict_err: serde_json::Value =
+        serde_json::from_str(&conflict_json.stderr).expect("valid conflict JSON error");
+    assert_eq!(conflict_err["schema"], 1);
+    assert_eq!(conflict_err["command"], "index");
+    assert_eq!(conflict_err["status"], "error");
+    assert_eq!(conflict_err["error"]["kind"], "usage");
+
+    // 3. Inaccessible cache (regular file at `<bundle-key>`, and internal symlink on Unix) exits 2
+    //    without touching the bundle or external target.
+    let target_idx = cache.expected_index_dir(&bundle_dir);
+    write_file(&target_idx, "not a directory\n");
+    assert_operational_error(
+        &run_okfq(["index", "--remove", &bundle_str], None, &cache),
+        &["not a directory"],
+    );
+    let not_dir_json = run_okfq(
+        ["index", "--remove", &bundle_str, "--format", "json"],
+        None,
+        &cache,
+    );
+    assert_eq!(not_dir_json.code, Some(2));
+    assert!(not_dir_json.stdout.is_empty());
+    let not_dir_err: serde_json::Value =
+        serde_json::from_str(&not_dir_json.stderr).expect("valid not_dir JSON error");
+    assert_eq!(not_dir_err["error"]["kind"], "index_not_directory");
+    fs::remove_file(&target_idx).expect("remove planted file");
+
+    #[cfg(unix)]
+    {
+        let external = temp.child("external-protected");
+        write_file(&external.join("keep.txt"), "safe\n");
+        let external_fp = fingerprint_tree(&external);
+
+        symlink(&external, &target_idx);
+        assert_operational_error(
+            &run_okfq(["index", "--remove", &bundle_str], None, &cache),
+            &["refused"],
+        );
+        assert!(target_idx.is_symlink());
+        assert_eq!(fingerprint_tree(&external), external_fp);
+        fs::remove_file(&target_idx).expect("remove planted symlink");
+
+        create_dir(&target_idx);
+        symlink(&external, &target_idx.join("escape"));
+        assert_operational_error(
+            &run_okfq(["index", "--remove", &bundle_str], None, &cache),
+            &["refused"],
+        );
+        assert_eq!(fingerprint_tree(&external), external_fp);
+    }
+
+    assert_eq!(fingerprint_tree(&bundle_dir), bundle_fp);
+}

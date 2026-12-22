@@ -6,6 +6,7 @@
 //! `okfq toc [--bundle <path>] [<subdir>] [--depth <n>] [--quiet] [--format <fmt>]`,
 //! `okfq index [--bundle <path> | <bundle>] [--force] [--quiet] [--format <fmt>]`,
 //! `okfq index --list [--quiet] [--format <fmt>]`,
+//! `okfq index --remove <bundle> [--quiet] [--format <fmt>]`,
 //! `okfq index --prune [--quiet] [--format <fmt>]`,
 //! `okfq search [--bundle <path> | <bundle>] <query> [--limit <n>] [--no-index] [--explain] [--quiet] [--format <fmt>]`,
 //! `okfq help [<subcommand>]` / `--help` / `-h`,
@@ -347,6 +348,14 @@ enum CommandOutcome {
     },
     IndexList {
         entries: Vec<CachedIndexEntry>,
+        quiet: bool,
+        format: OutputFormat,
+    },
+    IndexRemove {
+        bundle: PathBuf,
+        bundle_key: String,
+        index_path: PathBuf,
+        removed: bool,
         quiet: bool,
         format: OutputFormat,
     },
@@ -892,6 +901,43 @@ where
                 ),
             }
         }
+        CommandOutcome::IndexRemove {
+            bundle,
+            bundle_key,
+            index_path,
+            removed,
+            quiet,
+            format,
+        } => {
+            let removed_count = usize::from(removed);
+            let stderr_summary = format!("okfq index: {removed_count} removed");
+            match format {
+                OutputFormat::Text => {
+                    let line = if removed {
+                        format!("removed: {} ({bundle_key})\n", bundle.display())
+                    } else {
+                        String::new()
+                    };
+                    emit_text_with_summary(
+                        &line,
+                        "remove report",
+                        &stderr_summary,
+                        quiet,
+                        stdout,
+                        stderr,
+                    )
+                }
+                OutputFormat::Json => emit_json_with_summary(
+                    "index",
+                    json::serialize_index_remove(&bundle, &bundle_key, &index_path, removed),
+                    EXIT_OK,
+                    &stderr_summary,
+                    quiet,
+                    stdout,
+                    stderr,
+                ),
+            }
+        }
         CommandOutcome::IndexPrune {
             report,
             quiet,
@@ -1214,6 +1260,23 @@ where
             let entries = cache.list_indexes().map_err(CliError::Index)?;
             Ok(CommandOutcome::IndexList {
                 entries,
+                quiet,
+                format,
+            })
+        }
+        Command::Index {
+            mode: IndexMode::Remove { bundle },
+            quiet,
+            format,
+        } => {
+            let root = BundleRoot::new(&bundle).map_err(CliError::Bundle)?;
+            let index_dir = resolve_index_dir(&root).map_err(CliError::Index)?;
+            let removed = index_dir.remove().map_err(CliError::Index)?;
+            Ok(CommandOutcome::IndexRemove {
+                bundle: root.canonical_path().to_path_buf(),
+                bundle_key: index_dir.bundle_key().to_owned(),
+                index_path: index_dir.path().to_path_buf(),
+                removed,
                 quiet,
                 format,
             })

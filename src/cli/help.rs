@@ -65,7 +65,7 @@ Subcommands:
   find       List concepts matching tag, type, field, text/regex, status, trust, or stale filters (read-only)
   links      Traverse concept-to-concept Markdown link and OKF path-field edges (read-only)
   toc        Display a nested Markdown table of contents for a bundle or subdirectory (read-only)
-  index      Build, update, list, or prune per-bundle BM25 search indexes in the cache directory
+  index      Build, update, list, remove, or prune per-bundle BM25 search indexes in the cache directory
   search     Run ranked Japanese/English BM25 full-text queries (auto-builds cache index; --no-index to opt out)
   help       Display global CLI usage or subcommand-specific help
   version    Display the installed okfq semantic version
@@ -352,11 +352,12 @@ Examples:
 ";
 
 const INDEX_HELP: &str = "\
-okfq index - Build, update, list, or prune per-bundle BM25 search indexes
+okfq index - Build, update, list, remove, or prune per-bundle BM25 search indexes
 
 Usage:
   okfq index [--bundle <path> | <bundle>] [--force] [--quiet] [--format <fmt>]
   okfq index --list [--quiet] [--format <fmt>]
+  okfq index --remove <bundle> [--quiet] [--format <fmt>]
   okfq index --prune [--quiet] [--format <fmt>]
   okfq index <--help|-h>
 
@@ -364,33 +365,44 @@ Summary:
   Scans in-bundle concepts under the bundle root and builds or updates a
   per-bundle Japanese (vaporetto) and English (en_stem) BM25 full-text search
   index (title weight 3.0, ATX headings weight 2.0, Markdown body weight 1.0)
-  under the platform cache directory without modifying any file under the
-  bundle root. Skips rebuilding when an up-to-date index already exists unless
-  --force is passed. With --list, lists cached per-bundle index directories
-  under <cache_dir>/index/ strictly read-only sorted by canonical bundle path
-  (<bundle>\\t<bundle-key>\\t<built_at>\\t<N> concepts). With --prune, deletes
-  cached index directories whose recorded canonical bundle path no longer
-  exists on disk or whose metadata cannot be read without touching any bundle
-  root, printing pruned: <bundle path> (<bundle-key>) per removed index. Emits
-  text output (or a single compact JSON object with --format json) on stdout
-  and writes a one-line summary (okfq index:
-  <N> concepts (built|rebuilt|up to date), okfq index: <K> indexes, or
-  okfq index: <P> pruned, <K> kept) to stderr unless --quiet is set.
+  under the platform cache directory (<cache_dir>/index/<bundle-key>/) without
+  modifying any file under the bundle root. <bundle-key> is the first 16
+  lowercase hex characters of the SHA-256 hash of the canonical bundle root
+  path, naming the bundle's cache subdirectory. Skips rebuilding when an
+  up-to-date index already exists unless --force is passed.
+
+  Cache management modes never modify any bundle directory:
+  - --list: lists cached per-bundle index directories under <cache_dir>/index/
+    strictly read-only sorted by canonical bundle path
+    (<bundle>\\t<bundle-key>\\t<built_at>\\t<N> concepts).
+  - --remove <bundle>: deletes the cached index directory for one named bundle
+    (leaving the bundle directory untouched), printing
+    removed: <bundle path> (<bundle-key>) when a cached index was removed.
+  - --prune: deletes cached index directories whose recorded canonical bundle
+    path no longer exists on disk or whose metadata cannot be read, printing
+    pruned: <bundle path> (<bundle-key>) per removed index.
+
+  Emits text output (or a single compact JSON object with --format json) on
+  stdout and writes a one-line summary (okfq index:
+  <N> concepts (built|rebuilt|up to date), okfq index: <K> indexes,
+  okfq index: <R> removed, or okfq index: <P> pruned, <K> kept) to stderr
+  unless --quiet is set.
 
 Arguments:
-  <bundle>  Optional bundle root directory, equivalent to --bundle <path>; disallowed with --list/--prune (default: .)
+  <bundle>  Optional bundle root directory, equivalent to --bundle <path>; disallowed with --list/--remove/--prune (default: .)
 
 Options:
-  --bundle <path>  Bundle root directory, cannot combine with <bundle>, --list, or --prune (default: .)
-  --force          Rebuild and rewrite the index from scratch regardless of freshness; disallowed with --list/--prune (default: disabled)
-  --list           List cached per-bundle search indexes under the cache directory read-only (default: disabled)
-  --prune          Remove cached search indexes whose bundle path is missing or metadata is unreadable (default: disabled)
-  --quiet          Suppress the stderr summary line (default: disabled)
-  --format <fmt>   Output format: text or json (default: text)
-  -h, --help       Display help for index and exit
+  --bundle <path>    Bundle root directory, cannot combine with <bundle>, --list, --remove, or --prune (default: .)
+  --force            Rebuild and rewrite the index from scratch regardless of freshness; disallowed with --list/--remove/--prune (default: disabled)
+  --list             List cached per-bundle search indexes under the cache directory read-only (default: disabled)
+  --remove <bundle>  Remove the cached search index for one named bundle without modifying the bundle directory (default: disabled)
+  --prune            Remove cached search indexes whose bundle path is missing or metadata is unreadable (default: disabled)
+  --quiet            Suppress the stderr summary line (default: disabled)
+  --format <fmt>     Output format: text or json (default: text)
+  -h, --help         Display help for index and exit
 
 Exit Status:
-  0  Index built/updated/up to date, listed (--list), or pruned (--prune) (stderr summary unless --quiet)
+  0  Index built/updated/up to date, listed (--list), removed (--remove), or pruned (--prune) (stderr summary unless --quiet)
   2  Operational or CLI usage error reported on stderr (JSON error object with --format json)
 
 Examples:
@@ -402,6 +414,9 @@ Examples:
 
   # List all cached per-bundle search indexes
   okfq index --list
+
+  # Remove the cached search index for the docs/ bundle without touching docs/
+  okfq index --remove docs
 
   # Remove cached search indexes whose bundle paths no longer exist
   okfq index --prune
@@ -852,12 +867,15 @@ mod tests {
                 &[
                     "okfq index [--bundle <path> | <bundle>] [--force] [--quiet] [--format <fmt>]",
                     "okfq index --list [--quiet] [--format <fmt>]",
+                    "okfq index --remove <bundle> [--quiet] [--format <fmt>]",
                     "okfq index --prune [--quiet] [--format <fmt>]",
                     "<bundle>",
+                    "<bundle-key> is the first 16\n  lowercase hex characters of the SHA-256 hash of the canonical bundle root\n  path",
                     "--bundle <path>",
                     "default: .",
                     "--force",
                     "--list",
+                    "--remove <bundle>",
                     "--prune",
                     "--quiet",
                     "default: disabled",
@@ -865,6 +883,7 @@ mod tests {
                     "Output format: text or json (default: text)",
                     "okfq index:\n  <N> concepts (built|rebuilt|up to date)",
                     "okfq index: <K> indexes",
+                    "okfq index: <R> removed",
                     "okfq index: <P> pruned, <K> kept",
                     "vaporetto",
                     "en_stem",
@@ -876,6 +895,7 @@ mod tests {
                     "okfq index docs",
                     "okfq index --force",
                     "okfq index --list",
+                    "okfq index --remove docs",
                     "okfq index --prune",
                 ],
                 false,
