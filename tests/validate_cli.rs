@@ -3641,12 +3641,11 @@ fn json_error_object_on_exit_2_for_unresolvable_cwd_and_unreadable_root() {
     create_dir(&locked);
     let _guard = UnreadableGuard::new(locked.clone(), 0o700);
     let output = run_validate_with(&locked, &["--format", "json"]);
-    assert_eq!(output.code, Some(2));
-    assert!(output.stdout.is_empty());
-    let value: serde_json::Value =
-        serde_json::from_str(&output.stderr).expect("stderr must be a JSON error object");
-    assert_eq!(value["status"], "error");
-    assert_eq!(value["command"], "validate");
+    let value = json_error(
+        &output,
+        "bundle_unreadable",
+        Some(&locked.display().to_string()),
+    );
     assert!(
         value["error"]["message"]
             .as_str()
