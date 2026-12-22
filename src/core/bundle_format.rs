@@ -19,15 +19,29 @@ use crate::core::reference::LineOffsetIndex;
 pub enum FormatDiffReason {
     /// GFM table column alignment, delimiter width, or row padding differs.
     TableAlignment,
-    /// YAML 1.2 frontmatter formatting (spacing, quoting, indentation, flow-to-block conversion,
-    /// or blank lines/comments inside frontmatter) differs.
-    FrontmatterNormalization,
     /// Trailing spaces or tabs (or extra horizontal spacing on a non-table Markdown line) differ.
     TrailingWhitespace,
     /// Line ending differs (CRLF `\r\n`, bare CR `\r`, or missing trailing LF at EOF).
     LineEnding,
-    /// Blank-line count or spacing around blocks, headings, closing `---`, or EOF differs.
+    /// Blank-line count or spacing around blocks, headings, closing `---`, or EOF differs, or a
+    /// blank line inside the frontmatter is removed.
     BlankLines,
+    /// A non-empty YAML flow sequence (`[...]`) value is emitted as a block sequence.
+    FlowSequenceToBlockSequence,
+    /// A non-empty YAML flow mapping (`{...}`) value is emitted as a block mapping.
+    FlowMappingToBlockMapping,
+    /// Leading whitespace of a frontmatter line, or the whitespace after its `-` item marker,
+    /// differs (block collections are emitted with 2-space indentation).
+    FrontmatterIndentation,
+    /// Whitespace between the tokens of a frontmatter line differs (such as `type:   Concept`).
+    FrontmatterSpacing,
+    /// A YAML comment inside the frontmatter is removed.
+    FrontmatterComments,
+    /// Quote characters were added, removed, or switched on a frontmatter scalar or key.
+    ScalarQuoting,
+    /// An unquoted frontmatter scalar is written differently (such as `0x10` as `16`, `TRUE` as
+    /// `true`, or `~` as `null`), or any other difference inside the frontmatter.
+    ScalarSpelling,
 }
 
 impl FormatDiffReason {
@@ -36,10 +50,16 @@ impl FormatDiffReason {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::TableAlignment => "table alignment",
-            Self::FrontmatterNormalization => "frontmatter normalization",
             Self::TrailingWhitespace => "trailing whitespace",
             Self::LineEnding => "line ending",
             Self::BlankLines => "blank lines",
+            Self::FlowSequenceToBlockSequence => "flow sequence to block sequence",
+            Self::FlowMappingToBlockMapping => "flow mapping to block mapping",
+            Self::FrontmatterIndentation => "frontmatter indentation",
+            Self::FrontmatterSpacing => "frontmatter spacing",
+            Self::FrontmatterComments => "frontmatter comments",
+            Self::ScalarQuoting => "scalar quoting",
+            Self::ScalarSpelling => "scalar spelling",
         }
     }
 }
@@ -323,6 +343,104 @@ fn first_diff_column(left: &str, right: &str) -> usize {
     }
 }
 
+/// Classifies the first differing line that lies inside the original frontmatter
+/// (`docs/behaviors/format.md`, `REQ-FMT-08`): `original` is the line of the unformatted document
+/// and `formatted` the line at the same position in the formatted output (`None` when the
+/// formatted document has no line there).
+///
+/// The rules are tried in the order the behavior document lists them, so the first that holds
+/// names the kind of normalization.
+fn classify_frontmatter_line(original: &str, formatted: Option<&str>) -> FormatDiffReason {
+    let Some(formatted) = formatted else {
+        return if is_comment_line(original) {
+            FormatDiffReason::FrontmatterComments
+        } else {
+            FormatDiffReason::ScalarSpelling
+        };
+    };
+
+    if is_blank_line(original) != is_blank_line(formatted) {
+        return FormatDiffReason::BlankLines;
+    }
+    if let Some(kind) = flow_collection_start(original)
+        && flow_collection_start(formatted).is_none()
+    {
+        return kind;
+    }
+    if original.trim() == "-" || indentation_skeleton(original) == indentation_skeleton(formatted) {
+        return FormatDiffReason::FrontmatterIndentation;
+    }
+    if original.split_whitespace().eq(formatted.split_whitespace()) {
+        return FormatDiffReason::FrontmatterSpacing;
+    }
+    if is_comment_line(original)
+        || original
+            .split_once(" #")
+            .is_some_and(|(before, _)| before.trim_end() == formatted.trim_end())
+    {
+        return FormatDiffReason::FrontmatterComments;
+    }
+    if original.contains(['\'', '"']) || formatted.contains(['\'', '"']) {
+        return FormatDiffReason::ScalarQuoting;
+    }
+    FormatDiffReason::ScalarSpelling
+}
+
+/// Returns `true` when `line` is a YAML comment line (its first non-whitespace character is `#`).
+fn is_comment_line(line: &str) -> bool {
+    line.trim_start().starts_with('#')
+}
+
+/// Returns the value of a frontmatter line: the text after the leading whitespace, an optional
+/// `- ` item marker (a lone `-` yields an empty value), an optional `key:` (a colon followed by a
+/// space or the end of the line), and an optional tag (a `!` token and the following whitespace).
+fn frontmatter_line_value(line: &str) -> &str {
+    let mut rest = line.trim_start();
+    if let Some(after_dash) = rest.strip_prefix('-') {
+        if after_dash.starts_with(char::is_whitespace) {
+            rest = after_dash.trim_start();
+        } else if after_dash.is_empty() {
+            return "";
+        }
+    }
+
+    let colon = rest.char_indices().find(|&(idx, ch)| {
+        ch == ':' && (idx + 1 == rest.len() || rest[idx + 1..].starts_with(char::is_whitespace))
+    });
+    let mut value = match colon {
+        Some((idx, _)) => rest[idx + 1..].trim_start(),
+        None => rest,
+    };
+
+    if let Some(tag) = value.strip_prefix('!') {
+        value = match tag.find(char::is_whitespace) {
+            Some(end) => tag[end..].trim_start(),
+            None => "",
+        };
+    }
+    value
+}
+
+/// Returns the flow-to-block reason when the value of a frontmatter line starts a flow
+/// collection (`[` for a sequence, `{` for a mapping), or `None` when it starts with anything else.
+fn flow_collection_start(line: &str) -> Option<FormatDiffReason> {
+    match frontmatter_line_value(line).chars().next()? {
+        '[' => Some(FormatDiffReason::FlowSequenceToBlockSequence),
+        '{' => Some(FormatDiffReason::FlowMappingToBlockMapping),
+        _ => None,
+    }
+}
+
+/// Returns `line` without its leading whitespace and without the `- ` item marker that may follow
+/// it, so that two lines differing only in indentation compare equal.
+fn indentation_skeleton(line: &str) -> &str {
+    let rest = line.trim_start();
+    match rest.strip_prefix('-') {
+        Some(after_dash) if after_dash.starts_with(char::is_whitespace) => after_dash.trim_start(),
+        _ => rest,
+    }
+}
+
 fn mark_formatted_table_lines(formatted: &str, total_lines: usize) -> Vec<bool> {
     let mut flags = vec![false; total_lines];
     let split = split_frontmatter(formatted);
@@ -401,7 +519,7 @@ fn compute_first_difference(original: &str, formatted: &str) -> Option<FormatDif
                     return Some(FormatDifference {
                         line: line_num,
                         column: first_diff_column(o.text, f.text),
-                        reason: FormatDiffReason::FrontmatterNormalization,
+                        reason: classify_frontmatter_line(o.text, Some(f.text)),
                     });
                 }
                 if is_blank_line(o.text) != is_blank_line(f.text) {
@@ -430,7 +548,7 @@ fn compute_first_difference(original: &str, formatted: &str) -> Option<FormatDif
                 } else if is_blank_line(o.text) {
                     FormatDiffReason::TrailingWhitespace
                 } else if orig_frontmatter_end_idx.is_some_and(|end_idx| i <= end_idx) {
-                    FormatDiffReason::FrontmatterNormalization
+                    classify_frontmatter_line(o.text, None)
                 } else {
                     FormatDiffReason::BlankLines
                 };
@@ -830,10 +948,18 @@ type: Concept
     }
 
     #[test]
-    fn classifies_all_five_first_difference_reasons_with_exact_line_and_column() {
+    fn classifies_every_first_difference_reason_with_exact_line_and_column() {
         use super::{FormatCheckFinding, FormatDiffReason, FormatDifference};
 
-        // 1. `table alignment` (including full-width CJK characters before the differing column).
+        let difference = |path: &str, doc: &str| {
+            format_document(path, doc)
+                .expect("valid document")
+                .first_difference
+                .expect("unformatted input must differ")
+        };
+
+        // Body reasons.
+        // `table alignment` (including full-width CJK characters before the differing column).
         let table_doc = "\
 ---
 type: Concept
@@ -845,110 +971,264 @@ type: Concept
 | --- | --- |
 | \u{65e5}\u{672c}\u{8a9e} | 100 |
 ";
-        let table_res = format_document("concepts/table.md", table_doc).expect("valid");
         // Line 7: "| 項目 | 値 |" vs "| 項目   | 値  |"
         // "| 項目 " = 5 chars -> column 6 ('|' vs ' ').
         assert_eq!(
-            table_res.first_difference,
-            Some(FormatDifference {
+            difference("concepts/table.md", table_doc),
+            FormatDifference {
                 line: 7,
                 column: 6,
                 reason: FormatDiffReason::TableAlignment,
-            })
+            }
         );
 
-        // 2. `frontmatter normalization`
-        let fm_doc = "\
----
-type: Concept
-tags: [a, b]
----
-
-# Title
-";
-        let fm_res = format_document("concepts/fm.md", fm_doc).expect("valid");
-        // Line 3: "tags: [a, b]" vs "tags:" -> column 6.
-        assert_eq!(
-            fm_res.first_difference,
-            Some(FormatDifference {
-                line: 3,
-                column: 6,
-                reason: FormatDiffReason::FrontmatterNormalization,
-            })
-        );
-
-        // 3. `trailing whitespace` (with full-width CJK text before trailing spaces).
+        // `trailing whitespace` (with full-width CJK text before trailing spaces).
         let ws_doc = concat!(
             "---\ntype: Concept\n---\n\n# Title\n\n",
             "\u{65e5}\u{672c}\u{8a9e}\u{306e}\u{6587}\u{7ae0}   \n"
         );
-        let ws_res = format_document("concepts/ws.md", ws_doc).expect("valid");
         // Line 7: 6 CJK chars before spaces -> column 7.
         assert_eq!(
-            ws_res.first_difference,
-            Some(FormatDifference {
+            difference("concepts/ws.md", ws_doc),
+            FormatDifference {
                 line: 7,
                 column: 7,
                 reason: FormatDiffReason::TrailingWhitespace,
-            })
+            }
         );
 
-        // 4. `line ending` (CRLF on body line, and missing trailing newline at EOF).
+        // `line ending` (CRLF on body line, and missing trailing newline at EOF).
         let crlf_doc = "---\ntype: Concept\n---\n\n# Title\r\n";
-        let crlf_res = format_document("concepts/crlf.md", crlf_doc).expect("valid");
         assert_eq!(
-            crlf_res.first_difference,
-            Some(FormatDifference {
+            difference("concepts/crlf.md", crlf_doc),
+            FormatDifference {
                 line: 5,
                 column: 8,
                 reason: FormatDiffReason::LineEnding,
-            })
+            }
         );
 
         let no_eof_nl = "---\ntype: Concept\n---\n\n# Title";
-        let no_eof_res = format_document("concepts/no-nl.md", no_eof_nl).expect("valid");
         assert_eq!(
-            no_eof_res.first_difference,
-            Some(FormatDifference {
+            difference("concepts/no-nl.md", no_eof_nl),
+            FormatDifference {
                 line: 5,
                 column: 8,
                 reason: FormatDiffReason::LineEnding,
-            })
+            }
         );
 
-        // 5. `blank lines` (missing blank line after closing `---` and extra consecutive blank line).
+        // `blank lines` (missing blank line after closing `---` and extra consecutive blank line).
         let missing_blank = "---\ntype: Concept\n---\n# Title\n";
-        let missing_blank_res =
-            format_document("concepts/missing-blank.md", missing_blank).expect("valid");
         assert_eq!(
-            missing_blank_res.first_difference,
-            Some(FormatDifference {
+            difference("concepts/missing-blank.md", missing_blank),
+            FormatDifference {
                 line: 4,
                 column: 1,
                 reason: FormatDiffReason::BlankLines,
-            })
+            }
         );
 
         let extra_blank = "---\ntype: Concept\n---\n\n# Title\n\n\nBody.\n";
-        let extra_blank_res =
-            format_document("concepts/extra-blank.md", extra_blank).expect("valid");
         assert_eq!(
-            extra_blank_res.first_difference,
-            Some(FormatDifference {
+            difference("concepts/extra-blank.md", extra_blank),
+            FormatDifference {
                 line: 7,
                 column: 1,
                 reason: FormatDiffReason::BlankLines,
-            })
+            }
+        );
+
+        // `blank lines` also names a blank line removed from inside the frontmatter.
+        let fm_blank_doc = "---\ntype: Concept\n\ntitle: X\n---\n\n# Title\n";
+        // Line 3: "" vs "title: X".
+        assert_eq!(
+            difference("concepts/fm-blank.md", fm_blank_doc),
+            FormatDifference {
+                line: 3,
+                column: 1,
+                reason: FormatDiffReason::BlankLines,
+            }
+        );
+
+        // `line ending` and `trailing whitespace` win inside the frontmatter too.
+        let crlf_fm_doc = "---\r\ntype: Concept\r\n---\r\n\r\n# Title\r\n";
+        assert_eq!(
+            difference("concepts/crlf-fm.md", crlf_fm_doc).reason,
+            FormatDiffReason::LineEnding
+        );
+        // Line 2: "type: Concept" has 13 chars, so the first removed space is column 14.
+        let ws_fm_doc = "---\ntype: Concept   \n---\n\n# Title\n";
+        assert_eq!(
+            difference("concepts/ws-fm.md", ws_fm_doc),
+            FormatDifference {
+                line: 2,
+                column: 14,
+                reason: FormatDiffReason::TrailingWhitespace,
+            }
+        );
+
+        // Frontmatter reasons, each on the line of its first difference.
+        // `flow sequence to block sequence`: "tags: [a, b]" vs "tags:" -> column 6.
+        let flow_seq_doc = "---\ntype: Concept\ntags: [a, b]\n---\n\n# Title\n";
+        assert_eq!(
+            difference("concepts/flow-seq.md", flow_seq_doc),
+            FormatDifference {
+                line: 3,
+                column: 6,
+                reason: FormatDiffReason::FlowSequenceToBlockSequence,
+            }
+        );
+
+        // A flow sequence of mappings, a tagged flow sequence, and a flow sequence as a
+        // block item are all named the same way.
+        for (path, doc, column) in [
+            (
+                "concepts/flow-seq-map.md",
+                "---\ntype: Concept\nverified: [{by: human:alice, at: 2026-06-30}]\n---\n\n# Title\n",
+                10,
+            ),
+            // The tag stays on the key line, so the flow sequence starts at column 18.
+            (
+                "concepts/flow-seq-tagged.md",
+                "---\ntype: Concept\nx-tagged: !custom [x, y]\n---\n\n# Title\n",
+                18,
+            ),
+            (
+                "concepts/flow-seq-item.md",
+                "---\ntype: Concept\nmatrix:\n  - [1, 2]\n---\n\n# Title\n",
+                5,
+            ),
+        ] {
+            assert_eq!(
+                difference(path, doc),
+                FormatDifference {
+                    line: if doc.contains("matrix") { 4 } else { 3 },
+                    column,
+                    reason: FormatDiffReason::FlowSequenceToBlockSequence,
+                },
+                "{path}"
+            );
+        }
+
+        // `flow mapping to block mapping`: "executor: {resource: /x.md}" vs "executor:" -> column 10.
+        let flow_map_doc = "---\ntype: Concept\nexecutor: {resource: /x.md}\n---\n\n# Title\n";
+        assert_eq!(
+            difference("concepts/flow-map.md", flow_map_doc),
+            FormatDifference {
+                line: 3,
+                column: 10,
+                reason: FormatDiffReason::FlowMappingToBlockMapping,
+            }
+        );
+
+        // `frontmatter indentation`: "- resource: ./a.md" vs "  - resource: ./a.md" -> column 1.
+        let indent_doc = "---\ntype: Concept\nsources:\n- resource: ./a.md\n---\n\n# Title\n";
+        assert_eq!(
+            difference("concepts/indent.md", indent_doc),
+            FormatDifference {
+                line: 4,
+                column: 1,
+                reason: FormatDiffReason::FrontmatterIndentation,
+            }
+        );
+
+        // Extra spaces after the `-` marker and a lone `-` marker are indentation too.
+        let dash_spaces_doc =
+            "---\ntype: Concept\nsources:\n  -   resource: ./a.md\n---\n\n# Title\n";
+        assert_eq!(
+            difference("concepts/dash-spaces.md", dash_spaces_doc).reason,
+            FormatDiffReason::FrontmatterIndentation
+        );
+        let lone_dash_doc =
+            "---\ntype: Concept\nsources:\n  -\n    resource: ./a.md\n---\n\n# Title\n";
+        assert_eq!(
+            difference("concepts/lone-dash.md", lone_dash_doc),
+            FormatDifference {
+                line: 4,
+                column: 4,
+                reason: FormatDiffReason::FrontmatterIndentation,
+            }
+        );
+
+        // `frontmatter spacing`: "type:   Concept" vs "type: Concept" -> column 7.
+        let spacing_doc = "---\ntype:   Concept\n---\n\n# Title\n";
+        assert_eq!(
+            difference("concepts/spacing.md", spacing_doc),
+            FormatDifference {
+                line: 2,
+                column: 7,
+                reason: FormatDiffReason::FrontmatterSpacing,
+            }
+        );
+
+        // `frontmatter comments`: a trailing comment (after the 13 chars of "type: Concept") and a
+        // whole comment line.
+        let comment_doc = "---\ntype: Concept # the type\n---\n\n# Title\n";
+        assert_eq!(
+            difference("concepts/comment.md", comment_doc),
+            FormatDifference {
+                line: 2,
+                column: 14,
+                reason: FormatDiffReason::FrontmatterComments,
+            }
+        );
+        let comment_line_doc = "---\n# the type\ntype: Concept\n---\n\n# Title\n";
+        assert_eq!(
+            difference("concepts/comment-line.md", comment_line_doc),
+            FormatDifference {
+                line: 2,
+                column: 1,
+                reason: FormatDiffReason::FrontmatterComments,
+            }
+        );
+
+        // `scalar quoting`: "okf_version: '0.3'" vs "okf_version: \"0.3\"" -> column 14.
+        let quoting_doc = "---\ntype: Concept\nokf_version: '0.3'\n---\n\n# Title\n";
+        assert_eq!(
+            difference("concepts/quoting.md", quoting_doc),
+            FormatDifference {
+                line: 3,
+                column: 14,
+                reason: FormatDiffReason::ScalarQuoting,
+            }
+        );
+        let unquote_doc = "---\ntype: Concept\ntitle: 'Revenue'\n---\n\n# Title\n";
+        assert_eq!(
+            difference("concepts/unquote.md", unquote_doc).reason,
+            FormatDiffReason::ScalarQuoting
+        );
+
+        // `scalar spelling`: "x-hex: 0x10" vs "x-hex: 16" -> column 8.
+        let spelling_doc = "---\ntype: Concept\nx-hex: 0x10\n---\n\n# Title\n";
+        assert_eq!(
+            difference("concepts/spelling.md", spelling_doc),
+            FormatDifference {
+                line: 3,
+                column: 8,
+                reason: FormatDiffReason::ScalarSpelling,
+            }
+        );
+        let null_doc = "---\ntype: Concept\nx-empty:\n---\n\n# Title\n";
+        assert_eq!(
+            difference("concepts/null.md", null_doc).reason,
+            FormatDiffReason::ScalarSpelling
         );
 
         // Bundle-level `check_findings()` renders `<path>:<line>: <reason>` without column.
         let mut bundle = BundleSnapshot::new();
         bundle.insert_markdown("a-table.md", table_doc);
-        bundle.insert_markdown("b-fm.md", fm_doc);
-        bundle.insert_markdown("c-ws.md", ws_doc);
-        bundle.insert_markdown("d-crlf.md", crlf_doc);
-        bundle.insert_markdown("e-blank.md", extra_blank);
-        bundle.insert_markdown("f-clean.md", "---\ntype: Concept\n---\n\n# Clean\n");
+        bundle.insert_markdown("b-flow-seq.md", flow_seq_doc);
+        bundle.insert_markdown("c-flow-map.md", flow_map_doc);
+        bundle.insert_markdown("d-indent.md", indent_doc);
+        bundle.insert_markdown("e-spacing.md", spacing_doc);
+        bundle.insert_markdown("f-comment.md", comment_doc);
+        bundle.insert_markdown("g-quoting.md", quoting_doc);
+        bundle.insert_markdown("h-spelling.md", spelling_doc);
+        bundle.insert_markdown("i-ws.md", ws_doc);
+        bundle.insert_markdown("j-crlf.md", crlf_doc);
+        bundle.insert_markdown("k-blank.md", extra_blank);
+        bundle.insert_markdown("l-clean.md", "---\ntype: Concept\n---\n\n# Clean\n");
         let formatted_bundle = format_bundle(&bundle);
         let findings = formatted_bundle.check_findings();
         assert_eq!(
@@ -961,39 +1241,99 @@ tags: [a, b]
                     reason: FormatDiffReason::TableAlignment,
                 },
                 FormatCheckFinding {
-                    path: "b-fm.md".into(),
+                    path: "b-flow-seq.md".into(),
                     line: 3,
                     column: 6,
-                    reason: FormatDiffReason::FrontmatterNormalization,
+                    reason: FormatDiffReason::FlowSequenceToBlockSequence,
                 },
                 FormatCheckFinding {
-                    path: "c-ws.md".into(),
+                    path: "c-flow-map.md".into(),
+                    line: 3,
+                    column: 10,
+                    reason: FormatDiffReason::FlowMappingToBlockMapping,
+                },
+                FormatCheckFinding {
+                    path: "d-indent.md".into(),
+                    line: 4,
+                    column: 1,
+                    reason: FormatDiffReason::FrontmatterIndentation,
+                },
+                FormatCheckFinding {
+                    path: "e-spacing.md".into(),
+                    line: 2,
+                    column: 7,
+                    reason: FormatDiffReason::FrontmatterSpacing,
+                },
+                FormatCheckFinding {
+                    path: "f-comment.md".into(),
+                    line: 2,
+                    column: 14,
+                    reason: FormatDiffReason::FrontmatterComments,
+                },
+                FormatCheckFinding {
+                    path: "g-quoting.md".into(),
+                    line: 3,
+                    column: 14,
+                    reason: FormatDiffReason::ScalarQuoting,
+                },
+                FormatCheckFinding {
+                    path: "h-spelling.md".into(),
+                    line: 3,
+                    column: 8,
+                    reason: FormatDiffReason::ScalarSpelling,
+                },
+                FormatCheckFinding {
+                    path: "i-ws.md".into(),
                     line: 7,
                     column: 7,
                     reason: FormatDiffReason::TrailingWhitespace,
                 },
                 FormatCheckFinding {
-                    path: "d-crlf.md".into(),
+                    path: "j-crlf.md".into(),
                     line: 5,
                     column: 8,
                     reason: FormatDiffReason::LineEnding,
                 },
                 FormatCheckFinding {
-                    path: "e-blank.md".into(),
+                    path: "k-blank.md".into(),
                     line: 7,
                     column: 1,
                     reason: FormatDiffReason::BlankLines,
                 },
             ]
         );
-        assert_eq!(findings[0].to_string(), "a-table.md:7: table alignment");
+        let lines: Vec<String> = findings.iter().map(|f| f.to_string()).collect();
         assert_eq!(
-            findings[1].to_string(),
-            "b-fm.md:3: frontmatter normalization"
+            lines,
+            vec![
+                "a-table.md:7: table alignment",
+                "b-flow-seq.md:3: flow sequence to block sequence",
+                "c-flow-map.md:3: flow mapping to block mapping",
+                "d-indent.md:4: frontmatter indentation",
+                "e-spacing.md:2: frontmatter spacing",
+                "f-comment.md:2: frontmatter comments",
+                "g-quoting.md:3: scalar quoting",
+                "h-spelling.md:3: scalar spelling",
+                "i-ws.md:7: trailing whitespace",
+                "j-crlf.md:5: line ending",
+                "k-blank.md:7: blank lines",
+            ]
         );
-        assert_eq!(findings[2].to_string(), "c-ws.md:7: trailing whitespace");
-        assert_eq!(findings[3].to_string(), "d-crlf.md:5: line ending");
-        assert_eq!(findings[4].to_string(), "e-blank.md:7: blank lines");
+        for reason in [
+            FormatDiffReason::TableAlignment,
+            FormatDiffReason::TrailingWhitespace,
+            FormatDiffReason::LineEnding,
+            FormatDiffReason::BlankLines,
+            FormatDiffReason::FlowSequenceToBlockSequence,
+            FormatDiffReason::FlowMappingToBlockMapping,
+            FormatDiffReason::FrontmatterIndentation,
+            FormatDiffReason::FrontmatterSpacing,
+            FormatDiffReason::FrontmatterComments,
+            FormatDiffReason::ScalarQuoting,
+            FormatDiffReason::ScalarSpelling,
+        ] {
+            assert_eq!(reason.to_string(), reason.as_str());
+        }
 
         // Duplicate key error in format_document reports second line and mentions first line.
         let dup_err = format_document(

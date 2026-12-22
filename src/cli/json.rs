@@ -9,9 +9,10 @@
 use std::io::{self, Write};
 use std::path::Path;
 
+use okfq::core::deadlinks::DeadLinkDiagnostic;
 use okfq::{
-    CachedIndexEntry, DeadLinkFinding, IndexError, IndexState, LinksQueryError, OperationalError,
-    PruneReport, SearchHit, TocNode, TocQueryError, TypeCount, ValidationFinding,
+    CachedIndexEntry, IndexError, IndexState, LinksQueryError, OperationalError, PruneReport,
+    SearchHit, TocNode, TocQueryError, TypeCount, ValidationFinding,
 };
 use serde::Serialize;
 
@@ -270,11 +271,15 @@ fn path_to_string(path: &Path) -> String {
 }
 
 /// Serializes `okfq deadlinks --format json` stdout payload as compact single-line JSON.
+///
+/// Each finding object carries the `message` of its [`DeadLinkDiagnostic`], which ends with the
+/// case mismatch hint when the target differs from an existing in-bundle entry only in letter
+/// case (`REQ-DL-11`).
 pub(crate) fn serialize_deadlinks(
     bundle: &Path,
-    findings: &[DeadLinkFinding],
+    diagnostics: &[DeadLinkDiagnostic],
 ) -> Result<String, serde_json::Error> {
-    let status = if findings.is_empty() {
+    let status = if diagnostics.is_empty() {
         STATUS_OK
     } else {
         STATUS_FINDINGS
@@ -284,15 +289,15 @@ pub(crate) fn serialize_deadlinks(
         command: "deadlinks",
         bundle: path_to_string(bundle),
         status,
-        findings: findings
+        findings: diagnostics
             .iter()
-            .map(|finding| DeadlinkJsonFinding {
-                path: finding.source_path.as_str(),
-                line: finding.line,
-                column: finding.column,
-                kind: finding.kind.as_str(),
-                message: format!("unresolved {} target '{}'", finding.kind, finding.target),
-                detail: finding.target.as_str(),
+            .map(|diagnostic| DeadlinkJsonFinding {
+                path: diagnostic.finding.source_path.as_str(),
+                line: diagnostic.finding.line,
+                column: diagnostic.finding.column,
+                kind: diagnostic.finding.kind.as_str(),
+                message: diagnostic.message(),
+                detail: diagnostic.finding.target.as_str(),
             })
             .collect(),
     };

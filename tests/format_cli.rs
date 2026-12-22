@@ -442,7 +442,7 @@ fn unwritable_file_needing_formatting_exits_2_in_write_mode_and_1_in_check_mode(
     let check_out = assert_check_explicit_matches_omitted(&bundle_dir);
     assert_exact_findings(
         &check_out,
-        &["concepts/readonly.md:2: frontmatter normalization"],
+        &["concepts/readonly.md:2: frontmatter spacing"],
         "okfq format: 1 formatted, 1 need formatting, 0 invalid\n",
     );
 
@@ -1359,7 +1359,7 @@ fn needs_formatting_alongside_formatting_errors_separates_check_and_writes_zero_
         assert_finding_prefixes(
             &check_out,
             &[
-                "concepts/dirty.md:2: frontmatter normalization",
+                "concepts/dirty.md:2: frontmatter spacing",
                 "invalid: concepts/invalid.md:3: invalid YAML 1.2 frontmatter:",
             ],
             "okfq format: 1 formatted, 1 need formatting, 1 invalid\n",
@@ -1496,42 +1496,118 @@ fn repository_docs_bundle_check_mode_is_strictly_read_only_without_operational_e
 }
 
 #[test]
-fn check_mode_reports_exact_path_line_and_first_difference_reason_for_all_five_reasons() {
+fn check_mode_reports_exact_path_line_and_first_difference_reason_for_every_reason() {
     let temp = TempDir::new("format-check-reasons");
     let bundle_dir = temp.child("docs");
 
+    // Body reasons.
     write_file(
-        &bundle_dir.join("1-table.md"),
+        &bundle_dir.join("01-table.md"),
         "---\ntype: Concept\n---\n\n# Table\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n",
     );
     write_file(
-        &bundle_dir.join("2-frontmatter.md"),
-        "---\ntype: Concept\ntags: [a, b]\n---\n\n# Frontmatter\n",
-    );
-    write_file(
-        &bundle_dir.join("3-trailing-ws.md"),
+        &bundle_dir.join("02-trailing-ws.md"),
         "---\ntype: Concept\n---\n\n# Heading\n\nBody text.   \n",
     );
     write_file(
-        &bundle_dir.join("4-line-ending.md"),
+        &bundle_dir.join("03-line-ending.md"),
         "---\ntype: Concept\n---\n\n# Heading\r\n",
     );
     write_file(
-        &bundle_dir.join("5-blank-lines.md"),
+        &bundle_dir.join("04-blank-lines.md"),
         "---\ntype: Concept\n---\n\n# Heading\n\n\nBody.\n",
+    );
+    // Frontmatter reasons, one file per kind of normalization.
+    write_file(
+        &bundle_dir.join("05-flow-sequence.md"),
+        "---\ntype: Concept\ntags: [a, b]\n---\n\n# Flow Sequence\n",
+    );
+    write_file(
+        &bundle_dir.join("06-flow-mapping.md"),
+        "---\ntype: Concept\nexecutor: {resource: /runners/duckdb.md}\n---\n\n# Flow Mapping\n",
+    );
+    write_file(
+        &bundle_dir.join("07-indentation.md"),
+        "---\ntype: Concept\nsources:\n- resource: ./a.md\n---\n\n# Indentation\n",
+    );
+    write_file(
+        &bundle_dir.join("08-spacing.md"),
+        "---\ntype:   Concept\n---\n\n# Spacing\n",
+    );
+    write_file(
+        &bundle_dir.join("09-comments.md"),
+        "---\ntype: Concept # the type\n---\n\n# Comments\n",
+    );
+    write_file(
+        &bundle_dir.join("10-quoting.md"),
+        "---\ntype: Concept\nokf_version: '0.3'\n---\n\n# Quoting\n",
+    );
+    write_file(
+        &bundle_dir.join("11-spelling.md"),
+        "---\ntype: Concept\nx-hex: 0x10\n---\n\n# Spelling\n",
+    );
+    // A blank line inside the frontmatter is removed and named with the body reason.
+    write_file(
+        &bundle_dir.join("12-frontmatter-blank.md"),
+        "---\ntype: Concept\n\ntitle: X\n---\n\n# Frontmatter Blank\n",
     );
 
     let check_out = assert_check_explicit_matches_omitted(&bundle_dir);
     assert_exact_findings(
         &check_out,
         &[
-            "1-table.md:7: table alignment",
-            "2-frontmatter.md:3: frontmatter normalization",
-            "3-trailing-ws.md:7: trailing whitespace",
-            "4-line-ending.md:5: line ending",
-            "5-blank-lines.md:7: blank lines",
+            "01-table.md:7: table alignment",
+            "02-trailing-ws.md:7: trailing whitespace",
+            "03-line-ending.md:5: line ending",
+            "04-blank-lines.md:7: blank lines",
+            "05-flow-sequence.md:3: flow sequence to block sequence",
+            "06-flow-mapping.md:3: flow mapping to block mapping",
+            "07-indentation.md:4: frontmatter indentation",
+            "08-spacing.md:2: frontmatter spacing",
+            "09-comments.md:2: frontmatter comments",
+            "10-quoting.md:3: scalar quoting",
+            "11-spelling.md:3: scalar spelling",
+            "12-frontmatter-blank.md:3: blank lines",
         ],
-        "okfq format: 0 formatted, 5 need formatting, 0 invalid\n",
+        "okfq format: 0 formatted, 12 need formatting, 0 invalid\n",
+    );
+
+    // `--format json` carries each reason as the `message` of its `unformatted` finding.
+    let json = run_okfq(
+        [
+            OsStr::new("format"),
+            OsStr::new("--check"),
+            OsStr::new("--format"),
+            OsStr::new("json"),
+            bundle_dir.as_os_str(),
+        ],
+        None,
+    );
+    assert_eq!(json.code, Some(1));
+    let report: serde_json::Value =
+        serde_json::from_str(&json.stdout).expect("valid format check JSON");
+    let messages: Vec<&str> = report["findings"]
+        .as_array()
+        .expect("findings array")
+        .iter()
+        .map(|finding| finding["message"].as_str().expect("string message"))
+        .collect();
+    assert_eq!(
+        messages,
+        vec![
+            "table alignment",
+            "trailing whitespace",
+            "line ending",
+            "blank lines",
+            "flow sequence to block sequence",
+            "flow mapping to block mapping",
+            "frontmatter indentation",
+            "frontmatter spacing",
+            "frontmatter comments",
+            "scalar quoting",
+            "scalar spelling",
+            "blank lines",
+        ]
     );
 }
 

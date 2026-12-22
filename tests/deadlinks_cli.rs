@@ -715,19 +715,121 @@ See [wrong-case](../Actors/developer.md).
         );
     }
 
+    // Each case-mismatched target names the existing entry it differs from only in letter case
+    // (`REQ-DL-11`); the link through the external directory symbolic link has no in-bundle
+    // entry and carries no hint.
     let expected: Vec<&str> = if cfg!(unix) {
         vec![
             "ExtRef.md:1: markdown link: extdir/doc.md",
-            "UseCases/Check.md:3: resource: /actors/Developer.md",
-            "UseCases/Check.md:6: markdown link: ../Actors/developer.md",
+            "UseCases/Check.md:3: resource: /actors/Developer.md (case mismatch: Actors/Developer.md)",
+            "UseCases/Check.md:6: markdown link: ../Actors/developer.md (case mismatch: Actors/Developer.md)",
         ]
     } else {
         vec![
-            "UseCases/Check.md:3: resource: /actors/Developer.md",
-            "UseCases/Check.md:6: markdown link: ../Actors/developer.md",
+            "UseCases/Check.md:3: resource: /actors/Developer.md (case mismatch: Actors/Developer.md)",
+            "UseCases/Check.md:6: markdown link: ../Actors/developer.md (case mismatch: Actors/Developer.md)",
         ]
     };
     assert_dead_link_findings(&run_deadlinks_bundle(&bundle_dir), 2, &expected);
+}
+
+#[test]
+fn case_mismatch_hint_names_existing_entry_in_text_and_json_without_changing_exit_status() {
+    let temp = TempDir::new("cli-case-mismatch-hint");
+    let bundle_dir = temp.child("docs");
+    write_file(
+        &bundle_dir.join("concepts/cache.md"),
+        "---\ntype: Concept\ntitle: Cache\n---\n\n# Cache\n",
+    );
+    write_file(&bundle_dir.join("Actors/index.md"), "# Actors\n");
+    write_file(
+        &bundle_dir.join("concepts/search-index.md"),
+        "\
+---
+type: Concept
+title: Search Index
+resource: /concepts/Cache.md
+superseded_by: ./Cache.md
+---
+
+See [Cache](Cache.md) and [Missing](missing.md).
+",
+    );
+    write_file(
+        &bundle_dir.join("guides/deploy.md"),
+        "See [actors](../actors/), [cache](/concepts/cache.md) and [missing](../concepts/missing.md).\n",
+    );
+
+    // Text: every kind of reference carries the hint, a target with no such entry carries none,
+    // and the verdict (exit 1, six findings) is that of the same bundle without hints.
+    let expected = [
+        "concepts/search-index.md:4: resource: /concepts/Cache.md (case mismatch: concepts/cache.md)",
+        "concepts/search-index.md:5: superseded_by: ./Cache.md (case mismatch: concepts/cache.md)",
+        "concepts/search-index.md:8: markdown link: Cache.md (case mismatch: concepts/cache.md)",
+        "concepts/search-index.md:8: markdown link: missing.md",
+        "guides/deploy.md:1: markdown link: ../actors/ (case mismatch: Actors)",
+        "guides/deploy.md:1: markdown link: ../concepts/missing.md",
+    ];
+    let text = run_deadlinks_bundle(&bundle_dir);
+    assert_dead_link_findings(&text, 2, &expected);
+    let quiet = run_okfq(
+        [
+            OsStr::new("deadlinks"),
+            OsStr::new("--quiet"),
+            OsStr::new("--bundle"),
+            bundle_dir.as_os_str(),
+        ],
+        None,
+    );
+    assert_eq!(quiet.code, Some(1));
+    assert_eq!(quiet.stdout, text.stdout);
+    assert!(quiet.stderr.is_empty());
+
+    // JSON: the hint ends `"message"` while `"detail"` keeps the target as written, and the
+    // report has one finding per text line with the same exit status and summary.
+    let json = run_okfq(
+        [
+            OsStr::new("deadlinks"),
+            OsStr::new("--bundle"),
+            bundle_dir.as_os_str(),
+            OsStr::new("--format"),
+            OsStr::new("json"),
+        ],
+        None,
+    );
+    assert_eq!(json.code, Some(1));
+    assert_eq!(json.stderr, "okfq deadlinks: 2 concepts, 6 dead links\n");
+    assert_eq!(json.stdout.lines().count(), 1);
+    let report: serde_json::Value =
+        serde_json::from_str(&json.stdout).expect("deadlinks stdout is valid JSON");
+    assert_eq!(report["status"], "findings");
+    let findings = report["findings"].as_array().expect("findings array");
+    assert_eq!(findings.len(), expected.len());
+    let messages: Vec<&str> = findings
+        .iter()
+        .map(|finding| finding["message"].as_str().expect("string message"))
+        .collect();
+    assert_eq!(
+        messages,
+        vec![
+            "unresolved resource target '/concepts/Cache.md' (case mismatch: concepts/cache.md)",
+            "unresolved superseded_by target './Cache.md' (case mismatch: concepts/cache.md)",
+            "unresolved markdown link target 'Cache.md' (case mismatch: concepts/cache.md)",
+            "unresolved markdown link target 'missing.md'",
+            "unresolved markdown link target '../actors/' (case mismatch: Actors)",
+            "unresolved markdown link target '../concepts/missing.md'",
+        ]
+    );
+    for finding in findings {
+        let obj = finding.as_object().expect("finding object");
+        assert_eq!(obj.len(), 6);
+    }
+    assert_eq!(findings[0]["detail"], "/concepts/Cache.md");
+    assert_eq!(findings[0]["kind"], "resource");
+    assert_eq!(findings[0]["line"], 4);
+    assert_eq!(findings[2]["detail"], "Cache.md");
+    assert_eq!(findings[3]["detail"], "missing.md");
+    assert_eq!(findings[3].get("case_mismatch"), None);
 }
 
 #[test]

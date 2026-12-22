@@ -41,14 +41,15 @@ use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use okfq::bundle::{BundleWriteError, HostPathResolution, write_formatted_bundle};
+use okfq::core::deadlinks::{DeadLinkDiagnostic, diagnose_deadlinks};
 use okfq::{
-    AbsentFilterValue, BundleRoot, BundleSnapshot, CachedIndexEntry, ConceptGraph, DeadLinkFinding,
-    FindQuery, FindQueryError, FormatCheckFinding, FormatError, FormattedBundle, IndexCache,
-    IndexDirectory, IndexError, IndexState, LinksQuery, LinksQueryError, OperationalError,
-    PruneReport, QueryExplanation, SearchHit, TocNode, TocQuery, TocQueryError, TocSubdirErrorKind,
-    TypeCount, UnknownConceptReason, UtcTimestamp, ValidationFinding, build_toc, check_deadlinks,
-    compare_freshness, evaluate_find, extract_search_documents, format_bundle, load_bundle,
-    render_toc, resolve_starting_concept, resolve_toc_subdir, traverse_links, validate_bundle,
+    AbsentFilterValue, BundleRoot, BundleSnapshot, CachedIndexEntry, ConceptGraph, FindQuery,
+    FindQueryError, FormatCheckFinding, FormatError, FormattedBundle, IndexCache, IndexDirectory,
+    IndexError, IndexState, LinksQuery, LinksQueryError, OperationalError, PruneReport,
+    QueryExplanation, SearchHit, TocNode, TocQuery, TocQueryError, TocSubdirErrorKind, TypeCount,
+    UnknownConceptReason, UtcTimestamp, ValidationFinding, build_toc, compare_freshness,
+    evaluate_find, extract_search_documents, format_bundle, load_bundle, render_toc,
+    resolve_starting_concept, resolve_toc_subdir, traverse_links, validate_bundle,
 };
 
 use crate::cli::args::{
@@ -294,7 +295,7 @@ struct SearchOutcome {
 enum CommandOutcome {
     Deadlinks {
         bundle: PathBuf,
-        findings: Vec<DeadLinkFinding>,
+        findings: Vec<DeadLinkDiagnostic>,
         concept_count: usize,
         quiet: bool,
         format: OutputFormat,
@@ -985,7 +986,7 @@ where
             let concept_count = ConceptGraph::build(&loaded.snapshot).node_count();
             Ok(CommandOutcome::Deadlinks {
                 bundle: loaded.root.canonical_path().to_path_buf(),
-                findings: check_deadlinks(&loaded.snapshot),
+                findings: diagnose_deadlinks(&loaded.snapshot),
                 concept_count,
                 quiet,
                 format,
