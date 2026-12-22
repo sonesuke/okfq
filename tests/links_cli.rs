@@ -2771,8 +2771,8 @@ fn bundle_root_without_index_md_notes_nearest_ancestor_declaring_okf_version() {
 }
 
 // -----------------------------------------------------------------------------
-// Rows recorded under `## Uncovered` of `docs/quality-assurance/links.md`, and the rows 38 and 64
-// check that does not depend on the privilege of the runner
+// Rows recorded under `## Uncovered` of `docs/quality-assurance/links.md`, and the rows 38 and 65
+// check as a test of its own
 // -----------------------------------------------------------------------------
 
 /// `adjacent concepts`: `use-cases/check-deadlinks.md` has two outgoing and two incoming neighbors
