@@ -2769,3 +2769,287 @@ fn bundle_root_without_index_md_notes_nearest_ancestor_declaring_okf_version() {
     assert_eq!(root.code, Some(0));
     assert_eq!(root.stderr, "okfq links: 0 results\n");
 }
+
+// -----------------------------------------------------------------------------
+// Rows recorded under `## Uncovered` of `docs/quality-assurance/links.md`, and the rows 38 and 64
+// check that does not depend on the privilege of the runner
+// -----------------------------------------------------------------------------
+
+/// `adjacent concepts`: `use-cases/check-deadlinks.md` has two outgoing and two incoming neighbors
+/// (the fixture of `adjacent_concepts_cover_default_direction_edge_forms_and_flag_ordering`).
+fn write_adjacent_concepts_bundle(bundle_dir: &Path) {
+    write_file(
+        &bundle_dir.join("use-cases/check-deadlinks.md"),
+        concept_with_fm(
+            "resource: /targets/out-path.md",
+            "See [out link](../targets/out-link.md#sec).",
+        ),
+    );
+    write_file(
+        &bundle_dir.join("targets/out-link.md"),
+        concept_doc("# Out Link"),
+    );
+    write_file(
+        &bundle_dir.join("targets/out-path.md"),
+        concept_doc("# Out Path"),
+    );
+    write_file(
+        &bundle_dir.join("callers/in-link.md"),
+        concept_doc("Calls [check](../use-cases/check-deadlinks.md)."),
+    );
+    write_file(
+        &bundle_dir.join("callers/in-path.md"),
+        concept_with_fm("superseded_by: /use-cases/check-deadlinks.md", "# In Path"),
+    );
+}
+
+const ADJACENT_PATHS: &[&str] = &[
+    "callers/in-link.md",
+    "callers/in-path.md",
+    "targets/out-link.md",
+    "targets/out-path.md",
+];
+
+/// Row 7 under `--format json`: an invalid `--depth`, `--direction` or `--edge` value with
+/// `--bundle <path>` writes the `JSON error object`. Nearest existing runs: the `usage` and
+/// `unknown_concept` blocks of `format_json_fixture_round_trips_counts_and_emits_structured_errors`.
+#[test]
+fn invalid_traversal_options_with_format_json_emit_json_error_object() {
+    let temp = TempDir::new("links-invalid-options-json");
+    let bundle_dir = temp.child("docs");
+    write_file(
+        &bundle_dir.join("use-cases/check-deadlinks.md"),
+        concept_doc("# Check"),
+    );
+    let before = fingerprint_tree(&bundle_dir);
+
+    let cases: &[(&[&str], &str)] = &[
+        (&["--depth", "0"], "--depth"),
+        (&["--depth=abc"], "--depth"),
+        (&["--depth", "-1"], "--depth"),
+        (&["--direction", "sideways"], "--direction"),
+        (&["--direction=OUT"], "--direction"),
+        (&["--edge", "wikilink"], "--edge"),
+        (&["--edge=ALL"], "--edge"),
+    ];
+    for (option_args, needle) in cases {
+        for format_args in [&["--format", "json"][..], &["--format=json"][..]] {
+            let mut args: Vec<&str> = option_args.to_vec();
+            args.extend_from_slice(format_args);
+            let output = run_links_bundle(&bundle_dir, "use-cases/check-deadlinks", &args);
+
+            assert_eq!(
+                output.code,
+                Some(2),
+                "args={args:?}, stderr={:?}",
+                output.stderr
+            );
+            assert!(output.stdout.is_empty(), "stdout={:?}", output.stdout);
+            assert!(output.stderr.ends_with('\n') && output.stderr.lines().count() == 1);
+            let value: serde_json::Value =
+                serde_json::from_str(&output.stderr).expect("stderr must be a JSON error object");
+            assert_eq!(value["schema"], 1);
+            assert_eq!(value["command"], "links");
+            assert_eq!(value["status"], "error");
+            assert_eq!(value["error"]["kind"], "invalid_query");
+            assert!(
+                value["error"]["message"]
+                    .as_str()
+                    .is_some_and(|message| message.contains(needle)),
+                "message={:?}",
+                value["error"]["message"]
+            );
+            assert!(value["error"].get("path").is_none());
+        }
+    }
+    assert_eq!(fingerprint_tree(&bundle_dir), before);
+}
+
+/// Row 27: a host path for the starting concept at the `adjacent concepts` level, with
+/// `--bundle <path>`. Nearest existing run: the first block of
+/// `host_path_resolution_inside_and_outside_bundle_and_concept_hint_text`.
+#[test]
+fn host_path_for_adjacent_concepts_resolves_like_the_concept_file_path() {
+    let temp = TempDir::new("links-host-path-adjacent");
+    let bundle_dir = temp.child("docs");
+    write_adjacent_concepts_bundle(&bundle_dir);
+    let before = fingerprint_tree(&bundle_dir);
+
+    let absolute = bundle_dir.join("use-cases/check-deadlinks.md");
+    let absolute_str = absolute.to_str().expect("test path must be UTF-8");
+    for operand in [
+        "docs/use-cases/check-deadlinks.md",
+        "./docs/use-cases/check-deadlinks.md",
+        "docs/use-cases/check-deadlinks",
+        absolute_str,
+    ] {
+        let output = run_okfq(["links", "--bundle", "docs", operand], Some(temp.path()));
+        assert_sorted_concept_paths(&output, ADJACENT_PATHS);
+    }
+    assert_eq!(fingerprint_tree(&bundle_dir), before);
+}
+
+/// Rows 55 and 56: `--quiet` on a completed `text` run at `adjacent concepts` and at
+/// `isolated concept`, with a `concept file path` and `--bundle <path>`. Nearest existing runs:
+/// `links --quiet --bundle docs use-cases/validate-bundle` and `zero_quiet` in
+/// `quiet_suppresses_stderr_summary_while_preserving_results_and_errors`.
+#[test]
+fn quiet_on_completed_text_runs_at_adjacent_and_isolated_concepts() {
+    let temp = TempDir::new("links-quiet-text");
+    let adjacent_dir = temp.child("adjacent");
+    write_adjacent_concepts_bundle(&adjacent_dir);
+    let isolated_dir = temp.child("isolated");
+    write_file(
+        &isolated_dir.join("use-cases/check-deadlinks.md"),
+        concept_doc("# Isolated concept with no concept-to-concept edges"),
+    );
+    write_file(
+        &isolated_dir.join("other/unconnected.md"),
+        concept_doc("# Another unconnected concept"),
+    );
+
+    for quiet_args in [&["--quiet"][..], &["--depth", "1", "--quiet"][..]] {
+        // Row 55.
+        let adjacent = assert_explicit_matches_omitted(
+            &adjacent_dir,
+            "use-cases/check-deadlinks.md",
+            quiet_args,
+        );
+        assert_eq!(adjacent.code, Some(0));
+        assert_eq!(adjacent.stdout, format!("{}\n", ADJACENT_PATHS.join("\n")));
+        assert!(adjacent.stderr.is_empty(), "stderr={:?}", adjacent.stderr);
+
+        // Row 56.
+        let isolated = assert_explicit_matches_omitted(
+            &isolated_dir,
+            "use-cases/check-deadlinks.md",
+            quiet_args,
+        );
+        assert_eq!(isolated.code, Some(0));
+        assert!(isolated.stdout.is_empty(), "stdout={:?}", isolated.stdout);
+        assert!(isolated.stderr.is_empty(), "stderr={:?}", isolated.stderr);
+    }
+
+    // `--quiet` before `--bundle` gives the same outcome as after `<concept>`.
+    let leading = run_okfq(
+        [
+            OsStr::new("links"),
+            OsStr::new("--quiet"),
+            OsStr::new("--bundle"),
+            adjacent_dir.as_os_str(),
+            OsStr::new("use-cases/check-deadlinks.md"),
+        ],
+        None,
+    );
+    assert_eq!(leading.code, Some(0));
+    assert_eq!(leading.stdout, format!("{}\n", ADJACENT_PATHS.join("\n")));
+    assert!(leading.stderr.is_empty());
+}
+
+/// Rows 38 and 64: an unreadable in-bundle `.md` file, run as an unprivileged user. Where the test
+/// runs as an unprivileged user permission bits are enforced and `okfq` runs as that user; where
+/// they are not enforced (a privileged runner), `okfq` is run as the unprivileged user `nobody`
+/// (uid and gid `65534`) from a copy of the binary placed inside the world-readable fixture, so
+/// the check is never vacuous. Nearest existing run: the second block of
+/// `unreadable_bundle_root_file_and_inaccessible_cwd_exit_2`.
+#[cfg(unix)]
+#[test]
+fn unreadable_md_file_exits_2_naming_bundle_path_and_file_as_an_unprivileged_user() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::process::CommandExt;
+
+    const UNPRIVILEGED_ID: u32 = 65534;
+
+    let drop_privileges = !permission_bits_are_enforced();
+
+    let temp = TempDir::new("links-unreadable-md-unprivileged");
+    let set_mode = |path: &Path, mode: u32| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+            .expect("permissions must be settable");
+    };
+    set_mode(temp.path(), 0o755);
+
+    let bundle_dir = temp.child("bundle");
+    write_file(
+        &bundle_dir.join("behaviors/deadlinks.md"),
+        concept_doc("# Deadlinks"),
+    );
+    let locked_md = bundle_dir.join("concepts/locked.md");
+    write_file(&locked_md, concept_doc("# Locked"));
+    for dir in [
+        bundle_dir.clone(),
+        bundle_dir.join("behaviors"),
+        bundle_dir.join("concepts"),
+    ] {
+        set_mode(&dir, 0o755);
+    }
+    set_mode(&bundle_dir.join("behaviors/deadlinks.md"), 0o644);
+
+    let binary = temp.child("okfq");
+    std::fs::copy(OKFQ_BIN, &binary).expect("okfq binary must be copyable");
+    set_mode(&binary, 0o755);
+
+    let run = |args: &[&str], cwd: Option<&Path>| {
+        let mut command = Command::new(&binary);
+        command.args(args);
+        if let Some(dir) = cwd {
+            command.current_dir(dir);
+        }
+        if drop_privileges {
+            command.uid(UNPRIVILEGED_ID).gid(UNPRIVILEGED_ID);
+        }
+        let output = command.output().expect("okfq binary must execute");
+        CliOutput {
+            code: output.status.code(),
+            stdout: String::from_utf8(output.stdout).expect("stdout must be UTF-8"),
+            stderr: String::from_utf8(output.stderr).expect("stderr must be UTF-8"),
+        }
+    };
+
+    let _guard = UnreadableGuard::new(locked_md.clone(), 0o644);
+    let bundle_str = bundle_dir.display().to_string();
+    let canonical_bundle_str = bundle_dir
+        .canonicalize()
+        .expect("bundle dir canonicalizable")
+        .display()
+        .to_string();
+
+    // Row 38: `--bundle <path>`.
+    assert_operational_error(
+        &run(
+            &["links", "--bundle", &bundle_str, "behaviors/deadlinks.md"],
+            None,
+        ),
+        &[&bundle_str, "concepts/locked.md"],
+    );
+    // Row 64: `--bundle` omitted.
+    assert_operational_error(
+        &run(&["links", "behaviors/deadlinks.md"], Some(&bundle_dir)),
+        &[&canonical_bundle_str, "concepts/locked.md"],
+    );
+}
+
+/// The scenario `Traverse a cyclic graph up to depth 2`: a three-concept cycle
+/// (`a.md` -> `b.md` -> `c.md` -> `a.md`), a `concept file path` and `--depth 2` in `text` mode.
+/// Nearest existing run: the first block of
+/// `cyclic_graph_and_self_link_only_terminate_and_exclude_starting_concept`, which passes
+/// `--depth 2` with a `concept ID` (and with `--direction out` for a `concept file path`).
+#[test]
+fn three_concept_cycle_with_concept_file_path_and_depth_2_terminates_and_excludes_start() {
+    let temp = TempDir::new("links-three-cycle-depth-2");
+    let bundle_dir = temp.child("docs");
+    write_file(&bundle_dir.join("a.md"), concept_doc("See [b](b.md)."));
+    write_file(&bundle_dir.join("b.md"), concept_doc("See [c](c.md)."));
+    write_file(&bundle_dir.join("c.md"), concept_doc("See [a](a.md)."));
+
+    for concept in ["a.md", "./a.md"] {
+        assert_sorted_concept_paths(
+            &assert_explicit_matches_omitted(&bundle_dir, concept, &["--depth", "2"]),
+            &["b.md", "c.md"],
+        );
+        assert_sorted_concept_paths(
+            &assert_explicit_matches_omitted(&bundle_dir, concept, &["--depth=2"]),
+            &["b.md", "c.md"],
+        );
+    }
+}
