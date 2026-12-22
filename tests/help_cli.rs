@@ -330,7 +330,7 @@ fn subcommand_help_forms_emit_identical_stdout_for_all_ten_subcommands() {
         (
             "find",
             &[
-                "okfq find [--bundle <path> | <bundle>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale] [--list-types] [--quiet] [--format <fmt>]",
+                "okfq find [--bundle <path> | <bundle>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>]... [--trust <tier>] [--stale] [--list-types] [--quiet] [--format <fmt>]",
                 "<bundle>",
                 "--bundle <path>",
                 "default: .",

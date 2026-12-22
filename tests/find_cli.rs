@@ -1,5 +1,5 @@
 //! End-to-end CLI tests invoking the compiled `okfq` binary for
-//! `okfq find [--bundle <path> | <bundle>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>] [--trust <tier>] [--stale] [--list-types]`.
+//! `okfq find [--bundle <path> | <bundle>] [--tag <tag>]... [--type <type>]... [--where <field=value>]... [--match <pattern> [--regex]] [--status <status>]... [--trust <tier>] [--stale] [--list-types]`.
 //!
 //! Verifies every expected-value row in `docs/behaviors/find.md`, every scenario in
 //! `docs/use-cases/find-concepts.md`, every requirement (`REQ-FIND-01` through `REQ-FIND-09`),
@@ -402,7 +402,6 @@ fn invalid_filter_arguments_exit_2_from_cli_alone_for_explicit_and_omitted_bundl
         (&["--trust"], &["--trust"]),
         (&["--match", "a", "--match", "b"], &["--match"]),
         (&["--regex", "--regex"], &["--regex"]),
-        (&["--status", "draft", "--status=stable"], &["--status"]),
         (
             &["--trust", "unverified", "--trust=human-reviewed"],
             &["--trust"],
@@ -1016,6 +1015,51 @@ fn status_filter_defaults_absent_to_stable_and_retains_unknown_raw_values() {
         &assert_explicit_matches_omitted(&bundle_dir, &["--status", "archived"]),
         &[
             "note: no concept has status 'archived'; known values are 'draft', 'stable', 'deprecated'.",
+        ],
+    );
+
+    // Repeated `--status` values combine with OR; each distinct absent value gets its own note.
+    assert_sorted_concept_paths(
+        &assert_explicit_matches_omitted(&bundle_dir, &["--status", "stable", "--status=draft"]),
+        &[
+            "absent.md",
+            "draft.md",
+            "empty.md",
+            "explicit-stable.md",
+            "null.md",
+        ],
+    );
+    assert_sorted_concept_paths(
+        &assert_explicit_matches_omitted(
+            &bundle_dir,
+            &["--status", "draft", "--status", "retired"],
+        ),
+        &["custom.md", "draft.md"],
+    );
+    let mixed_status = assert_explicit_matches_omitted(
+        &bundle_dir,
+        &["--status", "draft", "--status", "archived"],
+    );
+    assert_eq!(mixed_status.code, Some(0));
+    assert_eq!(mixed_status.stdout, "draft.md\n");
+    assert_eq!(
+        mixed_status.stderr,
+        "note: no concept has status 'archived'; known values are 'draft', 'stable', 'deprecated'.\nokfq find: 1 results\n"
+    );
+    assert_empty_with_notes(
+        &assert_explicit_matches_omitted(
+            &bundle_dir,
+            &[
+                "--status",
+                "archived",
+                "--status=unknownx",
+                "--status",
+                "archived",
+            ],
+        ),
+        &[
+            "note: no concept has status 'archived'; known values are 'draft', 'stable', 'deprecated'.",
+            "note: no concept has status 'unknownx'; known values are 'draft', 'stable', 'deprecated'.",
         ],
     );
 
