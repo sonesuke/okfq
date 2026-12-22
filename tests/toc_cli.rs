@@ -2299,3 +2299,440 @@ fn toc_from_a_parent_directory_without_index_md_notes_the_ancestor_bundle_root()
     assert_eq!(root.code, Some(0));
     assert_eq!(root.stderr, "okfq toc: 1 concept\n");
 }
+
+// -----------------------------------------------------------------------------
+// Closing the `e2e (CI)` gaps of `docs/quality-assurance/toc.md` (`## Uncovered`): `JSON error
+// object` on exit `2`, the explicit `text` spellings, and the `--quiet` and `--format json` runs
+// on a synthetic `nested hierarchy` fixture
+// -----------------------------------------------------------------------------
+
+/// Asserts the `JSON error object` of `okfq toc`: exit `2`, `empty` `standard output`, and one
+/// LF-terminated JSON line on `standard error` with the given `error.kind` (and `error.path`
+/// when given).
+fn assert_json_error(output: &CliOutput, kind: &str, path: Option<&str>) {
+    assert_eq!(
+        output.code,
+        Some(2),
+        "expected exit 2; stdout={:?}, stderr={:?}",
+        output.stdout,
+        output.stderr
+    );
+    assert!(
+        output.stdout.is_empty(),
+        "JSON error must leave stdout empty, got {:?}",
+        output.stdout
+    );
+    assert!(output.stderr.ends_with('\n') && !output.stderr.contains('\r'));
+    assert_eq!(output.stderr.lines().count(), 1, "{:?}", output.stderr);
+    let value: serde_json::Value =
+        serde_json::from_str(&output.stderr).expect("stderr must be one JSON error object");
+    assert_eq!(value["schema"], 1);
+    assert_eq!(value["command"], "toc");
+    assert_eq!(value["status"], "error");
+    assert_eq!(value["error"]["kind"], kind, "{:?}", output.stderr);
+    assert!(value["error"]["message"].is_string());
+    if let Some(path) = path {
+        assert_eq!(value["error"]["path"], path, "{:?}", output.stderr);
+    }
+}
+
+#[test]
+fn invalid_usage_under_json_exits_2_with_usage_error_object_for_explicit_and_omitted_bundle() {
+    // Nearest existing runs: `invalid_depth_and_usage_exit_2_for_explicit_and_omitted_bundle`
+    // (every `invalid usage` situation in `text`) and
+    // `format_json_fixture_emits_nested_tree_round_trips_counts_and_structured_errors`
+    // (`invalid --depth` under `json`).
+    let temp = TempDir::new("toc-json-invalid-usage");
+    let bundle_dir = temp.child("docs");
+    populate_nested_hierarchy(&bundle_dir);
+
+    let cases: &[&[&str]] = &[
+        &["constraints", "behaviors"],
+        &["--depth"],
+        &["--depth", "0", "--depth", "1"],
+        &["--depth=0", "--depth=1"],
+        &["--unknown"],
+        &["-d"],
+        &["--"],
+        &["--check"],
+        &["--direction", "out"],
+        &["--edge", "link"],
+        &["--tag", "okfq"],
+        &["--json"],
+        &["--write"],
+    ];
+
+    let before = fingerprint_tree(&bundle_dir);
+    for extra_args in cases {
+        let mut args = vec!["--format", "json"];
+        args.extend_from_slice(extra_args);
+        assert_json_error(&run_toc_bundle(&bundle_dir, &args), "usage", None);
+        assert_json_error(&run_toc_omitted(&bundle_dir, &args), "usage", None);
+
+        let mut equals_args = vec!["--format=json"];
+        equals_args.extend_from_slice(extra_args);
+        assert_json_error(&run_toc_bundle(&bundle_dir, &equals_args), "usage", None);
+    }
+    assert_eq!(fingerprint_tree(&bundle_dir), before);
+}
+
+#[test]
+fn json_error_object_on_exit_2_for_every_toc_level_that_fails_before_a_report() {
+    // Nearest existing runs: `non_directory_path_exits_2_naming_bundle_path_on_stderr`,
+    // `omitted_bundle_with_removed_current_working_directory_exits_2` and
+    // `invalid_target_subdirectories_exit_2_naming_subdir_and_reason` (all in `text`).
+    let temp = TempDir::new("toc-json-error-levels");
+    let bundle_dir = temp.child("docs");
+    let outside_dir = temp.child("outside");
+    populate_nested_hierarchy(&bundle_dir);
+    write_file(&bundle_dir.join("README.md"), "# Readme\n");
+    write_file(
+        &bundle_dir.join(".hidden/secret.md"),
+        concept_doc(Some("\"Hidden\""), None),
+    );
+    write_file(
+        &outside_dir.join("external.md"),
+        concept_doc(Some("\"External\""), None),
+    );
+    let readme = temp.child("NOT-A-BUNDLE.md");
+    write_file(&readme, "# Not a bundle directory\n");
+    let readme_str = readme.display().to_string();
+
+    // `non-directory path`: `--bundle <path>` to a regular file.
+    assert_json_error(
+        &run_toc_bundle(&readme, &["--format", "json"]),
+        "bundle_not_directory",
+        Some(&readme_str),
+    );
+    assert_json_error(
+        &run_toc_bundle(&readme, &["--format=json"]),
+        "bundle_not_directory",
+        Some(&readme_str),
+    );
+
+    // `<subdir>` levels, with `--bundle <path>` and with `--bundle` omitted: `missing
+    // subdirectory`, `file path`, `dot-path` and `path outside bundle root`.
+    let outside_str = outside_dir.display().to_string();
+    let host_outside_str = outside_dir.join("external.md").display().to_string();
+    let cases: &[(&str, &str)] = &[
+        ("no-such-dir", "invalid_subdir"),
+        ("README.md", "invalid_subdir"),
+        ("constraints/local/rust-toolset.md", "invalid_subdir"),
+        (".hidden", "invalid_subdir"),
+        ("constraints/.hidden", "invalid_subdir"),
+        ("..", "outside_bundle_root"),
+        ("../outside", "outside_bundle_root"),
+        (outside_str.as_str(), "outside_bundle_root"),
+        (host_outside_str.as_str(), "outside_bundle_root"),
+    ];
+    let before = fingerprint_tree(&bundle_dir);
+    for (subdir, kind) in cases {
+        assert_json_error(
+            &run_toc_bundle(&bundle_dir, &[subdir, "--format", "json"]),
+            kind,
+            Some(subdir),
+        );
+        assert_json_error(
+            &run_toc_omitted(&bundle_dir, &["--format=json", subdir]),
+            kind,
+            Some(subdir),
+        );
+    }
+    assert_eq!(fingerprint_tree(&bundle_dir), before);
+
+    // `omitted (unresolvable current working directory)`.
+    #[cfg(unix)]
+    {
+        let doomed_dir = temp.child("doomed");
+        create_dir(&doomed_dir);
+        let raw_output = Command::new("sh")
+            .arg("-c")
+            .arg(r#"cd "$1" && rmdir "$1" && exec "$2" toc --format json"#)
+            .arg("sh")
+            .arg(&doomed_dir)
+            .arg(OKFQ_BIN)
+            .output()
+            .expect("shell helper must execute okfq");
+        let output = CliOutput {
+            code: raw_output.status.code(),
+            stdout: String::from_utf8(raw_output.stdout).expect("stdout must be UTF-8"),
+            stderr: String::from_utf8(raw_output.stderr).expect("stderr must be UTF-8"),
+        };
+        assert_json_error(&output, "current_dir_unresolvable", None);
+    }
+
+    // `unreadable file`: an in-bundle `.md` file that cannot be read (gated on permission bits,
+    // like the `text` run `unreadable_bundle_root_files_and_inaccessible_cwd_exit_2_while_dot_and_external_are_unread`).
+    #[cfg(unix)]
+    if permission_bits_are_enforced() {
+        let locked_md = bundle_dir.join("constraints/deep/locked.md");
+        write_file(&locked_md, concept_doc(Some("\"Locked\""), None));
+        let _guard = UnreadableGuard::new(locked_md.clone(), 0o600);
+        for output in [
+            run_toc_bundle(&bundle_dir, &["--format", "json"]),
+            run_toc_bundle(&bundle_dir, &["constraints", "--format", "json"]),
+            run_toc_bundle(&bundle_dir, &["--depth", "0", "--format=json"]),
+            run_toc_omitted(&bundle_dir, &["--format", "json"]),
+        ] {
+            assert_json_error(&output, "file_unreadable", None);
+            assert!(output.stderr.contains("constraints/deep/locked.md"));
+        }
+    }
+}
+
+#[test]
+fn explicit_text_format_flag_renders_the_default_output_for_explicit_and_omitted_bundle() {
+    // Nearest existing runs: `nested_hierarchy_covers_unlimited_depth_0_1_2_and_subdir_scoping_and_arg_order`
+    // and `empty_and_concept_free_target_directories_exit_0_with_empty_stdout` (`--format` never passed).
+    let temp = TempDir::new("toc-explicit-text-format");
+    let bundle_dir = temp.child("docs");
+    let empty_dir = temp.child("empty");
+    populate_nested_hierarchy(&bundle_dir);
+    create_dir(&empty_dir);
+
+    for extra_args in [
+        &[][..],
+        &["--depth", "0"][..],
+        &["constraints"][..],
+        &["--quiet"][..],
+    ] {
+        let default = assert_explicit_matches_omitted(&bundle_dir, extra_args);
+        assert_eq!(default.code, Some(0));
+        for spelling in [&["--format", "text"][..], &["--format=text"][..]] {
+            let mut args: Vec<&str> = extra_args.to_vec();
+            args.extend_from_slice(spelling);
+            let explicit = assert_explicit_matches_omitted(&bundle_dir, &args);
+            assert_eq!(explicit.code, default.code);
+            assert_eq!(explicit.stdout, default.stdout);
+            assert_eq!(explicit.stderr, default.stderr);
+        }
+    }
+
+    let default_empty = assert_explicit_matches_omitted(&empty_dir, &[]);
+    assert_empty_toc(&default_empty);
+    for spelling in [&["--format", "text"][..], &["--format=text"][..]] {
+        assert_empty_toc(&assert_explicit_matches_omitted(&empty_dir, spelling));
+    }
+}
+
+#[test]
+fn existing_subdirectory_target_with_three_level_hierarchy_prunes_and_excludes_entries() {
+    // Nearest existing run:
+    // `nested_hierarchy_prunes_concept_free_subdirs_and_excludes_non_concepts_reserved_dots_and_ext_symlinks`
+    // (`<subdir>` `/constraints`, whose concept-bearing subdirectories are one level deep).
+    let temp = TempDir::new("toc-subdir-mixed-excluded");
+    let bundle_dir = temp.child("docs");
+    let outside_dir = temp.child("outside");
+    let scope = bundle_dir.join("scope");
+
+    write_file(
+        &bundle_dir.join("top.md"),
+        concept_doc(Some("\"Top\""), None),
+    );
+    write_file(
+        &scope.join("direct.md"),
+        concept_doc(Some("\"Direct\""), Some("\"Direct entry.\"")),
+    );
+    write_file(
+        &scope.join("child/one.md"),
+        concept_doc(Some("\"One\""), None),
+    );
+    write_file(
+        &scope.join("child/grand/two.md"),
+        concept_doc(Some("\"Two\""), None),
+    );
+    write_file(
+        &scope.join("child/grand/great/three.md"),
+        concept_doc(Some("\"Three\""), None),
+    );
+    // A concept-bearing child whose concepts live only in a descendant.
+    write_file(
+        &scope.join("deep/x/y/leaf.md"),
+        concept_doc(Some("\"Deep Leaf\""), None),
+    );
+    // Concept-free subdirectories (single-level and nested).
+    create_dir(&scope.join("empty-dir/nested-empty"));
+    write_file(&scope.join("assets-only/diagram.png"), b"PNG");
+    // Reserved files, non-concept `.md` files and malformed frontmatter.
+    write_file(
+        &scope.join("index.md"),
+        "---\ntype: Concept\ntitle: Ignored Index\n---\n",
+    );
+    write_file(
+        &scope.join("child/log.md"),
+        "---\ntype: Concept\ntitle: Ignored Log\n---\n",
+    );
+    write_file(&scope.join("README.md"), "# Readme\n");
+    write_file(&scope.join("notes.md"), "---\ntitle: No Type\n---\n");
+    write_file(
+        &scope.join("malformed-only/unclosed.md"),
+        "---\ntype: Concept\n",
+    );
+    // Dot-paths.
+    write_file(
+        &scope.join(".hidden/secret.md"),
+        concept_doc(Some("\"Hidden\""), None),
+    );
+    write_file(
+        &scope.join("child/.secret/item.md"),
+        concept_doc(Some("\"Nested Secret\""), None),
+    );
+    // External-target symbolic links.
+    write_file(
+        &outside_dir.join("ext.md"),
+        concept_doc(Some("\"External\""), None),
+    );
+    write_file(&outside_dir.join("bad-utf8.md"), [0xff_u8, 0xfe]);
+    #[cfg(unix)]
+    {
+        symlink(outside_dir.join("ext.md"), &scope.join("ext-link.md"));
+        symlink(&outside_dir, &scope.join("ext-dir"));
+    }
+
+    let expected_full = "\
+- child/
+  - grand/
+    - great/
+      - [Three](scope/child/grand/great/three.md)
+    - [Two](scope/child/grand/two.md)
+  - [One](scope/child/one.md)
+- deep/
+  - x/
+    - y/
+      - [Deep Leaf](scope/deep/x/y/leaf.md)
+- [Direct](scope/direct.md) - Direct entry.
+";
+    for subdir in ["scope", "/scope", "./scope/"] {
+        assert_nested_toc(
+            &assert_explicit_matches_omitted(&bundle_dir, &[subdir]),
+            expected_full,
+        );
+    }
+    let default = assert_explicit_matches_omitted(&bundle_dir, &["scope"]);
+    assert_eq!(default.stderr, "okfq toc: 5 concepts\n");
+}
+
+#[test]
+fn quiet_text_run_keeps_the_table_of_contents_and_empties_stderr_with_omitted_subdir() {
+    // Nearest existing run: `quiet_suppresses_stderr_summary_and_counts_all_concepts_under_target_dir`
+    // (`--quiet` with `<subdir>` `behaviors` on this repository's `docs/` bundle).
+    let temp = TempDir::new("toc-quiet-text");
+    let bundle_dir = temp.child("docs");
+    let empty_dir = temp.child("empty");
+    populate_nested_hierarchy(&bundle_dir);
+    create_dir(&empty_dir);
+
+    // `nested hierarchy`: `standard output` unchanged, `standard error` `empty`.
+    let loud = assert_explicit_matches_omitted(&bundle_dir, &[]);
+    assert_eq!(loud.stderr, "okfq toc: 8 concepts\n");
+    for quiet_args in [&["--quiet"][..], &["--quiet", "--format", "text"][..]] {
+        let quiet = assert_explicit_matches_omitted(&bundle_dir, quiet_args);
+        assert_eq!(quiet.code, Some(0));
+        assert_eq!(quiet.stdout, loud.stdout);
+        assert!(quiet.stderr.is_empty(), "{:?}", quiet.stderr);
+    }
+
+    // `no concepts`: `empty` `standard output` and `empty` `standard error`.
+    let loud_empty = assert_explicit_matches_omitted(&empty_dir, &[]);
+    assert_empty_toc(&loud_empty);
+    for quiet_args in [&["--quiet"][..], &["--format=text", "--quiet"][..]] {
+        let quiet_empty = assert_explicit_matches_omitted(&empty_dir, quiet_args);
+        assert_eq!(quiet_empty.code, Some(0));
+        assert!(quiet_empty.stdout.is_empty(), "{:?}", quiet_empty.stdout);
+        assert!(quiet_empty.stderr.is_empty(), "{:?}", quiet_empty.stderr);
+    }
+}
+
+#[test]
+fn json_report_on_synthetic_nested_hierarchy_and_empty_directory_round_trips_with_summary_line() {
+    // Nearest existing run: `format_json_fixture_emits_nested_tree_round_trips_counts_and_structured_errors`
+    // (this repository's `docs/` bundle, which is not a `nested hierarchy`; `--quiet` on an empty directory).
+    let temp = TempDir::new("toc-json-nested");
+    let bundle_dir = temp.child("docs");
+    let empty_dir = temp.child("empty");
+    populate_nested_hierarchy(&bundle_dir);
+    create_dir(&empty_dir);
+    let canonical = std::fs::canonicalize(&bundle_dir).expect("bundle canonicalizes");
+    let canonical_empty = std::fs::canonicalize(&empty_dir).expect("empty canonicalizes");
+
+    let parse = |output: &CliOutput, bundle: &Path| -> serde_json::Value {
+        assert_eq!(output.code, Some(0), "stderr={:?}", output.stderr);
+        assert!(output.stdout.ends_with('\n') && !output.stdout.contains('\r'));
+        assert_eq!(output.stdout.lines().count(), 1);
+        let value: serde_json::Value =
+            serde_json::from_str(&output.stdout).expect("valid toc JSON");
+        assert_eq!(value.as_object().expect("object").len(), 5);
+        assert_eq!(value["schema"], 1);
+        assert_eq!(value["command"], "toc");
+        assert_eq!(value["bundle"], bundle.to_string_lossy().as_ref());
+        assert_eq!(value["status"], "ok");
+        value
+    };
+
+    // `default`: grandchild and great-grandchild directory nodes, `children` nested three deep,
+    // and the node count equal to the `text` line count.
+    let text = assert_explicit_matches_omitted(&bundle_dir, &[]);
+    let json = assert_explicit_matches_omitted(&bundle_dir, &["--format", "json"]);
+    assert_eq!(json.stderr, "okfq toc: 8 concepts\n");
+    let value = parse(&json, &canonical);
+    let tree = value["tree"].as_array().expect("tree array");
+    assert_eq!(count_json_toc_nodes(tree), text.stdout.lines().count());
+    let a = tree.iter().find(|n| n["name"] == "a").expect("a/ node");
+    assert!(a.get("path").is_none());
+    let b = a["children"]
+        .as_array()
+        .expect("a children")
+        .iter()
+        .find(|n| n["name"] == "b")
+        .expect("a/b/ node");
+    let c = b["children"]
+        .as_array()
+        .expect("b children")
+        .iter()
+        .find(|n| n["name"] == "c")
+        .expect("a/b/c/ node");
+    assert_eq!(
+        c["children"],
+        serde_json::json!([
+            {"name": "Gamma", "path": "a/b/c/gamma.md", "description": "Third-level entry.", "children": []}
+        ])
+    );
+    let eq_spelling = assert_explicit_matches_omitted(&bundle_dir, &["--format=json"]);
+    assert_eq!(eq_spelling.stdout, json.stdout);
+    assert_eq!(eq_spelling.stderr, json.stderr);
+
+    // `--depth 0`: directory nodes with `children: []`, and the hidden concepts named on stderr.
+    let depth0_text = assert_explicit_matches_omitted(&bundle_dir, &["--depth", "0"]);
+    let depth0_json =
+        assert_explicit_matches_omitted(&bundle_dir, &["--depth", "0", "--format", "json"]);
+    assert_eq!(
+        depth0_json.stderr,
+        "okfq toc: 1 concept shown, 7 hidden by --depth\n"
+    );
+    let depth0 = parse(&depth0_json, &canonical);
+    let depth0_tree = depth0["tree"].as_array().expect("tree array");
+    assert_eq!(
+        count_json_toc_nodes(depth0_tree),
+        depth0_text.stdout.lines().count()
+    );
+    assert_eq!(depth0_tree.len(), 5);
+    for node in depth0_tree {
+        if node.get("path").is_none() {
+            assert_eq!(node["children"], serde_json::json!([]));
+        }
+    }
+
+    // `--quiet`: the same `standard output` as the non-quiet run, `empty` `standard error`.
+    let quiet = assert_explicit_matches_omitted(&bundle_dir, &["--quiet", "--format", "json"]);
+    assert_eq!(quiet.code, Some(0));
+    assert_eq!(quiet.stdout, json.stdout);
+    assert!(quiet.stderr.is_empty(), "{:?}", quiet.stderr);
+
+    // `no concepts`: `"tree": []` with the `summary line` on `standard error`.
+    let empty = assert_explicit_matches_omitted(&empty_dir, &["--format", "json"]);
+    assert_eq!(empty.stderr, "okfq toc: 0 concepts\n");
+    assert_eq!(
+        parse(&empty, &canonical_empty)["tree"],
+        serde_json::json!([])
+    );
+}

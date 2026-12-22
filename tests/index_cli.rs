@@ -3064,3 +3064,943 @@ fn bundle_root_without_index_md_notes_nearest_ancestor_declaring_okf_version() {
     assert_eq!(root.code, Some(0));
     assert_eq!(root.stderr, "okfq index: 1 concept (built)\n");
 }
+
+// -----------------------------------------------------------------------------
+// Closing the `e2e (CI)` gaps of `docs/quality-assurance/build-index.md` (`## Uncovered`):
+// `--bundle <path>` runs of the `--quiet` and `--format json` rows, `invalid --format`, the
+// explicit `text` spellings, the `JSON error object` on exit `2`, and the `--list` and
+// `--prune` runs that were never observed with their own `standard error` or from a removed
+// working directory
+// -----------------------------------------------------------------------------
+
+/// Asserts the `JSON error object` of `okfq index`: exit `2`, `empty` `standard output`, and one
+/// LF-terminated JSON line on `standard error` with the given `error.kind`.
+fn assert_json_error(output: &CliOutput, kind: &str) -> serde_json::Value {
+    assert_eq!(
+        output.code,
+        Some(2),
+        "expected exit 2; stdout={:?}, stderr={:?}",
+        output.stdout,
+        output.stderr
+    );
+    assert!(
+        output.stdout.is_empty(),
+        "JSON error must leave stdout empty, got {:?}",
+        output.stdout
+    );
+    assert!(output.stderr.ends_with('\n') && !output.stderr.contains('\r'));
+    assert_eq!(output.stderr.lines().count(), 1, "{:?}", output.stderr);
+    let value: serde_json::Value =
+        serde_json::from_str(&output.stderr).expect("stderr must be one JSON error object");
+    assert_eq!(value["schema"], 1);
+    assert_eq!(value["command"], "index");
+    assert_eq!(value["status"], "error");
+    assert_eq!(value["error"]["kind"], kind, "{:?}", output.stderr);
+    assert!(value["error"]["message"].is_string());
+    value
+}
+
+/// Runs `okfq index <args>` from a working directory that was removed after the shell entered it.
+#[cfg(unix)]
+fn run_okfq_from_removed_cwd(
+    temp: &TempDir,
+    name: &str,
+    args: &[&str],
+    cache: &IsolatedCache,
+) -> CliOutput {
+    let doomed = temp.child(name);
+    create_dir(&doomed);
+    let mut command = Command::new("sh");
+    cache.apply(&mut command);
+    command
+        .arg("-c")
+        .arg(r#"dir="$1"; bin="$2"; shift 2; cd "$dir" && rmdir "$dir" && exec "$bin" "$@""#)
+        .arg("sh")
+        .arg(&doomed)
+        .arg(OKFQ_BIN)
+        .arg("index")
+        .args(args);
+    let raw = output_under_lock(&mut command).expect("shell helper must execute okfq");
+    CliOutput {
+        code: raw.status.code(),
+        stdout: String::from_utf8(raw.stdout).expect("stdout UTF-8"),
+        stderr: String::from_utf8(raw.stderr).expect("stderr UTF-8"),
+    }
+}
+
+/// Builds `a-bundle` (three concepts) and `z-bundle` (one concept) into `cache`.
+fn build_two_bundles(temp: &TempDir, cache: &IsolatedCache) -> (PathBuf, PathBuf) {
+    let bundle_a = temp.child("a-bundle");
+    let bundle_z = temp.child("z-bundle");
+    populate_mixed_bundle(&bundle_a);
+    write_file(
+        &bundle_z.join("only.md"),
+        "---\ntype: Concept\ntitle: Zeta\n---\n\nZeta concept.\n",
+    );
+    assert_index_built(
+        &run_okfq([OsStr::new("index"), bundle_a.as_os_str()], None, cache),
+        3,
+        &cache.expected_index_dir(&bundle_a),
+    );
+    assert_index_built(
+        &run_okfq([OsStr::new("index"), bundle_z.as_os_str()], None, cache),
+        1,
+        &cache.expected_index_dir(&bundle_z),
+    );
+    (bundle_a, bundle_z)
+}
+
+/// A cache holding a present bundle (`keep-bundle`, three concepts) and an index whose bundle was
+/// deleted afterwards (`gone-bundle`): `cached indexes (stale and present bundles)`.
+struct StaleAndPresentCache {
+    cache: IsolatedCache,
+    keep_idx: PathBuf,
+    keep_fingerprint: std::collections::BTreeMap<PathBuf, common::EntryFingerprint>,
+    gone_idx: PathBuf,
+    pruned_line: String,
+}
+
+fn stale_and_present_cache(temp: &TempDir) -> StaleAndPresentCache {
+    let cache = IsolatedCache::new(temp);
+    let keep_bundle = temp.child("keep-bundle");
+    let gone_bundle = temp.child("gone-bundle");
+    populate_mixed_bundle(&keep_bundle);
+    write_file(
+        &gone_bundle.join("temp.md"),
+        "---\ntype: Concept\ntitle: Temporary\n---\n\nTemporary body.\n",
+    );
+    let keep_idx = cache.expected_index_dir(&keep_bundle);
+    let gone_idx = cache.expected_index_dir(&gone_bundle);
+    let root_gone = BundleRoot::new(&gone_bundle).expect("root_gone");
+    let pruned_line = format!(
+        "pruned: {} ({})\n",
+        root_gone.canonical_path().display(),
+        derive_bundle_key(&root_gone)
+    );
+    assert_index_built(
+        &run_okfq([OsStr::new("index"), keep_bundle.as_os_str()], None, &cache),
+        3,
+        &keep_idx,
+    );
+    assert_index_built(
+        &run_okfq([OsStr::new("index"), gone_bundle.as_os_str()], None, &cache),
+        1,
+        &gone_idx,
+    );
+    fs::remove_dir_all(&gone_bundle).expect("delete gone_bundle");
+    StaleAndPresentCache {
+        keep_fingerprint: fingerprint_tree(&keep_idx),
+        cache,
+        keep_idx,
+        gone_idx,
+        pruned_line,
+    }
+}
+
+#[test]
+fn explicit_bundle_with_invalid_format_value_exits_2_with_two_line_diagnostic() {
+    // Nearest existing run: `format_json_fixture_covers_build_noop_force_quiet_and_structured_errors`
+    // (`--format yaml` with the positional `<bundle>`).
+    let temp = TempDir::new("index-cli-invalid-format");
+    let cache = IsolatedCache::new(&temp);
+    let bundle_dir = temp.child("bundle");
+    populate_mixed_bundle(&bundle_dir);
+    let bundle_before = fingerprint_tree(&bundle_dir);
+
+    let cases: &[(&[&str], &str)] = &[
+        (&["--format", "yaml"], "invalid --format value 'yaml'"),
+        (&["--format=yaml"], "invalid --format value 'yaml'"),
+        (&["--format", "JSON"], "invalid --format value 'JSON'"),
+        (&["--format", "Text"], "invalid --format value 'Text'"),
+        (&["--format", ""], "invalid --format value ''"),
+        (&["--format="], "invalid --format value ''"),
+        (&["--format"], "missing value for --format"),
+        (
+            &["--format", "text", "--format", "text"],
+            "duplicate --format",
+        ),
+        (
+            &["--format", "yaml", "--force"],
+            "invalid --format value 'yaml'",
+        ),
+        (
+            &["--format", "yaml", "--quiet"],
+            "invalid --format value 'yaml'",
+        ),
+    ];
+    for (format_args, needle) in cases {
+        let mut explicit: Vec<&OsStr> = vec![
+            OsStr::new("index"),
+            OsStr::new("--bundle"),
+            bundle_dir.as_os_str(),
+        ];
+        explicit.extend(format_args.iter().map(OsStr::new));
+        let mut positional: Vec<&OsStr> = vec![OsStr::new("index"), bundle_dir.as_os_str()];
+        positional.extend(format_args.iter().map(OsStr::new));
+        let mut omitted: Vec<&OsStr> = vec![OsStr::new("index")];
+        omitted.extend(format_args.iter().map(OsStr::new));
+
+        for (args, cwd) in [
+            (explicit, None),
+            (positional, None),
+            (omitted, Some(bundle_dir.as_path())),
+        ] {
+            let out = run_okfq(&args, cwd, &cache);
+            assert_operational_error(&out, &[needle, "okfq help"]);
+            assert_eq!(out.stderr.lines().count(), 2, "{:?}", out.stderr);
+        }
+    }
+
+    assert!(!cache.app_cache_dir().exists());
+    assert_eq!(fingerprint_tree(&bundle_dir), bundle_before);
+}
+
+#[test]
+fn explicit_text_format_flag_produces_the_default_summaries_for_every_bundle_spelling() {
+    // Nearest existing runs: `positional_bundle_builds_skips_and_force_rebuilds_and_rejects_conflict`
+    // and `omitted_bundle_matches_explicit_bundle_and_shares_exact_same_index_directory`
+    // (`--format` never passed).
+    for spelling in [&["--format", "text"][..], &["--format=text"][..]] {
+        for form in ["bundle-option", "positional", "omitted"] {
+            let temp = TempDir::new("index-cli-explicit-text");
+            let cache = IsolatedCache::new(&temp);
+            let bundle_dir = temp.child("bundle");
+            populate_mixed_bundle(&bundle_dir);
+            let expected_idx = cache.expected_index_dir(&bundle_dir);
+
+            let run = |extra: &[&str]| -> CliOutput {
+                let mut args: Vec<&OsStr> = vec![OsStr::new("index")];
+                match form {
+                    "bundle-option" => {
+                        args.push(OsStr::new("--bundle"));
+                        args.push(bundle_dir.as_os_str());
+                    }
+                    "positional" => args.push(bundle_dir.as_os_str()),
+                    _ => {}
+                }
+                args.extend(spelling.iter().map(OsStr::new));
+                args.extend(extra.iter().map(OsStr::new));
+                let cwd = (form == "omitted").then_some(bundle_dir.as_path());
+                run_okfq(&args, cwd, &cache)
+            };
+
+            assert_index_built(&run(&[]), 3, &expected_idx);
+            assert_already_up_to_date(&run(&[]), 3, &expected_idx);
+            assert_index_rebuilt(&run(&["--force"]), 3, &expected_idx);
+
+            let quiet = run(&["--quiet"]);
+            assert_eq!(quiet.code, Some(0));
+            assert_eq!(
+                quiet.stdout,
+                format!(
+                    "index already up to date (3 concepts) in {}\n",
+                    expected_idx.display()
+                )
+            );
+            assert!(quiet.stderr.is_empty());
+        }
+    }
+}
+
+#[test]
+fn quiet_runs_with_explicit_bundle_path_and_omitted_bundle_suppress_only_the_summary_line() {
+    // Nearest existing run: `quiet_suppresses_stderr_summary_while_preserving_stdout_and_errors`
+    // (`--quiet` with the positional `<bundle>` only).
+    for form in ["bundle-option", "omitted"] {
+        let temp = TempDir::new("index-cli-quiet-bundle-option");
+        let cache = IsolatedCache::new(&temp);
+        let bundle_dir = temp.child("bundle");
+        populate_mixed_bundle(&bundle_dir);
+        let bundle_before = fingerprint_tree(&bundle_dir);
+        let expected_idx = cache.expected_index_dir(&bundle_dir);
+        let built_stdout = format!("indexed 3 concepts in {}\n", expected_idx.display());
+        let noop_stdout = format!(
+            "index already up to date (3 concepts) in {}\n",
+            expected_idx.display()
+        );
+
+        let run = |extra: &[&str]| -> CliOutput {
+            let mut args: Vec<&OsStr> = vec![OsStr::new("index")];
+            if form == "bundle-option" {
+                args.push(OsStr::new("--bundle"));
+                args.push(bundle_dir.as_os_str());
+            }
+            args.extend(extra.iter().map(OsStr::new));
+            let cwd = (form == "omitted").then_some(bundle_dir.as_path());
+            run_okfq(&args, cwd, &cache)
+        };
+
+        // `--quiet` from `index absent`: `index built summary`, `empty` `standard error`.
+        let built = run(&["--quiet"]);
+        assert_eq!(built.code, Some(0));
+        assert_eq!(built.stdout, built_stdout);
+        assert!(built.stderr.is_empty(), "{:?}", built.stderr);
+        let idx_fingerprint = fingerprint_tree(&expected_idx);
+
+        // `--quiet` from `index up to date`: `already up to date summary`, nothing rewritten.
+        for extra in [&["--quiet"][..], &["--quiet", "--format", "text"][..]] {
+            let noop = run(extra);
+            assert_eq!(noop.code, Some(0));
+            assert_eq!(noop.stdout, noop_stdout);
+            assert!(noop.stderr.is_empty(), "{:?}", noop.stderr);
+            assert_eq!(fingerprint_tree(&expected_idx), idx_fingerprint);
+        }
+
+        // `--force --quiet` from `index up to date`: `index built summary`, `empty` `standard error`.
+        for extra in [
+            &["--force", "--quiet"][..],
+            &["--quiet", "--force", "--format=text"][..],
+        ] {
+            let forced = run(extra);
+            assert_eq!(forced.code, Some(0));
+            assert_eq!(forced.stdout, built_stdout);
+            assert!(forced.stderr.is_empty(), "{:?}", forced.stderr);
+        }
+        assert_eq!(fingerprint_tree(&bundle_dir), bundle_before);
+    }
+}
+
+#[test]
+fn format_json_with_explicit_bundle_path_on_mixed_language_bundle_builds_skips_and_forces() {
+    // Nearest existing run: `format_json_fixture_covers_build_noop_force_quiet_and_structured_errors`
+    // (positional `<bundle>` and a two-concept English bundle).
+    for form in ["bundle-option", "omitted"] {
+        let temp = TempDir::new("index-cli-json-bundle-option");
+        let cache = IsolatedCache::new(&temp);
+        let bundle_dir = temp.child("bundle");
+        populate_mixed_bundle(&bundle_dir);
+        let bundle_before = fingerprint_tree(&bundle_dir);
+        let canonical = fs::canonicalize(&bundle_dir).expect("bundle canonicalizes");
+        let expected_idx = cache.expected_index_dir(&bundle_dir);
+
+        let run = |extra: &[&str]| -> CliOutput {
+            let mut args: Vec<&OsStr> = vec![OsStr::new("index")];
+            if form == "bundle-option" {
+                args.push(OsStr::new("--bundle"));
+                args.push(bundle_dir.as_os_str());
+            }
+            args.extend(extra.iter().map(OsStr::new));
+            let cwd = (form == "omitted").then_some(bundle_dir.as_path());
+            run_okfq(&args, cwd, &cache)
+        };
+        let report = |output: &CliOutput, rebuilt: bool| {
+            assert_eq!(output.code, Some(0), "stderr={:?}", output.stderr);
+            assert!(output.stdout.ends_with('\n') && !output.stdout.contains('\r'));
+            assert_eq!(output.stdout.lines().count(), 1);
+            let value: serde_json::Value =
+                serde_json::from_str(&output.stdout).expect("valid index JSON");
+            assert_eq!(value.as_object().expect("object").len(), 7);
+            assert_eq!(value["schema"], 1);
+            assert_eq!(value["command"], "index");
+            assert_eq!(value["bundle"], canonical.to_string_lossy().as_ref());
+            assert_eq!(value["status"], "ok");
+            assert_eq!(value["indexed"], 3);
+            assert_eq!(value["index_dir"], expected_idx.to_string_lossy().as_ref());
+            assert_eq!(value["rebuilt"], rebuilt);
+        };
+
+        // `index absent`: `JSON report` with `"rebuilt": true`, `summary line` `(built)`.
+        let built = run(&["--format", "json"]);
+        report(&built, true);
+        assert_eq!(built.stderr, "okfq index: 3 concepts (built)\n");
+
+        // `index up to date`: `"rebuilt": false` and the exact `(up to date)` `summary line`.
+        let noop = run(&["--format=json"]);
+        report(&noop, false);
+        assert_eq!(noop.stderr, "okfq index: 3 concepts (up to date)\n");
+        let idx_fingerprint = fingerprint_tree(&expected_idx);
+
+        // `--force --quiet`: `"rebuilt": true`, `empty` `standard error`.
+        let forced = run(&["--force", "--quiet", "--format", "json"]);
+        report(&forced, true);
+        assert!(forced.stderr.is_empty(), "{:?}", forced.stderr);
+        assert_ne!(fingerprint_tree(&expected_idx), idx_fingerprint);
+
+        assert_eq!(fingerprint_tree(&bundle_dir), bundle_before);
+    }
+}
+
+#[test]
+fn json_error_object_on_exit_2_for_build_levels_with_every_bundle_spelling() {
+    // Nearest existing run: `format_json_fixture_covers_build_noop_force_quiet_and_structured_errors`
+    // (`bundle_not_found` and `usage` for the positional `<bundle>`).
+    let temp = TempDir::new("index-cli-json-errors");
+    let cache = IsolatedCache::new(&temp);
+    let bundle_dir = temp.child("bundle");
+    populate_mixed_bundle(&bundle_dir);
+    let regular_file = temp.child("README.md");
+    write_file(&regular_file, "# Not a directory\n");
+    let missing = temp.child("no-such-bundle");
+    let bundle_before = fingerprint_tree(&bundle_dir);
+
+    // `missing path` and `non-directory path` with `--bundle <path>`, with and without `--force`.
+    for extra in [None, Some("--force")] {
+        for (path, kind) in [
+            (&missing, "bundle_not_found"),
+            (&regular_file, "bundle_not_directory"),
+        ] {
+            let mut args: Vec<&OsStr> = vec![
+                OsStr::new("index"),
+                OsStr::new("--bundle"),
+                path.as_os_str(),
+                OsStr::new("--format"),
+                OsStr::new("json"),
+            ];
+            if let Some(flag) = extra {
+                args.push(OsStr::new(flag));
+            }
+            let value = assert_json_error(&run_okfq(&args, None, &cache), kind);
+            assert_eq!(value["error"]["path"], path.to_string_lossy().as_ref());
+        }
+    }
+    // `non-directory path` with the positional `<bundle>`.
+    let positional_file = run_okfq(
+        [
+            OsStr::new("index"),
+            regular_file.as_os_str(),
+            OsStr::new("--format=json"),
+        ],
+        None,
+        &cache,
+    );
+    assert_json_error(&positional_file, "bundle_not_directory");
+
+    // `conflicting --bundle and positional <bundle>`.
+    for args in [
+        [
+            OsStr::new("index"),
+            OsStr::new("--bundle"),
+            bundle_dir.as_os_str(),
+            bundle_dir.as_os_str(),
+            OsStr::new("--format"),
+            OsStr::new("json"),
+        ],
+        [
+            OsStr::new("index"),
+            bundle_dir.as_os_str(),
+            OsStr::new("--bundle"),
+            bundle_dir.as_os_str(),
+            OsStr::new("--format=json"),
+            OsStr::new("--force"),
+        ],
+    ] {
+        let value = assert_json_error(&run_okfq(args, None, &cache), "usage");
+        assert!(
+            value["error"]["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("cannot specify both --bundle"))
+        );
+    }
+
+    // `invalid usage` in build mode with `--bundle <path>`, the positional `<bundle>` and the
+    // omitted `--bundle`.
+    let bundle_str = bundle_dir.display().to_string();
+    let usage_cases: &[&[&str]] = &[
+        &["--check"],
+        &["--unknown"],
+        &["--limit", "5"],
+        &["--json"],
+        &["--force=true"],
+        &["-f"],
+        &["--"],
+        &["extra", "positional"],
+        &["--quiet", "--quiet"],
+        &["--quiet=true"],
+        &["-q"],
+        &["--strict"],
+        &["--force", "--force"],
+    ];
+    for extra_args in usage_cases {
+        let mut with_bundle_option = vec!["index", "--bundle", &bundle_str, "--format", "json"];
+        with_bundle_option.extend_from_slice(extra_args);
+        assert_json_error(&run_okfq(&with_bundle_option, None, &cache), "usage");
+
+        let mut positional = vec!["index", &bundle_str, "--format=json"];
+        positional.extend_from_slice(extra_args);
+        assert_json_error(&run_okfq(&positional, None, &cache), "usage");
+
+        let mut omitted = vec!["index", "--format", "json"];
+        omitted.extend_from_slice(extra_args);
+        assert_json_error(&run_okfq(&omitted, Some(&bundle_dir), &cache), "usage");
+    }
+
+    // A `--bundle` without a value.
+    assert_json_error(
+        &run_okfq(["index", "--format", "json", "--bundle"], None, &cache),
+        "usage",
+    );
+
+    // `omitted (unresolvable current working directory)`, with and without `--force`.
+    #[cfg(unix)]
+    for (name, extra) in [
+        ("doomed-json-default", &["--format", "json"][..]),
+        ("doomed-json-force", &["--force", "--format=json"][..]),
+    ] {
+        let output = run_okfq_from_removed_cwd(&temp, name, extra, &cache);
+        assert_json_error(&output, "current_dir_unresolvable");
+    }
+
+    assert!(!cache.app_cache_dir().exists());
+    assert_eq!(fingerprint_tree(&bundle_dir), bundle_before);
+}
+
+#[test]
+fn json_error_object_for_inaccessible_index_directory_with_every_bundle_spelling() {
+    // Nearest existing run: `inaccessible_cache_or_index_directory_exits_2_with_and_without_force`
+    // (`text` only).
+    let temp = TempDir::new("index-cli-json-inaccessible");
+    let cache = IsolatedCache::new(&temp);
+    let bundle_dir = temp.child("bundle");
+    populate_mixed_bundle(&bundle_dir);
+    let bundle_before = fingerprint_tree(&bundle_dir);
+
+    // A regular file planted at the per-bundle index directory path (works even as root).
+    let blocking_file = cache.expected_index_dir(&bundle_dir);
+    write_file(&blocking_file, b"not a directory");
+    let blocking_str = blocking_file.display().to_string();
+
+    for (args, cwd) in [
+        (
+            vec![
+                OsStr::new("index"),
+                OsStr::new("--bundle"),
+                bundle_dir.as_os_str(),
+                OsStr::new("--format"),
+                OsStr::new("json"),
+            ],
+            None,
+        ),
+        (
+            vec![
+                OsStr::new("index"),
+                OsStr::new("--bundle"),
+                bundle_dir.as_os_str(),
+                OsStr::new("--force"),
+                OsStr::new("--format=json"),
+            ],
+            None,
+        ),
+        (
+            vec![
+                OsStr::new("index"),
+                bundle_dir.as_os_str(),
+                OsStr::new("--format"),
+                OsStr::new("json"),
+            ],
+            None,
+        ),
+        (
+            vec![
+                OsStr::new("index"),
+                OsStr::new("--format"),
+                OsStr::new("json"),
+            ],
+            Some(bundle_dir.as_path()),
+        ),
+    ] {
+        let value = assert_json_error(&run_okfq(&args, cwd, &cache), "index_not_directory");
+        assert!(
+            value["error"]["message"]
+                .as_str()
+                .is_some_and(|message| message.contains(&blocking_str)),
+            "{value}"
+        );
+    }
+    assert_eq!(
+        fs::read(&blocking_file).expect("blocking file remains"),
+        b"not a directory"
+    );
+
+    // A regular file at the cache root fails the same way under `--force`.
+    let sub = TempDir::new("index-cli-json-file-cache-root");
+    let cache_file_root = IsolatedCache::new(&sub);
+    write_file(&cache_file_root.app_cache_dir(), b"not a directory");
+    let out = run_okfq(
+        [
+            OsStr::new("index"),
+            OsStr::new("--bundle"),
+            bundle_dir.as_os_str(),
+            OsStr::new("--force"),
+            OsStr::new("--format"),
+            OsStr::new("json"),
+        ],
+        None,
+        &cache_file_root,
+    );
+    assert_json_error(&out, "index_not_directory");
+
+    assert_eq!(fingerprint_tree(&bundle_dir), bundle_before);
+}
+
+#[cfg(unix)]
+#[test]
+fn permission_denied_md_file_exits_2_from_absent_index_with_explicit_and_omitted_bundle() {
+    // Nearest existing run: `unreadable_bundle_or_file_exits_2_and_preserves_absent_and_up_to_date_index_state`
+    // (its permission-denied block runs from `index up to date` only). Gated on permission bits
+    // like that block: a privileged runner bypasses them.
+    if !permission_bits_are_enforced() {
+        return;
+    }
+    let temp = TempDir::new("index-cli-permission-denied-absent");
+    let cache = IsolatedCache::new(&temp);
+    let bundle_dir = temp.child("bundle");
+    write_file(
+        &bundle_dir.join("good.md"),
+        "---\ntype: Concept\ntitle: Good\n---\n\nGood body.\n",
+    );
+    let locked_file = bundle_dir.join("locked/secret.md");
+    write_file(
+        &locked_file,
+        "---\ntype: Concept\ntitle: Locked\n---\n\nSecret.\n",
+    );
+    let bundle_str = bundle_dir.display().to_string();
+    let expected_idx = cache.expected_index_dir(&bundle_dir);
+    let bundle_before = fingerprint_tree(&bundle_dir);
+
+    {
+        let _guard = UnreadableGuard::new(locked_file.clone(), 0o600);
+
+        // `--bundle <path>`, `index absent`.
+        let explicit = run_okfq(
+            [
+                OsStr::new("index"),
+                OsStr::new("--bundle"),
+                bundle_dir.as_os_str(),
+            ],
+            None,
+            &cache,
+        );
+        assert_operational_error(&explicit, &[&bundle_str, "locked/secret.md"]);
+        assert!(!expected_idx.exists(), "no partial index may be written");
+
+        // `--bundle` omitted, `index absent`.
+        let omitted = run_okfq(["index"], Some(&bundle_dir), &cache);
+        assert_operational_error(&omitted, &["locked/secret.md"]);
+        assert!(!expected_idx.exists(), "no partial index may be written");
+
+        // `--format json`: the `JSON error object` names the file.
+        for (args, cwd) in [
+            (
+                vec![
+                    OsStr::new("index"),
+                    OsStr::new("--bundle"),
+                    bundle_dir.as_os_str(),
+                    OsStr::new("--format"),
+                    OsStr::new("json"),
+                ],
+                None,
+            ),
+            (
+                vec![
+                    OsStr::new("index"),
+                    OsStr::new("--format=json"),
+                    OsStr::new("--force"),
+                ],
+                Some(bundle_dir.as_path()),
+            ),
+        ] {
+            let value = assert_json_error(&run_okfq(&args, cwd, &cache), "file_unreadable");
+            assert!(
+                value["error"]["message"]
+                    .as_str()
+                    .is_some_and(|message| message.contains("locked/secret.md")),
+                "{value}"
+            );
+            assert!(!expected_idx.exists());
+        }
+    }
+    assert_eq!(fingerprint_tree(&bundle_dir), bundle_before);
+}
+
+#[test]
+fn index_list_covers_quiet_text_json_summary_corrupt_cache_and_removed_cwd_on_present_bundles() {
+    // Nearest existing run:
+    // `index_list_handles_empty_cache_two_bundles_ordering_json_quiet_and_corrupt_or_legacy_entries`
+    // (`--list --quiet` in `text` on `empty cache` only, `--list --format json --quiet` on present
+    // bundles, `--list --format json` on the mixed cache without `standard error`, and the
+    // removed-directory run on the mixed cache with `standard error` only).
+    let temp = TempDir::new("index-cli-list-gaps");
+    let cache = IsolatedCache::new(&temp);
+    let (bundle_a, bundle_z) = build_two_bundles(&temp, &cache);
+    let bundles_before = (fingerprint_tree(&bundle_a), fingerprint_tree(&bundle_z));
+    let cache_before = fingerprint_tree(cache.app_cache_dir().as_path());
+
+    // `cached indexes (all bundles present)` / `--list`: the reference `standard output`.
+    let list = run_okfq(["index", "--list"], None, &cache);
+    assert_eq!(list.code, Some(0));
+    assert_eq!(list.stderr, "okfq index: 2 indexes\n");
+    assert_eq!(list.stdout.lines().count(), 2);
+
+    // `--list --format text` and `--format=text` render the same output.
+    for spelling in [&["--format", "text"][..], &["--format=text"][..]] {
+        let mut args = vec!["index", "--list"];
+        args.extend_from_slice(spelling);
+        let explicit = run_okfq(&args, None, &cache);
+        assert_eq!(explicit, list);
+    }
+
+    // `--list --quiet` in `text`: the same `index list`, `empty` `standard error`.
+    let quiet = run_okfq(["index", "--list", "--quiet"], None, &cache);
+    assert_eq!(quiet.code, Some(0));
+    assert_eq!(quiet.stdout, list.stdout);
+    assert!(quiet.stderr.is_empty(), "{:?}", quiet.stderr);
+
+    // `--list --format json` without `--quiet`: the `JSON index list` and the `summary line`.
+    let json = run_okfq(["index", "--list", "--format", "json"], None, &cache);
+    assert_eq!(json.code, Some(0));
+    assert_eq!(json.stderr, "okfq index: 2 indexes\n");
+    assert!(json.stdout.ends_with('\n') && !json.stdout.contains('\r'));
+    assert_eq!(json.stdout.lines().count(), 1);
+    let value: serde_json::Value = serde_json::from_str(&json.stdout).expect("valid list JSON");
+    assert_eq!(value["schema"], 1);
+    assert_eq!(value["command"], "index");
+    assert_eq!(value["status"], "ok");
+    let indexes = value["indexes"].as_array().expect("indexes array");
+    assert_eq!(indexes.len(), 2);
+    let root_a = BundleRoot::new(&bundle_a).expect("root_a");
+    let root_z = BundleRoot::new(&bundle_z).expect("root_z");
+    assert_eq!(
+        indexes[0]["bundle"],
+        root_a.canonical_path().to_string_lossy().as_ref()
+    );
+    assert_eq!(indexes[0]["bundle_key"], derive_bundle_key(&root_a));
+    assert_eq!(indexes[0]["concepts"], 3);
+    assert_eq!(
+        indexes[1]["bundle"],
+        root_z.canonical_path().to_string_lossy().as_ref()
+    );
+    assert_eq!(indexes[1]["bundle_key"], derive_bundle_key(&root_z));
+    assert_eq!(indexes[1]["concepts"], 1);
+    let json_eq = run_okfq(["index", "--list", "--format=json"], None, &cache);
+    assert_eq!(json_eq, json);
+
+    // `omitted (unresolvable current working directory)`: the same `index list` and `summary line`.
+    #[cfg(unix)]
+    {
+        let removed = run_okfq_from_removed_cwd(&temp, "doomed-list-present", &["--list"], &cache);
+        assert_eq!(removed, list);
+        let removed_json = run_okfq_from_removed_cwd(
+            &temp,
+            "doomed-list-present-json",
+            &["--list", "--format", "json"],
+            &cache,
+        );
+        assert_eq!(removed_json, json);
+    }
+
+    // `--list` modified nothing under the cache directory.
+    assert_eq!(
+        fingerprint_tree(cache.app_cache_dir().as_path()),
+        cache_before
+    );
+
+    // `cached indexes (with corrupt or legacy index)` / `--list --format json`: the `summary line`
+    // names every listed index.
+    let index_root = cache.app_cache_dir().join(INDEX_CACHE_SUBDIR);
+    write_file(
+        &index_root
+            .join("0000corrupt00000")
+            .join(INDEX_METADATA_FILENAME),
+        "{corrupt json",
+    );
+    let mixed_json = run_okfq(["index", "--list", "--format", "json"], None, &cache);
+    assert_eq!(mixed_json.code, Some(0));
+    assert_eq!(mixed_json.stderr, "okfq index: 3 indexes\n");
+    let mixed: serde_json::Value =
+        serde_json::from_str(&mixed_json.stdout).expect("valid mixed list JSON");
+    assert_eq!(mixed["indexes"].as_array().expect("indexes").len(), 3);
+    assert_eq!(mixed["indexes"][2]["bundle"], serde_json::Value::Null);
+    assert_eq!(mixed["indexes"][2]["bundle_key"], "0000corrupt00000");
+    assert_eq!(mixed["indexes"][2]["built_at"], serde_json::Value::Null);
+    assert_eq!(mixed["indexes"][2]["concepts"], serde_json::Value::Null);
+
+    // `--list` modifies no bundle.
+    assert_eq!(
+        (fingerprint_tree(&bundle_a), fingerprint_tree(&bundle_z)),
+        bundles_before
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn list_and_prune_cache_inaccessible_under_json_exit_2_with_json_error_object() {
+    // Nearest existing runs: `index_list_and_prune_reject_invalid_flag_combinations_and_internal_symlinks`
+    // (the internal-symlink situation in `text` only) and the in-crate
+    // `index_list_and_prune_ignore_cwd_and_clock_and_render_text_json_and_errors`.
+    let temp = TempDir::new("index-cli-cache-inaccessible-json");
+    let cache = IsolatedCache::new(&temp);
+    let external = temp.child("external-protected");
+    write_file(&external.join("keep.txt"), "safe\n");
+    let external_before = fingerprint_tree(&external);
+
+    let evil_entry = cache
+        .app_cache_dir()
+        .join(INDEX_CACHE_SUBDIR)
+        .join("evil000000000000");
+    create_dir(&evil_entry);
+    symlink(&external, &evil_entry.join("escape"));
+
+    let cache_before = fingerprint_tree(cache.app_cache_dir().as_path());
+    for (args, mode) in [
+        (&["--list", "--format", "json"][..], "list"),
+        (&["--list", "--format=json"][..], "list"),
+        (&["--prune", "--format", "json"][..], "prune"),
+        (&["--prune", "--format=json", "--quiet"][..], "prune"),
+    ] {
+        let mut full = vec!["index"];
+        full.extend_from_slice(args);
+        let value = assert_json_error(&run_okfq(&full, None, &cache), "index_boundary_violation");
+        assert!(
+            value["error"]["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("refused")),
+            "{mode}: {value}"
+        );
+    }
+    // `text` keeps its `operational error diagnostic` for the same situation.
+    assert_operational_error(&run_okfq(["index", "--list"], None, &cache), &["refused"]);
+    assert_eq!(fingerprint_tree(&external), external_before);
+    assert_eq!(
+        fingerprint_tree(cache.app_cache_dir().as_path()),
+        cache_before
+    );
+}
+
+#[test]
+fn prune_json_on_empty_cache_and_quiet_text_and_json_summary_on_stale_and_present_cache() {
+    // Nearest existing run:
+    // `index_prune_removes_missing_and_unreadable_indexes_preserves_bundles_kept_indexes_and_skips_symlinks`
+    // (`--prune` on `empty cache` in `text`; `--prune` on a stale cache in `text` without `--quiet`
+    // and in `json` with `--quiet`).
+    // 1. `empty cache` / `--prune --format json`.
+    {
+        let temp = TempDir::new("index-cli-prune-json-empty");
+        let cache = IsolatedCache::new(&temp);
+        for spelling in [&["--format", "json"][..], &["--format=json"][..]] {
+            let mut args = vec!["index", "--prune"];
+            args.extend_from_slice(spelling);
+            let out = run_okfq(&args, None, &cache);
+            assert_eq!(out.code, Some(0));
+            assert_eq!(out.stderr, "okfq index: 0 pruned, 0 kept\n");
+            assert!(out.stdout.ends_with('\n') && !out.stdout.contains('\r'));
+            assert_eq!(out.stdout.lines().count(), 1);
+            let value: serde_json::Value =
+                serde_json::from_str(&out.stdout).expect("valid prune JSON");
+            assert_eq!(value.as_object().expect("object").len(), 5);
+            assert_eq!(value["schema"], 1);
+            assert_eq!(value["command"], "index");
+            assert_eq!(value["status"], "ok");
+            assert_eq!(value["pruned"], serde_json::json!([]));
+            assert_eq!(value["kept"], serde_json::json!([]));
+            assert!(!cache.app_cache_dir().exists());
+        }
+        // `--prune --format text` and `--format=text` on the same cache.
+        for spelling in [&["--format", "text"][..], &["--format=text"][..]] {
+            let mut args = vec!["index", "--prune"];
+            args.extend_from_slice(spelling);
+            let out = run_okfq(&args, None, &cache);
+            assert_eq!(out.code, Some(0));
+            assert!(out.stdout.is_empty());
+            assert_eq!(out.stderr, "okfq index: 0 pruned, 0 kept\n");
+        }
+    }
+
+    // 2. `cached indexes (stale and present bundles)` / `--prune --quiet` in `text`.
+    {
+        let temp = TempDir::new("index-cli-prune-quiet-text");
+        let fixture = stale_and_present_cache(&temp);
+        let out = run_okfq(["index", "--prune", "--quiet"], None, &fixture.cache);
+        assert_eq!(out.code, Some(0));
+        assert_eq!(out.stdout, fixture.pruned_line);
+        assert!(out.stderr.is_empty(), "{:?}", out.stderr);
+        assert!(!fixture.gone_idx.exists());
+        assert_eq!(
+            fingerprint_tree(&fixture.keep_idx),
+            fixture.keep_fingerprint
+        );
+        // A second `--prune --quiet` finds nothing left to remove.
+        let again = run_okfq(["index", "--prune", "--quiet"], None, &fixture.cache);
+        assert_eq!(again.code, Some(0));
+        assert!(again.stdout.is_empty());
+        assert!(again.stderr.is_empty());
+    }
+
+    // 3. `cached indexes (stale and present bundles)` / `--prune --format json` with the
+    //    `summary line`.
+    {
+        let temp = TempDir::new("index-cli-prune-json-summary");
+        let fixture = stale_and_present_cache(&temp);
+        let out = run_okfq(
+            ["index", "--prune", "--format", "json"],
+            None,
+            &fixture.cache,
+        );
+        assert_eq!(out.code, Some(0));
+        assert_eq!(out.stderr, "okfq index: 1 pruned, 1 kept\n");
+        assert_eq!(out.stdout.lines().count(), 1);
+        let value: serde_json::Value = serde_json::from_str(&out.stdout).expect("valid prune JSON");
+        assert_eq!(value["status"], "ok");
+        let pruned = value["pruned"].as_array().expect("pruned array");
+        let kept = value["kept"].as_array().expect("kept array");
+        assert_eq!(pruned.len(), 1);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(pruned[0]["concepts"], 1);
+        assert_eq!(kept[0]["concepts"], 3);
+        assert!(
+            fixture
+                .pruned_line
+                .contains(pruned[0]["bundle"].as_str().expect("bundle string"))
+        );
+        assert!(!fixture.gone_idx.exists());
+        assert_eq!(
+            fingerprint_tree(&fixture.keep_idx),
+            fixture.keep_fingerprint
+        );
+    }
+
+    // 4. `cached indexes (stale and present bundles)` / `--prune --quiet --format json`: the
+    //    `JSON prune report`, `empty` `standard error`, the stale directory removed from disk and
+    //    the kept directory intact.
+    {
+        let temp = TempDir::new("index-cli-prune-quiet-json");
+        let fixture = stale_and_present_cache(&temp);
+        assert!(fixture.gone_idx.is_dir());
+        let out = run_okfq(
+            ["index", "--prune", "--quiet", "--format", "json"],
+            None,
+            &fixture.cache,
+        );
+        assert_eq!(out.code, Some(0));
+        assert!(out.stderr.is_empty(), "{:?}", out.stderr);
+        assert_eq!(out.stdout.lines().count(), 1);
+        let value: serde_json::Value = serde_json::from_str(&out.stdout).expect("valid prune JSON");
+        assert_eq!(value["status"], "ok");
+        assert_eq!(value["pruned"].as_array().expect("pruned array").len(), 1);
+        assert_eq!(value["kept"].as_array().expect("kept array").len(), 1);
+        assert!(!fixture.gone_idx.exists());
+        assert!(fixture.keep_idx.is_dir());
+        assert_eq!(
+            fingerprint_tree(&fixture.keep_idx),
+            fixture.keep_fingerprint
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn prune_from_removed_cwd_removes_stale_index_and_keeps_present_one() {
+    // Nearest existing run:
+    // `index_prune_removes_missing_and_unreadable_indexes_preserves_bundles_kept_indexes_and_skips_symlinks`
+    // (`--prune` from a working directory that still exists).
+    let temp = TempDir::new("index-cli-prune-removed-cwd");
+    let fixture = stale_and_present_cache(&temp);
+    let out = run_okfq_from_removed_cwd(&temp, "doomed-prune", &["--prune"], &fixture.cache);
+    assert_eq!(out.code, Some(0));
+    assert_eq!(out.stdout, fixture.pruned_line);
+    assert_eq!(out.stderr, "okfq index: 1 pruned, 1 kept\n");
+    assert!(!fixture.gone_idx.exists());
+    assert_eq!(
+        fingerprint_tree(&fixture.keep_idx),
+        fixture.keep_fingerprint
+    );
+}
