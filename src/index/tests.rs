@@ -1963,6 +1963,44 @@ fn japanese_verbatim_substrings_match_all_tokens_rank_compounds_and_rebuild_lega
         ]
     );
 
+    // Supplementary Japanese CJK ranges: Kana Extended-B (`U+1AFF0`..`U+1AFF1`), CJK Unified
+    // Ideographs Extension J (`U+323B0`..`U+323B1`), Kanbun (`U+3192`..`U+3193`), and CJK
+    // Compatibility Ideographs Supplement (`U+2F800`..`U+2F801`) match single-character and
+    // bigram verbatim queries inside multi-character runs.
+    let ext_docs = vec![doc_from_markdown(
+        "concepts/cjk-extensions.md",
+        "---\ntype: Concept\ntitle: CJK Extensions\n---\n\n\u{1AFF0}\u{1AFF1}と\u{323B0}\u{323B1}と\u{3192}\u{3193}と\u{2F800}\u{2F801}。\n",
+        None,
+    )];
+    let ext_index = build_index_in_ram(&ext_docs, &tokenizers).expect("build ext ram index");
+    for ext_query in [
+        "\u{1AFF0}",
+        "\u{1AFF0}\u{1AFF1}",
+        "\u{323B0}",
+        "\u{323B0}\u{323B1}",
+        "\u{3192}",
+        "\u{3192}\u{3193}",
+        "\u{2F800}",
+        "\u{2F800}\u{2F801}",
+    ] {
+        let explanation = ext_index
+            .explain_query(ext_query)
+            .expect("explain extended CJK query");
+        assert_eq!(
+            explanation.japanese,
+            vec![TokenHitCount {
+                token: ext_query.to_owned(),
+                hits: 1,
+            }],
+            "expected nonzero hit for extended CJK query {ext_query:?}"
+        );
+        let hits = ext_index
+            .search(ext_query, 10)
+            .expect("search extended CJK query");
+        assert_eq!(hits.len(), 1, "expected 1 hit for {ext_query:?}");
+        assert_eq!(hits[0].path, "concepts/cjk-extensions.md");
+    }
+
     // Legacy schema-v2 metadata with the prior Vaporetto tokenizer signature is treated as stale
     // (`TokenizerMismatch`) and automatically rebuilt while keeping `INDEX_SCHEMA_VERSION == 2`.
     let temp = TestTempDir::new("legacy-tokenizer-rebuild");

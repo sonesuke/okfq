@@ -5,7 +5,7 @@
 //! (`REQ-SRCH-01` through `REQ-SRCH-09`) in `docs/use-cases/search-concepts.md`, automatic
 //! per-bundle index building (`built`) and refreshing (`rebuilt`), zero-write up-to-date queries
 //! (`up to date`, including file/mtime preservation and `0o555` index dirs), `--no-index`
-//! strictly read-only opt-out, multilingual Japanese (`vaporetto`) + English (`en_stem`)
+//! strictly read-only opt-out, multilingual Japanese (CJK bigram) + English (`en_stem`)
 //! tokenization, weighted BM25 ranking (`title` 3.0 > ATX headings 2.0 > Markdown body 1.0),
 //! deterministic path tie-breaking, single-line UAX #11 120-column snippet elision and
 //! `description`/`title` fallbacks, `--limit` truncation, corrupt/inaccessible/unwritable
@@ -3327,6 +3327,47 @@ fn japanese_compound_query_matches_all_tokens_highlights_full_term_and_rebuilds_
         partial_year.stderr,
         "tokens(ja): 26|年\ntokens(en): 26年\nhits(ja): 26=0|年=1\nhits(en): 26年=0\nokfq search: 1 results (index: up to date)\n"
     );
+
+    // 3b. Supplementary Japanese CJK ranges via CLI: Kana Extended-B (`𚿰𚿱`, U+1AFF0), CJK
+    //     Unified Ideographs Extension J (`𲎰𲎱`, U+323B0), Kanbun (`㆒㆓`, U+3192), and CJK
+    //     Compatibility Ideographs Supplement (`丽丸`, U+2F800).
+    let ext_bundle = temp.child("cjk-extensions");
+    write_file(
+        &ext_bundle.join("concepts/cjk-ext.md"),
+        "---\ntype: Concept\ntitle: CJK Extensions\n---\n\n\u{1AFF0}\u{1AFF1} \u{323B0}\u{323B1} \u{3192}\u{3193} \u{2F800}\u{2F801}\n",
+    );
+    let ext_bundle_str = ext_bundle.display().to_string();
+    for (idx, (probe, expected_index_state)) in [
+        ("\u{1AFF0}", "built"),
+        ("\u{323B0}", "up to date"),
+        ("\u{3192}", "up to date"),
+        ("\u{2F800}", "up to date"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let out = run_okfq(
+            ["search", "--explain", "--bundle", &ext_bundle_str, probe],
+            None,
+            &cache,
+        );
+        assert_eq!(out.code, Some(0), "probe #{idx} {probe:?}");
+        let hits = parse_result_lines(&out.stdout);
+        assert_eq!(hits.len(), 1, "probe #{idx} {probe:?}");
+        assert_eq!(hits[0].0, "concepts/cjk-ext.md");
+        assert!(
+            hits[0].1.contains(&format!("[[{probe}]]")),
+            "expected marked snippet to highlight {probe:?}, got {:?}",
+            hits[0].1
+        );
+        assert_eq!(
+            out.stderr,
+            format!(
+                "tokens(ja): {probe}\ntokens(en): {probe}\nhits(ja): {probe}=1\nhits(en): {probe}=0\nokfq search: 1 results (index: {expected_index_state})\n"
+            ),
+            "probe #{idx} {probe:?}"
+        );
+    }
 
     // 4. An existing schema-version-2 cache carrying the legacy Vaporetto tokenizer signature is
     //    rejected under `--no-index` (exit 2) and automatically rebuilt in default mode with the

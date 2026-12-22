@@ -3,10 +3,15 @@
 //!
 //! Japanese fields use a context-independent tokenizer registered under
 //! [`JAPANESE_TOKENIZER_NAME`] (`"vaporetto"`): contiguous Japanese CJK alphanumeric runs
-//! (Kanji/Han ideographs, Hiragana, Katakana, halfwidth Katakana, prolonged sound marks `ー`/`ｰ`,
-//! and alphanumeric CJK symbols and iteration/repeat marks `U+3005..=U+303F`, including `々`,
-//! `〆`, `〇`, `〱`–`〵`, `〻`, `〼`, `ゝ`–`ゞ`, and `ヽ`–`ヾ`) emit overlapping character bigrams
-//! and single-character unigrams at index time, and overlapping character bigrams for runs of
+//! (alphanumeric characters in CJK Symbols and Punctuation `U+3005..=U+303F`, Hiragana
+//! `U+3040..=U+309F`, Katakana `U+30A0..=U+30FF`, Kanbun `U+3190..=U+319F`, Katakana Phonetic
+//! Extensions `U+31F0..=U+31FF`, CJK Unified Ideographs Extension A `U+3400..=U+4DBF`, CJK
+//! Unified Ideographs `U+4E00..=U+9FFF`, CJK Compatibility Ideographs `U+F900..=U+FAFF`,
+//! Halfwidth Katakana `U+FF66..=U+FF9F`, Kana Extended-B `U+1AFF0..=U+1AFFF`, Kana Supplement /
+//! Extended-A / Small Kana Extension `U+1B000..=U+1B16F`, and the Supplementary and Tertiary
+//! Ideographic Planes `U+20000..=U+3FFFF`, covering CJK Unified Ideographs Extensions B–J and
+//! CJK Compatibility Ideographs Supplement) emit overlapping character bigrams and
+//! single-character unigrams at index time, and overlapping character bigrams for runs of
 //! length `>= 2` (or a single unigram for length `1`) at query time, while contiguous non-CJK
 //! alphanumeric runs are emitted as lowercased whole words with English stop-word filtering.
 //! Because Japanese CJK token boundaries depend only on each character's class and never on
@@ -410,10 +415,19 @@ fn flush_run(
     }
 }
 
-/// Returns `true` when `ch` is an alphanumeric Japanese/CJK character (Kanji/Han ideographs,
-/// Hiragana, Katakana, halfwidth Katakana, prolonged sound marks `ー`/`ｰ`, or alphanumeric CJK
-/// symbols and iteration/repeat marks in `U+3005..=U+303F` such as `々`, `〆`, `〇`, `〱`–`〵`,
-/// `〻`, and `〼`) that should be tokenized with overlapping character bigrams.
+/// Returns `true` when `ch` is an alphanumeric Japanese/CJK character covered by the Japanese
+/// CJK bigram/unigram specification (`docs/behaviors/build-index.md`, `docs/behaviors/search.md`):
+///
+/// - Alphanumeric CJK Symbols and Punctuation (`U+3005..=U+303F`: `々`, `〆`, `〇`, `〱`–`〵`,
+///   `〻`, `〼`, and Hangzhou numerals)
+/// - Hiragana (`U+3040..=U+309F`), Katakana (`U+30A0..=U+30FF`), Kanbun (`U+3190..=U+319F`),
+///   Katakana Phonetic Extensions (`U+31F0..=U+31FF`), and Halfwidth Katakana (`U+FF66..=U+FF9F`)
+/// - Kana Extended-B (`U+1AFF0..=U+1AFFF`) and Kana Supplement / Extended-A / Small Kana
+///   Extension (`U+1B000..=U+1B16F`)
+/// - CJK Unified Ideographs (`U+4E00..=U+9FFF`), Extension A (`U+3400..=U+4DBF`), Compatibility
+///   Ideographs (`U+F900..=U+FAFF`), and Supplementary/Tertiary Ideographic Planes
+///   (`U+20000..=U+3FFFF`: Extensions B–J including Extension J `U+323B0..=U+3347F`, plus CJK
+///   Compatibility Ideographs Supplement `U+2F800..=U+2FA1F`)
 fn is_japanese_cjk_char(ch: char) -> bool {
     if !ch.is_alphanumeric() {
         return false;
@@ -423,12 +437,14 @@ fn is_japanese_cjk_char(ch: char) -> bool {
         0x3005..=0x303F
             | 0x3040..=0x309F
             | 0x30A0..=0x30FF
+            | 0x3190..=0x319F
             | 0x31F0..=0x31FF
             | 0x3400..=0x4DBF
             | 0x4E00..=0x9FFF
             | 0xF900..=0xFAFF
             | 0xFF66..=0xFF9F
+            | 0x1AFF0..=0x1AFFF
             | 0x1B000..=0x1B16F
-            | 0x20000..=0x323AF
+            | 0x20000..=0x3FFFF
     )
 }
