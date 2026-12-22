@@ -459,6 +459,23 @@ fn invalid_cli_usage_exits_2_without_panicking() {
 // REQ-VAL-02, REQ-VAL-05)
 // -----------------------------------------------------------------------------
 
+// Extends conformant_empty_missing_index_and_full_bundle_exit_0_with_no_findings.
+#[test]
+fn unknown_well_formed_okf_version_still_validates_the_concept() {
+    let temp = TempDir::new("validate-unknown-version");
+    let bundle_dir = temp.child("docs");
+    write_file(
+        &bundle_dir.join("index.md"),
+        "---\nokf_version: \"9.9\"\n---\n",
+    );
+    write_file(&bundle_dir.join("item.md"), "---\ntype: Concept\n---\n");
+
+    assert_eq!(
+        assert_no_findings(&assert_explicit_matches_omitted(&bundle_dir)),
+        1
+    );
+}
+
 #[test]
 fn conformant_empty_missing_index_and_full_bundle_exit_0_with_no_findings() {
     // Empty directory.
