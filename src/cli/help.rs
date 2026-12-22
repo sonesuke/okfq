@@ -362,7 +362,7 @@ Usage:
 
 Summary:
   Scans in-bundle concepts under the bundle root and builds or updates a
-  per-bundle Japanese (vaporetto) and English (en_stem) BM25 full-text search
+  per-bundle Japanese (CJK bigram) and English (en_stem) BM25 full-text search
   index (title weight 3.0, ATX headings weight 2.0, Markdown body weight 1.0)
   under the platform cache directory without modifying any file under the
   bundle root. Skips rebuilding when an up-to-date index already exists unless
@@ -866,7 +866,7 @@ mod tests {
                     "okfq index:\n  <N> concepts (built|rebuilt|up to date)",
                     "okfq index: <K> indexes",
                     "okfq index: <P> pruned, <K> kept",
-                    "vaporetto",
+                    "CJK bigram",
                     "en_stem",
                     "cache directory",
                     "-h, --help",

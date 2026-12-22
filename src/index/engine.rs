@@ -331,8 +331,7 @@ pub fn build_index(
 }
 
 /// Builds a fresh Tantivy search index in `index_dir` reusing caller-supplied `tokenizers`
-/// (avoiding repeated Vaporetto model loading across multiple builds without global mutable
-/// state).
+/// (avoiding repeated analyzer construction across multiple builds without global mutable state).
 ///
 /// # Errors
 ///
@@ -407,7 +406,7 @@ pub fn build_index_in_ram(
 }
 
 /// Reads and validates only the persisted [`IndexMetadata`] from `index_dir` strictly read-only,
-/// without loading Tantivy segments or initializing the Vaporetto model.
+/// without loading Tantivy segments or initializing search tokenizers.
 ///
 /// Returns `Ok(None)` when `index_dir` does not exist or contains neither Tantivy's `meta.json`
 /// nor `okfq-index-meta.json`. Preserves parsed `schema_version` and `tokenizer_signature` values
@@ -447,7 +446,7 @@ pub fn open_index(index_dir: &Path) -> Result<Option<SearchIndex>, IndexError> {
 }
 
 /// Opens an existing Tantivy search index in `index_dir` strictly read-only using caller-supplied
-/// `tokenizers` (avoiding repeated Vaporetto model initialization without global mutable state).
+/// `tokenizers` (avoiding repeated analyzer construction without global mutable state).
 ///
 /// Returns `Ok(None)` when `index_dir` does not exist or contains no index yet.
 ///
