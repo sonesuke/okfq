@@ -127,8 +127,11 @@ Summary:
   Read-only OKF v0.3 bundle conformance check reporting conformance errors and
   non-blocking warnings (frontmatter syntax, duplicate keys, reserved index.md
   and log.md rules, non-concept .md files, required entry keys, timestamps,
-  field shapes, and vocabulary values) under the bundle root. Findings are
-  printed to stdout as <path>:<line>: <severity>: <rule>: <target>: <message>
+  field shapes, and vocabulary values) under the bundle root.
+  Automatically applies each JSON Schema in .schema/*.json at the bundle root
+  to concepts whose type equals the schema's x-okf-type.
+  Schema violations are reported as errors.
+  Findings are printed to stdout as <path>:<line>: <severity>: <rule>: <target>: <message>
   (or a single compact JSON object with --format json). Writes a one-line
   summary (okfq validate: <N> concepts, <E> errors, <W> warnings, plus
   (--strict: warnings fail) when --strict is set) to stderr unless --quiet is
@@ -708,6 +711,9 @@ mod tests {
                     "--format <fmt>",
                     "Output format: text or json (default: text)",
                     "--strict: warnings fail",
+                    "Automatically applies each JSON Schema in .schema/*.json at the bundle root",
+                    "to concepts whose type equals the schema's x-okf-type",
+                    "Schema violations are reported as errors.",
                     "-h, --help",
                     "OKF v0.3",
                     "Read-only",
