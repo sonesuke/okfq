@@ -822,6 +822,71 @@ SELECT  1  AS  x;
 }
 
 #[test]
+fn inline_content_and_definitions_match_the_bodies_generated_by_the_reference() {
+    // One case per rule of `docs/behaviors/format.md` (see `tests/fixtures/README.md`).
+    let cases = [
+        "autolinks-and-references",
+        "code-spans",
+        "containers",
+        "definitions",
+        "emphasis",
+        "escapes",
+        "hard-breaks",
+        "kept-constructs",
+        "links-and-images",
+        "strong-and-strikethrough",
+        "table-cells",
+        "whitespace",
+    ];
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/format/inline");
+    let read_fixture = |name: String| {
+        let path = fixtures.join(name);
+        fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("{} must be readable: {error}", path.display()))
+    };
+    let fixture_count = fs::read_dir(&fixtures)
+        .expect("fixture directory must be readable")
+        .count();
+    assert_eq!(
+        fixture_count,
+        cases.len() * 2,
+        "each case has an input and an expected body, and no fixture is unused"
+    );
+
+    let temp = TempDir::new("format-reference-inline");
+    let bundle_dir = temp.child("docs");
+    for case in cases {
+        write_file(
+            &bundle_dir.join(format!("{case}.md")),
+            read_fixture(format!("{case}.input.md")),
+        );
+    }
+
+    let write_out = run_format_write_bundle(&bundle_dir);
+    let formatted_lines = cases.map(|case| format!("formatted: {case}.md"));
+    assert_formatted_files(
+        &write_out,
+        &formatted_lines.each_ref().map(String::as_str),
+        "okfq format: 12 formatted, 0 unchanged, 0 invalid\n",
+    );
+    for case in cases {
+        let formatted = fs::read_to_string(bundle_dir.join(format!("{case}.md")))
+            .expect("formatted file must be readable");
+        assert_eq!(
+            formatted,
+            read_fixture(format!("{case}.expected.md")),
+            "{case}"
+        );
+    }
+
+    // The bodies of the reference are already formatted.
+    assert_no_findings(
+        &run_format_check_bundle(&bundle_dir),
+        "okfq format: 12 already formatted, 0 need formatting, 0 invalid\n",
+    );
+}
+
+#[test]
 fn needs_gfm_table_alignment_handles_east_asian_width_markers_escapes_code_links_footnotes_and_short_rows()
  {
     let temp = TempDir::new("format-gfm-table");
@@ -1554,6 +1619,15 @@ fn check_mode_reports_exact_path_line_and_first_difference_reason_for_every_reas
         &bundle_dir.join("12-frontmatter-blank.md"),
         "---\ntype: Concept\n\ntitle: X\n---\n\n# Frontmatter Blank\n",
     );
+    // Inline markup, in a paragraph and in a table whose layout is already formatted.
+    write_file(
+        &bundle_dir.join("13-inline-markup.md"),
+        "---\ntype: Concept\n---\n\n# Inline Markup\n\nSome *emphasis*.\n",
+    );
+    write_file(
+        &bundle_dir.join("14-inline-markup-in-table.md"),
+        "| a   | b   |\n| --- | --- |\n| *c* | d   |\n",
+    );
 
     let check_out = assert_check_explicit_matches_omitted(&bundle_dir);
     assert_exact_findings(
@@ -1571,8 +1645,10 @@ fn check_mode_reports_exact_path_line_and_first_difference_reason_for_every_reas
             "10-quoting.md:3: scalar quoting",
             "11-spelling.md:3: scalar spelling",
             "12-frontmatter-blank.md:3: blank lines",
+            "13-inline-markup.md:7: inline markup",
+            "14-inline-markup-in-table.md:3: inline markup",
         ],
-        "okfq format: 0 already formatted, 12 need formatting, 0 invalid\n",
+        "okfq format: 0 already formatted, 14 need formatting, 0 invalid\n",
     );
 
     // `--format json` carries each reason as the `message` of its `unformatted` finding.
@@ -1610,6 +1686,8 @@ fn check_mode_reports_exact_path_line_and_first_difference_reason_for_every_reas
             "scalar quoting",
             "scalar spelling",
             "blank lines",
+            "inline markup",
+            "inline markup",
         ]
     );
 }
