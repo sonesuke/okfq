@@ -160,8 +160,7 @@ pub fn format_markdown_body(body: &str) -> String {
         structure: &structure,
     };
 
-    let mut is_unsafe = document.unsafe_paragraphs();
-    document.mark_missed_tables(&mut is_unsafe);
+    let is_unsafe = document.unsafe_paragraphs();
     let mut emitter = Emitter::default();
     let mut line_number = 0usize;
 
@@ -750,10 +749,13 @@ impl<'a> Document<'a> {
             indented: &content.indented,
             keeps_indentation: self.structure.is_in_container(line_number),
         };
-        // GFM can read a table where the Markdown parser reads a paragraph, for example when the
-        // header lacks a pipe. A paragraph with a delimiter row keeps its lines, because the lines
-        // after that row are no text, and a longer row could become a header.
-        let has_table = source.text.split('\n').any(is_delimiter_row);
+        // Joined lines must not extend a delimiter row, or create the header of one on the next line.
+        let count_delimiter_rows = |text: &str| {
+            text.split('\n')
+                .filter(|line| is_delimiter_row(line))
+                .count()
+        };
+        let delimiter_rows = count_delimiter_rows(source.text);
         let next = last.saturating_add(1);
         let next_line = self.lines.get(next).copied().unwrap_or("");
         // The dash of `- | -` is a list marker until the line above has as many cells.
@@ -768,9 +770,8 @@ impl<'a> Document<'a> {
                 .flatten()
                 .any(|delimiter| is_table_head(header, delimiter))
         };
-        let keeps_lines = has_table || is_header(source.text);
         let mut printed = source.format(&|output| match leaf.kind {
-            _ if keeps_lines || is_header(output) => false,
+            _ if is_header(output) || count_delimiter_rows(output) < delimiter_rows => false,
             LeafKind::SetextHeading => {
                 is_single_block(&format!("{output}\n==="), LeafKind::SetextHeading)
             }
@@ -844,42 +845,9 @@ impl<'a> Document<'a> {
 
     /// Returns the number of columns when GFM reads a table whose header is on `header_line`.
     fn gfm_columns(&self, header_line: usize) -> Option<usize> {
-        let delimiter_line = header_line.saturating_add(1);
         let header = self.line_content(header_line);
-        let delimiter = self.line_content(delimiter_line);
-        // `- | -` starts a list item.
-        let delimiter_line = self.lines.get(delimiter_line).copied().unwrap_or("");
-        let starts_item = is_list_item_start(delimiter_line.trim_start_matches([' ', '\t', '>']));
-        let is_table = !starts_item && is_table_head(header, delimiter);
-        is_table.then(|| split_gfm_row(delimiter).len())
-    }
-
-    /// Marks the lines of the tables that only GFM reads, from the header up to the next blank line,
-    /// for example those with one column and no pipe in the header. They are copied. The same holds
-    /// for a table that only the Markdown parser reads, because its delimiter row starts a list
-    /// item, unless the table layout applies to it.
-    fn mark_missed_tables(&self, is_copied: &mut [bool]) {
-        let mut is_in_table = false;
-        for line_number in 0..self.lines.len() {
-            let table = self
-                .structure
-                .leaf_at(line_number)
-                .filter(|leaf| leaf.kind == LeafKind::Table);
-            let starts_table = match table {
-                Some(table) => {
-                    let delimiter = self.line_content(line_number.saturating_add(1));
-                    table.first == line_number
-                        && is_list_item_start(delimiter)
-                        && self.try_format_table(line_number).is_none()
-                }
-                None => self.gfm_columns(line_number).is_some(),
-            };
-            is_in_table =
-                !is_blank_line(self.line_content(line_number)) && (is_in_table || starts_table);
-            if is_in_table && let Some(flag) = is_copied.get_mut(line_number) {
-                *flag = true;
-            }
-        }
+        let delimiter = self.line_content(header_line.saturating_add(1));
+        is_table_head(header, delimiter).then(|| split_gfm_row(delimiter).len())
     }
 
     /// Formats the cells of a table row that the table layout does not apply to, and keeps the
@@ -1034,7 +1002,7 @@ impl<'a> Document<'a> {
 
         let columns = self.gfm_columns(header_line);
         let delimiter = texts_of(delimiter_body, &split_gfm_row(delimiter_body));
-        if !header_body.contains('|')
+        if !has_separator(header_body)
             || !delimiter_body.contains('|')
             || split_row(header_body, columns).0.len() != delimiter.len()
         {
@@ -1063,7 +1031,7 @@ impl<'a> Document<'a> {
                 break;
             }
 
-            if !(has_separator(row_body) || columns.is_some() && row_body.contains('|')) {
+            if !has_separator(row_body) {
                 break;
             }
 
@@ -2160,10 +2128,10 @@ _d_
             ),
             // Without its indentation, the second line would be a delimiter row.
             ("x\n    -|\n", "x\n    -|\n"),
-            // The list ends before the definition, but the indentation could belong to it.
+            // The list ends before the definition, which starts a new paragraph at the top level.
             (
                 "1.\n\n   [a]: /u\n   c  \n     - *d*\n",
-                "1.\n\n   [a]: /u\n   c  \n     - *d*\n",
+                "1.\n\n   [a]: /u\nc  \n     - _d_\n",
             ),
             // The text after a table inside a paragraph does not become a row.
             (
@@ -2304,20 +2272,20 @@ _d_
     fn keeps_definitions_and_text_of_a_list_item_after_a_liquid_line() {
         for (input, expected) in [
             (
-                "- p\n{{ x }}\n  # h\n  [a]: /u\n\n  *e*  q\n",
-                "- p\n{{ x }}\n  # h\n  [a]: /u\n\n  _e_ q\n",
+                "- p\n{{ x }}\n  # h\n  [a]: /u\n\n  *e* q\n",
+                "- p\n{{ x }}\n  # h\n  [a]: /u\n\n  *e* q\n",
             ),
             (
                 "- p\n{{ x }}\n  ---\n  [a]: /u\n\n  *e* q\n",
-                "- p\n{{ x }}\n  ---\n  [a]: /u\n\n  _e_ q\n",
+                "- p\n{{ x }}\n  ---\n  [a]: /u\n\n  *e* q\n",
             ),
             (
                 "- {{ x }}\nz\n  # h\n  [a]: /u\n\n  *e* q\n",
-                "- {{ x }}\nz\n  # h\n  [a]: /u\n\n  _e_ q\n",
+                "- {{ x }}\nz\n  # h\n  [a]: /u\n\n  *e* q\n",
             ),
             (
                 "- {% if %}\nz\n  [a]: /u\n\n  *e* q\n",
-                "- {% if %}\nz\n  [a]: /u\n\n  _e_ q\n",
+                "- {% if %}\nz\n  [a]: /u\n\n  *e* q\n",
             ),
             (
                 "- p\n{{ x }}\n  # h\n\n      code  \n",
@@ -2336,7 +2304,6 @@ _d_
             "> p | q\n> 2) c\n> - | -\n",
             "--- | ---\n+\n- | -\n",
             "a | b\n\tc\n  | - |\n",
-            "| a | b |\n2. x\n| - |\n| --- |\nc\n",
         ] {
             assert_eq!(assert_idempotent(unchanged), unchanged);
         }
@@ -2352,9 +2319,7 @@ _d_
             "[d]: /u 't'\n| - |\n",
             "[d]: /u 't'\n| - |\n2. x\n",
             "> Name\n> | --- |\n> 2. x\n",
-            "Name\n| --- |\n{{ x }}\np | q\n2. x\n",
             "p | q\n| - |\n+\n",
-            "- | a | b |\n  - | -\nb\n+\n",
         ] {
             assert_eq!(assert_idempotent(unchanged), unchanged);
         }
@@ -2362,9 +2327,111 @@ _d_
             assert_idempotent("Name\n| --- |\n2. x\n\n*a*  b\n"),
             "Name\n| --- |\n2. x\n\n_a_ b\n"
         );
-        // The paragraph before the header is on a lazy line of the list item.
-        let lazy = "1. a\nb\n   x | y\n   --- | ---\n";
-        assert_eq!(assert_idempotent(lazy), lazy);
+        // The paragraph before the header ends on a lazy line of the list item.
+        assert_eq!(
+            assert_idempotent("1. a\nb\n   x | y\n   --- | ---\n"),
+            "1. a\nb\n   | x   | y   |\n   | --- | --- |\n"
+        );
+    }
+
+    #[test]
+    fn reads_the_cells_below_a_delimiter_row_with_list_markers_the_same_way_in_every_run() {
+        let header = "| Option | Type   |\n| ------ | ------ |\n| `x`    | string |\n";
+        for note in [
+            "`a|b` is also accepted",
+            "Use \\| to separate them.",
+            "`git log | tail`",
+        ] {
+            let input = format!("Option | Type\n- | -\n`x` | string\n{note}\n");
+            assert_eq!(assert_idempotent(&input), format!("{header}{note}\n"));
+            let quote = |text: &str| text.replace('\n', "\n> ");
+            assert_eq!(
+                assert_idempotent(&format!("> {}", quote(input.trim_end()))),
+                format!("> {}\n", quote(&format!("{header}{note}")))
+            );
+        }
+        for (row, expected) in [
+            (
+                "it` | use ``x`` now",
+                "| a   | b           |\n| --- | ----------- |\n| it` | use `x` now |\n",
+            ),
+            (
+                "` | the *backtick*",
+                "| a   | b              |\n| --- | -------------- |\n| `   | the _backtick_ |\n",
+            ),
+            (
+                "' | the *quote*, as in `x`",
+                "| a   | b                      |\n| --- | ---------------------- |\n| '   | the _quote_, as in `x` |\n",
+            ),
+        ] {
+            let input = format!("a | b\n- | -\n{row}\n");
+            assert_eq!(assert_idempotent(&input), expected);
+        }
+    }
+
+    #[test]
+    fn finds_no_table_where_the_only_pipe_of_the_header_is_inside_a_code_span() {
+        for unchanged in [
+            "Use `a|b`\n| --- |\n| x |\n",
+            "> Use `a|b`\n> | --- |\n> | x |\n",
+        ] {
+            assert_eq!(assert_idempotent(unchanged), unchanged);
+        }
+    }
+
+    #[test]
+    fn formats_what_follows_lines_that_only_look_like_a_delimiter_row() {
+        let rest = "# Next #\n| x | yyyy |\n| - | - |\n| 1 | *2* |\n";
+        let formatted = "\n# Next\n\n| x   | yyyy |\n| --- | ---- |\n| 1   | _2_  |\n";
+        for block in [
+            "```md\n| a | b |\n| - | - |\n```\n",
+            "```\nid | name\n---|---\n```\n",
+            "<!--\n| a | b |\n| - | - |\n-->\n",
+        ] {
+            assert_eq!(
+                assert_idempotent(&format!("{block}{rest}")),
+                format!("{block}{formatted}")
+            );
+        }
+        for (input, expected) in [
+            (
+                "- item\n| a | b |\n|---|---|\n- *item2*  x\n",
+                "- item\n| a | b |\n|---|---|\n- _item2_ x\n",
+            ),
+            (
+                "text *a*\n| a | b |\n|---|---|---|\n",
+                "text _a_\n| a | b |\n|---|---|---|\n",
+            ),
+        ] {
+            assert_eq!(assert_idempotent(input), expected);
+        }
+    }
+
+    #[test]
+    fn normalizes_indented_headings_and_text_after_a_container() {
+        for container in ["- a", "1. a", "> a", "[^1]: a"] {
+            assert_eq!(
+                assert_idempotent(&format!("{container}\n\n ## Notes ##\nText here.\n")),
+                format!("{container}\n\n## Notes\n\nText here.\n")
+            );
+        }
+        assert_eq!(
+            assert_idempotent("> a\n\n *b*\n\n  *c*\n"),
+            "> a\n\n_b_\n\n_c_\n"
+        );
+    }
+
+    #[test]
+    fn escapes_a_lazy_heading_underline_and_formats_its_paragraph() {
+        for (input, expected) in [
+            (
+                "- Fix *a*\n- Fix *b*\nVersion 0.9\n===========\n- Old *c*\n",
+                "- Fix _a_\n- Fix _b_\nVersion 0.9\n\\===========\n- Old _c_\n",
+            ),
+            ("> *a*\n===\n", "> _a_\n\\===\n"),
+        ] {
+            assert_eq!(assert_idempotent(input), expected);
+        }
     }
 
     /// Describes what a body renders, without the spelling of its text. Comparing the input with the
