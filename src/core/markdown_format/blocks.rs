@@ -115,6 +115,8 @@ pub(super) struct Structure {
     in_block: Vec<bool>,
     /// Byte length of the container markers and the container indentation at the start of each line.
     marker_lens: Vec<usize>,
+    /// Lines on which a tab reaches over the end of the indentation of a container.
+    has_partial_tab: Vec<bool>,
     /// Paragraph continuation lines without the markers or the indentation of a container.
     lazy: Vec<bool>,
     /// Innermost container block of each line, as its last line.
@@ -207,6 +209,7 @@ impl Structure {
             in_block: vec![false; line_count],
             marker_lens: vec![0; line_count],
             lazy: vec![false; line_count],
+            has_partial_tab: vec![false; line_count],
             container_ends: vec![line_count.saturating_sub(1); line_count],
             container_ids: vec![0; line_count],
             hard_breaks: vec![false; line_count],
@@ -417,7 +420,7 @@ impl Structure {
             Some(text)
         });
         for line in first.saturating_add(1)..=last {
-            self.consume(source, index, line, |rest| strip_columns(rest, width));
+            self.consume_indentation(source, index, line, width);
         }
     }
 
@@ -428,7 +431,18 @@ impl Structure {
             Some(content.trim_start_matches([' ', '\t']))
         });
         for line in first.saturating_add(1)..=last {
-            self.consume(source, index, line, |rest| strip_columns(rest, 4));
+            self.consume_indentation(source, index, line, 4);
+        }
+    }
+
+    /// Consumes the indentation of a container that is `width` columns wide.
+    fn consume_indentation(&mut self, source: &str, index: &LineIndex, line: usize, width: usize) {
+        let text = index.line(source, line);
+        let start = self.marker_lens.get(line).copied().unwrap_or(0);
+        self.consume(source, index, line, |rest| strip_columns(rest, width));
+        let end = self.marker_lens.get(line).copied().unwrap_or(0);
+        if columns(text, end) > columns(text, start).saturating_add(width) {
+            mark_lines(&mut self.has_partial_tab, line, line);
         }
     }
 
@@ -725,26 +739,48 @@ impl Structure {
         }
     }
 
-    /// Marks indented lines without a block after a container as a part of it. The range that the
-    /// parser reports for a container does not include definitions at its end.
-    fn extend_containers_over_definitions(&mut self, source: &str, index: &LineIndex) {
-        let mut follows_container = false;
+    /// Makes indentation a part of the container prefix on the lines on which a container can still
+    /// be open, although the parser reports that it has ended: definitions at the end of a list
+    /// item, and lines after a lazy line that the parser does not read as one. Only a line without
+    /// indentation that is a heading or follows a blank line certainly closes the containers.
+    fn extend_containers(&mut self, source: &str, index: &LineIndex) {
+        let mut can_be_open = false;
+        let mut follows_blank = true;
         for line in 0..index.line_count() {
             let text = index.line(source, line);
-            if self.is_free(source, index, line) {
-                if follows_container && text.starts_with([' ', '\t']) {
-                    mark_lines(&mut self.in_container, line, line);
-                }
-            } else if !is_blank_line(text) {
-                follows_container = false;
+            if is_blank_line(text) {
+                follows_blank = true;
+                continue;
             }
-            follows_container |= self.is_in_container(line);
+            if self.is_in_container(line) {
+                can_be_open = true;
+            } else if !text.starts_with([' ', '\t']) {
+                let is_heading = self
+                    .leaf_at(line)
+                    .is_some_and(|leaf| leaf.kind == LeafKind::AtxHeading);
+                can_be_open &= !(follows_blank || is_heading);
+            } else if can_be_open {
+                // A continuation line keeps the columns beyond the start of its paragraph as
+                // indentation.
+                let paragraph = self.leaf_at(line).map(|leaf| leaf.first);
+                let limit = match paragraph.filter(|&first| first < line) {
+                    Some(first) => self.marker_lens.get(first).copied().unwrap_or(0),
+                    None if self.is_indented_code(text, line) => continue,
+                    None => usize::MAX,
+                };
+                let indentation = self.prefix_len(text, line).min(limit);
+                mark_lines(&mut self.in_container, line, line);
+                if let Some(marker_len) = self.marker_lens.get_mut(line) {
+                    *marker_len = indentation;
+                }
+            }
+            follows_blank = false;
         }
     }
 
     /// Finds the definitions on the lines that the parser reports no block for.
     fn collect_definitions(&mut self, source: &str, index: &LineIndex) {
-        self.extend_containers_over_definitions(source, index);
+        self.extend_containers(source, index);
         let mut line_number = 0usize;
         while line_number < index.line_count() {
             let first = line_number;
@@ -913,12 +949,9 @@ impl Structure {
 
     /// Returns `true` when `line` is indented further than the content of its container.
     pub(super) fn is_indented(&self, line: &str, line_number: usize) -> bool {
-        let prefix_len = self.prefix_len(line, line_number);
-        // A tab can reach over the end of the container indentation.
-        prefix_len > self.marker_lens.get(line_number).copied().unwrap_or(0)
-            || line
-                .get(..prefix_len)
-                .is_some_and(|prefix| prefix.contains('\t'))
+        self.has_partial_tab.get(line_number) == Some(&true)
+            || self.prefix_len(line, line_number)
+                > self.marker_lens.get(line_number).copied().unwrap_or(0)
     }
 
     /// Returns the block with inline content that contains `line`.

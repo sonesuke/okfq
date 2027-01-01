@@ -8,15 +8,51 @@ use core::ops::Range;
 /// Returns the cells of a row of a table with `columns` columns, as byte ranges without the
 /// whitespace around them, and whether the reading of GFM decides them.
 ///
-/// The reading of GFM decides, unless it finds more cells than the table has columns. Then, a pipe
-/// inside a code span does not end a cell. `columns` is `None` for a table that GFM does not read as
-/// one.
+/// For okfq, a pipe inside a code span does not end a cell, such as in `` `a|b` ``. The reading of
+/// GFM decides when both readings agree, and when the backticks around such a pipe belong to
+/// different cells: a cell that the other reading joins with its neighbor has a code span of its own,
+/// as in `` it` | use `x` now ``. It never decides when it finds more cells than the table has
+/// columns. `columns` is `None` for a table that GFM does not read as one.
 pub(super) fn split_row(row: &str, columns: Option<usize>) -> (Vec<Range<usize>>, bool) {
     let gfm_cells = split_cells(row, &find_gfm_pipes(row));
-    if columns.is_some_and(|columns| gfm_cells.len() <= columns) {
-        return (gfm_cells, true);
+    let cells = split_cells(row, &find_separator_pipes(row));
+    let fits = columns.is_some_and(|columns| gfm_cells.len() <= columns);
+    let joins_code_span = || {
+        let mut parts = gfm_cells.iter().peekable();
+        cells.iter().any(|cell| {
+            let mut has_code = false;
+            while let Some(part) = parts.next_if(|part| part.end <= cell.end) {
+                has_code |= part != cell && has_code_span(row.get(part.clone()).unwrap_or(""));
+            }
+            has_code
+        })
+    };
+    if fits && (cells == gfm_cells || joins_code_span()) {
+        (gfm_cells, true)
+    } else {
+        (cells, false)
     }
-    (split_cells(row, &find_separator_pipes(row)), false)
+}
+
+/// Returns `true` when `text` contains a code span.
+fn has_code_span(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut pos = 0usize;
+    while let Some(&byte) = bytes.get(pos) {
+        pos = match byte {
+            b'\\' => pos.saturating_add(2),
+            b'`' => {
+                let ticks = count_run(bytes, pos, b'`');
+                let after_open = pos.saturating_add(ticks);
+                if find_closing_backticks(bytes, after_open, ticks).is_some() {
+                    return true;
+                }
+                after_open
+            }
+            _ => pos.saturating_add(1),
+        };
+    }
+    false
 }
 
 /// Returns the cells of a row as GFM reads them.

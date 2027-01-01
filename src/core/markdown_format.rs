@@ -288,8 +288,9 @@ struct InlineSource<'a> {
     keeps_indentation: bool,
 }
 
-/// Largest row whose cells are formatted when a cell contains a pipe that ends a cell for GFM. Each
-/// cell is checked together with the whole row.
+/// Largest row whose cells are formatted when they depend on each other, because a cell contains a
+/// pipe that ends a cell for GFM, or because the output would be read in another way. Each cell is
+/// checked together with the whole row.
 const MAX_JOINED_CELLS: usize = 16;
 
 /// Number of attempts to format parts of a content whose complete output is not faithful.
@@ -610,7 +611,7 @@ impl<'a> Document<'a> {
             && self.structure.is_definition_as_text(block.first)
             && is_single_definition(&printed)
             && !self.hides_next_title(&definition, block.last)
-            && !self.is_before_delimiter_row(block.last)
+            && !(block.first..=block.last).any(|line| self.is_before_delimiter_row(line))
         {
             // Only a title can span lines, and it ends on the last source line.
             let count = printed.matches('\n').count();
@@ -835,9 +836,14 @@ impl<'a> Document<'a> {
 
     /// Returns the number of columns when GFM reads a table whose header is on `header_line`.
     fn gfm_columns(&self, header_line: usize) -> Option<usize> {
+        let delimiter_line = header_line.saturating_add(1);
         let header = self.line_content(header_line);
-        let delimiter = self.line_content(header_line.saturating_add(1));
-        is_table_head(header, delimiter).then(|| split_gfm_row(delimiter).len())
+        let delimiter = self.line_content(delimiter_line);
+        // `- | -` starts a list item.
+        let delimiter_line = self.lines.get(delimiter_line).copied().unwrap_or("");
+        let starts_item = is_list_item_start(delimiter_line.trim_start_matches([' ', '\t', '>']));
+        let is_table = !starts_item && is_table_head(header, delimiter);
+        is_table.then(|| split_gfm_row(delimiter).len())
     }
 
     /// Marks the lines of the tables that only GFM reads, from the header up to the next blank line,
@@ -891,29 +897,26 @@ impl<'a> Document<'a> {
             .into_iter()
             .map(str::to_owned)
             .collect();
-        if is_gfm {
-            // Every renderer reads each cell alone, and the same pipes end the cells of the output.
-            return cells
-                .iter()
-                .map(|cell| {
-                    self.format_cell(cell, &|output| {
-                        !output.is_empty() && find_gfm_pipes(output).is_empty()
-                    })
-                })
-                .collect();
-        }
-        let printed = self.format_joined_cells(&cells, columns);
-        // The cells depend on each other, so another run could read the printed row differently.
-        if self.format_joined_cells(&printed, columns) == printed {
+        let (printed, is_complete) = self.format_cells(&cells, columns, is_gfm);
+        // Cells that kept their spelling depend on the others, so another run could print them.
+        if is_complete || self.format_cells(&printed, columns, is_gfm).0 == printed {
             printed
         } else {
             cells
         }
     }
 
-    /// Formats cells of which at least one contains a pipe that ends a cell for GFM. Each cell is
-    /// printed only as far as the whole row keeps its cells, and keeps its content for GFM.
-    fn format_joined_cells(&self, cells: &[String], columns: Option<usize>) -> Vec<String> {
+    /// Formats each cell of a row as far as the whole row is still read in the same way and has the
+    /// same content, also for GFM. Returns the cells, and whether all of them are formatted.
+    fn format_cells(
+        &self,
+        cells: &[String],
+        columns: Option<usize>,
+        is_gfm: bool,
+    ) -> (Vec<String>, bool) {
+        if !is_gfm && cells.len() > MAX_JOINED_CELLS {
+            return (cells.to_vec(), true);
+        }
         let join = |cells: &[String]| format!("| {} |", cells.join(" | "));
         let gfm_meanings = |cells: &[String]| -> Vec<[String; 2]> {
             let row = join(cells);
@@ -925,22 +928,32 @@ impl<'a> Document<'a> {
                 })
                 .collect()
         };
-        let mut printed = cells.to_vec();
-        if cells.len() > MAX_JOINED_CELLS {
-            return printed;
-        }
-        let expected = gfm_meanings(cells);
+        // The cells of GFM keep their content one by one. Other cells contain pipes that end a cell
+        // for GFM, so their content is compared for the whole row.
+        let expected = (!is_gfm).then(|| gfm_meanings(cells));
         let keeps_row = |row_cells: &[String]| {
             let row = join(row_cells);
-            texts_of(&row, &split_row(&row, columns).0) == row_cells
-                && gfm_meanings(row_cells) == expected
+            let (split, is_still_gfm) = split_row(&row, columns);
+            is_still_gfm == is_gfm
+                && texts_of(&row, &split) == row_cells
+                && expected
+                    .as_ref()
+                    .is_none_or(|expected| gfm_meanings(row_cells) == *expected)
         };
         let formatted: Vec<String> = cells
             .iter()
-            .map(|cell| self.format_cell(cell, &|output| !output.is_empty()))
+            .map(|cell| {
+                self.format_cell(cell, &|output| {
+                    !output.is_empty() && !(is_gfm && !find_gfm_pipes(output).is_empty())
+                })
+            })
             .collect();
         if keeps_row(&formatted) {
-            return formatted;
+            return (formatted, true);
+        }
+        let mut printed = cells.to_vec();
+        if cells.len() > MAX_JOINED_CELLS {
+            return (printed, false);
         }
         for (position, output) in formatted.into_iter().enumerate() {
             if let Some(slot) = printed.get_mut(position) {
@@ -952,7 +965,7 @@ impl<'a> Document<'a> {
                 }
             }
         }
-        printed
+        (printed, false)
     }
 
     /// Formats the inline content of a table cell.
@@ -2125,10 +2138,10 @@ _d_
             ),
             // Without its indentation, the second line would be a delimiter row.
             ("x\n    -|\n", "x\n    -|\n"),
-            // The list ends before the definition, which starts a new paragraph at the top level.
+            // The list ends before the definition, but the indentation could belong to it.
             (
                 "1.\n\n   [a]: /u\n   c  \n     - *d*\n",
-                "1.\n\n   [a]: /u\nc  \n     - _d_\n",
+                "1.\n\n   [a]: /u\n   c  \n     - _d_\n",
             ),
             // The text after a table inside a paragraph does not become a row.
             (
@@ -2248,6 +2261,11 @@ _d_
                 "| a | b |\n| - | - |\n| \\` ` | ``x`` | c |\n",
                 "| a    | b     |\n| ---- | ----- |\n| \\` ` | ``x`` | c   |\n",
             ),
+            // Without the backticks of the last cell, the others would read as a code span.
+            (
+                "| a | b | c |\n| - | - | - |\n| ` *e* | \\` b`` | w ``x`` |\n",
+                "| a     | b      | c       |\n| ----- | ------ | ------- |\n| ` _e_ | \\` b`` | w ``x`` |\n",
+            ),
             // For GFM, this is no table but a paragraph with code spans across its lines.
             (
                 "| `a|b` |\n| --- |\n| ` |\n| ``c`` |\n",
@@ -2260,14 +2278,29 @@ _d_
 
     #[test]
     fn keeps_definitions_and_text_of_a_list_item_after_a_liquid_line() {
-        for unchanged in [
-            "- p\n{{ x }}\n  # h\n  [a]: /u\n\n  *e* q\n",
-            "- p\n{{ x }}\n  ---\n  [a]: /u\n\n  *e* q\n",
-            "- {{ x }}\nz\n  # h\n  [a]: /u\n\n  *e* q\n",
-            "- {% if %}\nz\n  [a]: /u\n\n  *e* q\n",
-            "- p\n{{ x }}\n  # h\n\n      code  \n",
+        for (input, expected) in [
+            (
+                "- p\n{{ x }}\n  # h\n  [a]: /u\n\n  *e*  q\n",
+                "- p\n{{ x }}\n  # h\n  [a]: /u\n\n  _e_ q\n",
+            ),
+            (
+                "- p\n{{ x }}\n  ---\n  [a]: /u\n\n  *e* q\n",
+                "- p\n{{ x }}\n  ---\n  [a]: /u\n\n  _e_ q\n",
+            ),
+            (
+                "- {{ x }}\nz\n  # h\n  [a]: /u\n\n  *e* q\n",
+                "- {{ x }}\nz\n  # h\n  [a]: /u\n\n  _e_ q\n",
+            ),
+            (
+                "- {% if %}\nz\n  [a]: /u\n\n  *e* q\n",
+                "- {% if %}\nz\n  [a]: /u\n\n  _e_ q\n",
+            ),
+            (
+                "- p\n{{ x }}\n  # h\n\n      code  \n",
+                "- p\n{{ x }}\n  # h\n\n      code  \n",
+            ),
         ] {
-            assert_eq!(assert_idempotent(unchanged), unchanged);
+            assert_eq!(assert_idempotent(input), expected);
         }
     }
 
