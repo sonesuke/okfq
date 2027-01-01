@@ -10,7 +10,9 @@ use crate::core::frontmatter::{FrontmatterSplit, split_frontmatter};
 use crate::core::frontmatter_format::{
     FormatError, compose_document, extract_and_format_frontmatter,
 };
-use crate::core::markdown_format::format_markdown_body;
+use crate::core::markdown_format::{
+    format_markdown_body, have_same_cells, have_same_heading_content,
+};
 use crate::core::reference::LineOffsetIndex;
 
 /// Cause of the first differing line between an unformatted in-bundle `.md` document and its
@@ -19,8 +21,11 @@ use crate::core::reference::LineOffsetIndex;
 pub enum FormatDiffReason {
     /// GFM table column alignment, delimiter width, or row padding differs.
     TableAlignment,
-    /// Trailing spaces or tabs (or extra horizontal spacing on a non-table Markdown line) differ.
+    /// Trailing spaces or tabs (or the spacing and the closing `#` sequence of a heading) differ.
     TrailingWhitespace,
+    /// Inline content or a link reference definition of the Markdown body is spelled differently
+    /// (such as `*a*` as `_a_`, or a run of spaces as one space).
+    InlineMarkup,
     /// Line ending differs (CRLF `\r\n`, bare CR `\r`, or missing trailing LF at EOF).
     LineEnding,
     /// Blank-line count or spacing around blocks, headings, closing `---`, or EOF differs, or a
@@ -51,6 +56,7 @@ impl FormatDiffReason {
         match self {
             Self::TableAlignment => "table alignment",
             Self::TrailingWhitespace => "trailing whitespace",
+            Self::InlineMarkup => "inline markup",
             Self::LineEnding => "line ending",
             Self::BlankLines => "blank lines",
             Self::FlowSequenceToBlockSequence => "flow sequence to block sequence",
@@ -203,8 +209,8 @@ impl FormattedBundle {
 }
 
 /// Formats one in-bundle `.md` document: canonically re-emits its YAML 1.2 frontmatter (never
-/// inventing frontmatter), applies safe minimal Markdown body normalization and UAX #11 GFM table
-/// alignment to its body, and separates a non-empty body from the closing `---` with a single
+/// inventing frontmatter), applies Markdown body normalization and UAX #11 GFM table alignment to
+/// its body, and separates a non-empty body from the closing `---` with a single
 /// blank line (`docs/behaviors/format.md`, `REQ-FMT-02`, `REQ-FMT-03`, `REQ-FMT-04`, `REQ-FMT-08`).
 ///
 /// Strictly deterministic and idempotent:
@@ -529,17 +535,21 @@ fn compute_first_difference(original: &str, formatted: &str) -> Option<FormatDif
                         reason: FormatDiffReason::BlankLines,
                     });
                 }
-                if table_lines.get(i).copied().unwrap_or(false) {
-                    return Some(FormatDifference {
-                        line: line_num,
-                        column: first_diff_column(o.text, f.text),
-                        reason: FormatDiffReason::TableAlignment,
-                    });
-                }
+                let is_table_line = table_lines.get(i).copied().unwrap_or(false);
+                let is_same_text = o.text.trim_end_matches([' ', '\t'])
+                    == f.text.trim_end_matches([' ', '\t'])
+                    || have_same_heading_content(o.text, f.text);
+                let reason = if is_table_line && have_same_cells(o.text, f.text) {
+                    FormatDiffReason::TableAlignment
+                } else if is_same_text {
+                    FormatDiffReason::TrailingWhitespace
+                } else {
+                    FormatDiffReason::InlineMarkup
+                };
                 return Some(FormatDifference {
                     line: line_num,
                     column: first_diff_column(o.text, f.text),
-                    reason: FormatDiffReason::TrailingWhitespace,
+                    reason,
                 });
             }
             (Some(o), None) => {
@@ -997,6 +1007,39 @@ type: Concept
             }
         );
 
+        // `inline markup`: any other difference of the text, also inside a table cell. A line that
+        // differs only in its spacing keeps the reason of that spacing.
+        for (body, line, column, reason) in [
+            ("Some *emphasis*.", 1, 6, FormatDiffReason::InlineMarkup),
+            ("a  b", 1, 3, FormatDiffReason::InlineMarkup),
+            ("[a]:  /u", 1, 6, FormatDiffReason::InlineMarkup),
+            ("# A *b*", 1, 5, FormatDiffReason::InlineMarkup),
+            ("#  A  #", 1, 3, FormatDiffReason::TrailingWhitespace),
+            ("a    \nb", 1, 4, FormatDiffReason::TrailingWhitespace),
+            (
+                "| a   | b   |\n| --- | --- |\n| *c* | d   |",
+                3,
+                3,
+                FormatDiffReason::InlineMarkup,
+            ),
+            (
+                "| a | b |\n| - | - |\n| *c* | d |",
+                1,
+                5,
+                FormatDiffReason::TableAlignment,
+            ),
+        ] {
+            assert_eq!(
+                difference("note.md", &format!("{body}\n")),
+                FormatDifference {
+                    line,
+                    column,
+                    reason,
+                },
+                "{body}"
+            );
+        }
+
         // `line ending` (CRLF on body line, and missing trailing newline at EOF).
         let crlf_doc = "---\ntype: Concept\n---\n\n# Title\r\n";
         assert_eq!(
@@ -1322,6 +1365,7 @@ type: Concept
         for reason in [
             FormatDiffReason::TableAlignment,
             FormatDiffReason::TrailingWhitespace,
+            FormatDiffReason::InlineMarkup,
             FormatDiffReason::LineEnding,
             FormatDiffReason::BlankLines,
             FormatDiffReason::FlowSequenceToBlockSequence,

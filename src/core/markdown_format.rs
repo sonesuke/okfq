@@ -1,13 +1,18 @@
 //! Pure deterministic Markdown body normalization and Unicode UAX #11 East-Asian-width-aware GFM
 //! table formatting for in-memory OKF v0.3 documents.
 //!
-//! Safe minimal normalization (`docs/behaviors/format.md`, `REQ-FMT-03`) enforces LF line
-//! endings, trims trailing whitespace outside code and HTML blocks, allows at most one consecutive
-//! blank line between blocks, normalizes top-level ATX headings (`# Heading`) with consistent
-//! surrounding blank lines, and ensures a single trailing newline at EOF, while fenced and
-//! indented code blocks (including `# Computation` blocks per `SPEC.md` Section 10.3), HTML
-//! blocks, original unordered/ordered list markers (`-`, `*`, `+`, `1.`), Markdown link targets,
-//! and `[^label]` footnote references and definitions are preserved verbatim.
+//! Body normalization (`docs/behaviors/format.md`, `REQ-FMT-03`) emits inline content and link
+//! reference definitions as the reference formatter Prettier 3.10.3 emits them, enforces LF line
+//! endings, allows at most one consecutive blank line between blocks, normalizes top-level ATX
+//! headings (`# Heading`) with consistent surrounding blank lines, and ensures a single trailing
+//! newline at EOF. Fenced and indented code blocks (including `# Computation` blocks per `SPEC.md`
+//! Section 10.3), HTML blocks, original unordered/ordered list markers (`-`, `*`, `+`, `1.`), and
+//! container prefixes are preserved verbatim.
+//!
+//! The body is processed in two layers. `blocks` finds the lines that hold each construct, and
+//! this module emits the blocks line by line. For each paragraph, heading, table cell, and
+//! definition it calls `format_inline`, which parses the content (`inline`), prints it
+//! (`print`), and keeps the source spelling where the printed one would read differently.
 //!
 //! GFM pipe tables are aligned by monospace display width using Unicode UAX #11 standard East
 //! Asian Width (`Wide (W)` and `Fullwidth (F)` = 2 columns; ASCII, half-width, and `Ambiguous (A)`
@@ -16,10 +21,26 @@
 //! least 3 dashes, avoiding cell splits on escaped pipes (`\|`) or pipes inside inline code spans
 //! (including multi-backtick spans), and padding short rows to the header column count.
 
-use core::iter::repeat_n;
+mod blocks;
+mod chars;
+mod inline;
+mod link;
+mod print;
+mod rows;
 
-use pulldown_cmark::{Event, Options, Parser, Tag};
+use core::iter::repeat_n;
+use core::ops::Range;
+
 use unicode_width::UnicodeWidthStr;
+
+use blocks::{
+    AtxHeading, Leaf, LeafKind, LineIndex, Structure, is_blank_line, is_delimiter_row,
+    is_table_head, parse_atx_heading,
+};
+use inline::{Labels, Syntax, parse_inline};
+use link::{Definition, normalize_label, parse_definition, print_definition, same_resource};
+use print::{Indentation, InlineContext, PrintedLine, meaning, outer_events, print_inline};
+use rows::{find_gfm_pipes, has_separator, split_gfm_row, split_row};
 
 /// Minimum number of `-` characters emitted in any formatted GFM table delimiter cell.
 const MIN_DELIMITER_DASHES: usize = 3;
@@ -104,22 +125,22 @@ pub fn display_width(text: &str) -> usize {
     UnicodeWidthStr::width(text)
 }
 
-/// Applies safe minimal Markdown body normalization and UAX #11 GFM table alignment to `body` and
-/// returns the formatted text (`docs/behaviors/format.md`, `REQ-FMT-03`).
+/// Applies Markdown body normalization and UAX #11 GFM table alignment to `body` and returns the
+/// formatted text (`docs/behaviors/format.md`, `REQ-FMT-03`).
 ///
-/// - Enforces LF (`\n`) line endings, trims trailing ASCII spaces/tabs outside fenced/indented
-///   code blocks and HTML blocks, collapses multiple consecutive blank lines between blocks to a
-///   single blank line, strips leading/trailing blank lines, and ensures a single trailing `\n` at
-///   EOF for non-empty bodies.
+/// - Emits inline content (emphasis, code spans, links, images, hard line breaks, and whitespace)
+///   and link reference definitions in the spelling of the reference formatter.
+/// - Enforces LF (`\n`) line endings, trims trailing ASCII spaces/tabs that do not form a hard line
+///   break outside fenced/indented code blocks and HTML blocks, collapses multiple consecutive
+///   blank lines between blocks to a single blank line, strips leading/trailing blank lines, and
+///   ensures a single trailing `\n` at EOF for non-empty bodies.
 /// - Normalizes top-level ATX headings to `# Heading` (single space, no closing `#` sequence) with
 ///   consistent single blank lines before and after.
 /// - Aligns GFM pipe tables by Unicode UAX #11 display width, preserving alignment markers,
-///   escaped pipes (`\|`), inline code spans (including pipes inside single- and multi-backtick
-///   spans), Markdown links, and `[^label]` footnotes, and padding short rows to header column
-///   count.
+///   escaped pipes (`\|`) and pipes inside single- and multi-backtick code spans, and padding short
+///   rows to header column count.
 /// - Preserves fenced and indented code blocks (including `# Computation` blocks), HTML blocks,
-///   original unordered/ordered list markers (`-`, `*`, `+`, `1.`), Markdown link targets, and
-///   `[^label]` footnote references and definitions verbatim.
+///   math and Liquid blocks, and original unordered/ordered list markers (`-`, `*`, `+`, `1.`).
 ///
 /// Strictly deterministic and idempotent:
 /// `format_markdown_body(&format_markdown_body(body)) == format_markdown_body(body)`.
@@ -133,30 +154,73 @@ pub fn format_markdown_body(body: &str) -> String {
     let lines: Vec<&str> = normalized.split('\n').collect();
     let index = LineIndex::new(&normalized);
     let structure = Structure::analyze(&normalized, &index);
+    let document = Document {
+        lines: &lines,
+        index: &index,
+        structure: &structure,
+    };
 
+    let is_unsafe = document.unsafe_paragraphs();
     let mut emitter = Emitter::default();
     let mut line_number = 0usize;
 
     while let Some(&raw_line) = lines.get(line_number) {
-        if structure.is_verbatim(line_number) {
+        if structure.is_opaque(line_number)
+            && is_unsafe.get(line_number) != Some(&true)
+            && !structure.is_verbatim_as_text(line_number)
+        {
+            let line = trim_end_md_spaces(raw_line);
+            emitter.push_verbatim(&format!("{line}{}", document.line_end(line_number)));
+            line_number = line_number.saturating_add(1);
+            continue;
+        }
+
+        if structure.is_copied(line_number)
+            || structure.is_verbatim_as_text(line_number)
+            || document.is_different_as_text(line_number)
+            || is_unsafe.get(line_number) == Some(&true)
+        {
             emitter.push_verbatim(raw_line);
             line_number = line_number.saturating_add(1);
             continue;
         }
 
-        if let Some(heading) = structure.top_level_atx_heading(line_number, raw_line, &index) {
-            emitter.require_blank_before();
-            emitter.push_line(heading);
-            emitter.require_blank_after();
+        if let Some((formatted_lines, end_line)) = document.format_definition(line_number) {
+            for line in formatted_lines {
+                emitter.push_line(line);
+            }
+            line_number = end_line.saturating_add(1);
+            continue;
+        }
+
+        let leaf = structure.leaf_at(line_number);
+        if let Some(leaf) = leaf
+            && leaf.kind == LeafKind::AtxHeading
+            && let Some(heading) = document.format_atx_heading(leaf)
+        {
+            if structure.is_in_container(line_number) {
+                emitter.push_line(heading);
+            } else {
+                emitter.require_blank_before();
+                emitter.push_line(heading);
+                emitter.require_blank_after();
+            }
             line_number = line_number.saturating_add(1);
             continue;
         }
 
-        if let Some((formatted_rows, end_line)) =
-            try_format_table(&lines, line_number, &structure, &index)
-        {
+        if let Some((formatted_rows, end_line)) = document.try_format_table(line_number) {
             for row in formatted_rows {
                 emitter.push_line(row);
+            }
+            line_number = end_line.saturating_add(1);
+            continue;
+        }
+
+        if let Some(leaf) = leaf {
+            let (formatted_lines, end_line) = document.format_leaf(leaf, line_number);
+            for line in formatted_lines {
+                emitter.push_line(line);
             }
             line_number = end_line.saturating_add(1);
             continue;
@@ -167,6 +231,860 @@ pub fn format_markdown_body(body: &str) -> String {
     }
 
     emitter.finish()
+}
+
+/// Returns `true` when two table lines hold the same cells, so that they differ only in the table
+/// layout. Empty cells at the end are ignored, because the layout pads short rows with them.
+pub(crate) fn have_same_cells(left: &str, right: &str) -> bool {
+    let have_same = |split: fn(&str) -> Vec<Range<usize>>| {
+        let cells = |line| {
+            let mut cells = texts_of(line, &split(line));
+            while cells.last().is_some_and(|cell| cell.is_empty()) {
+                cells.pop();
+            }
+            cells
+        };
+        let (left, right) = (cells(left), cells(right));
+        left.len() == right.len()
+            && left.iter().zip(&right).all(|(left, right)| {
+                let alignment = ColumnAlignment::parse(left);
+                left == right || (alignment.is_some() && alignment == ColumnAlignment::parse(right))
+            })
+    };
+    have_same(split_gfm_row) || have_same(|line| split_row(line, None).0)
+}
+
+/// Returns the texts of `cells` in `row`.
+fn texts_of<'b>(row: &'b str, cells: &[Range<usize>]) -> Vec<&'b str> {
+    cells
+        .iter()
+        .map(|cell| row.get(cell.clone()).unwrap_or(""))
+        .collect()
+}
+
+/// Returns `true` when two lines are ATX headings with the same content, so that they differ only
+/// in the spacing and in the closing `#` sequence.
+pub(crate) fn have_same_heading_content(left: &str, right: &str) -> bool {
+    let content = |line: &'_ str| {
+        parse_atx_heading(line.trim_start_matches(' ')).map(|heading| heading.content.to_owned())
+    };
+    content(left).is_some_and(|heading| content(right).as_ref() == Some(&heading))
+}
+
+/// Inline content to format.
+#[derive(Clone, Copy)]
+struct InlineSource<'a> {
+    /// Lines joined with `\n`, without container prefixes and indentation.
+    text: &'a str,
+    labels: &'a Labels,
+    /// Labels for a renderer that reads math and Liquid blocks as text.
+    labels_as_text: &'a Labels,
+    context: InlineContext,
+    /// Whether the source indents each line further than the block.
+    indented: &'a [Indentation],
+    /// Whether the lines are emitted with their indentation in any case, as part of a container
+    /// prefix.
+    keeps_indentation: bool,
+}
+
+/// Largest row whose cells are formatted when they depend on each other, because a cell contains a
+/// pipe that ends a cell for GFM, or because the output would be read in another way. Each cell is
+/// checked together with the whole row.
+const MAX_JOINED_CELLS: usize = 16;
+
+/// Number of attempts to format parts of a content whose complete output is not faithful.
+const MAX_PARTIAL_ATTEMPTS: usize = 64;
+
+impl InlineSource<'_> {
+    /// Formats the content. Where the reference changes the rendered content or its own output
+    /// (such as an indented `***` line inside a paragraph, which it turns into a thematic break),
+    /// the smallest part that a bounded search finds keeps its source spelling.
+    ///
+    /// `is_stable` tells whether a text is the same block as the source.
+    fn format(&self, is_stable: &impl Fn(&str) -> bool) -> Vec<PrintedLine> {
+        let (printed, is_complete) = self.format_once(is_stable);
+        if is_complete {
+            return printed;
+        }
+        // Another run may find other parts in the output. Then, everything keeps its spelling.
+        let output = join_lines(&printed);
+        let indented = self.indentation_of(&printed);
+        let again = InlineSource {
+            text: &output,
+            indented: &indented,
+            ..*self
+        };
+        let printed_again = again.format_once(is_stable).0;
+        if join_lines(&printed_again) == output && again.indentation_of(&printed_again) == indented
+        {
+            return printed;
+        }
+        let events = parse_inline(self.text, self.labels, Syntax::Reference);
+        self.print(&vec![true; events.len()])
+    }
+
+    /// Returns the printed lines, and whether no part had to keep its source spelling.
+    fn format_once(&self, is_stable: &impl Fn(&str) -> bool) -> (Vec<PrintedLine>, bool) {
+        let printed = self.print(&[]);
+        let output = join_lines(&printed);
+        if output == self.text && !self.has_indentation() {
+            return (printed, true);
+        }
+        let expected = self.meanings(self.text);
+        let is_faithful = |lines: &[PrintedLine]| {
+            self.meanings(&join_lines(lines)) == expected
+                && is_stable(&self.join_indented_lines(lines))
+        };
+        let indented = self.indentation_of(&printed);
+        let again = InlineSource {
+            text: &output,
+            indented: &indented,
+            ..*self
+        };
+        if is_faithful(&printed) && join_lines(&again.print(&[])) == output {
+            return (printed, true);
+        }
+
+        // Keep everything, and then format each part that stays faithful, halving the others.
+        let events = parse_inline(self.text, self.labels, Syntax::Reference);
+        let outer = outer_events(&events);
+        let mut kept = vec![true; events.len()];
+        let mut best = self.print(&kept);
+        let mut parts = vec![outer.as_slice()];
+        for _ in 0..MAX_PARTIAL_ATTEMPTS {
+            let Some(part) = parts.pop() else {
+                break;
+            };
+            set_all(&mut kept, part, false);
+            let candidate = self.print(&kept);
+            if is_faithful(&candidate) {
+                best = candidate;
+                continue;
+            }
+            set_all(&mut kept, part, true);
+            if part.len() > 1 {
+                let (left, right) = part.split_at(part.len() / 2);
+                parts.extend([right, left]);
+            }
+        }
+        (best, false)
+    }
+
+    fn print(&self, kept: &[bool]) -> Vec<PrintedLine> {
+        let events = parse_inline(self.text, self.labels, Syntax::Reference);
+        print_inline(self.text, &events, self.context, self.indented, kept)
+    }
+
+    /// Describes the content as the reference reads it and as a CommonMark renderer reads it.
+    fn meanings(&self, text: &str) -> [String; 2] {
+        [
+            (Syntax::Reference, self.labels),
+            (Syntax::CommonMark, self.labels_as_text),
+        ]
+        .map(|(syntax, labels)| meaning(text, &parse_inline(text, labels, syntax)))
+    }
+
+    fn has_indentation(&self) -> bool {
+        self.indented
+            .iter()
+            .any(|&indentation| indentation != Indentation::None)
+    }
+
+    fn indentation_of(&self, lines: &[PrintedLine]) -> Vec<Indentation> {
+        lines
+            .iter()
+            .map(|line| {
+                let is_kept = line.keeps_indent || self.keeps_indentation;
+                let indentation = self.indented.get(line.source_line).copied();
+                indentation.filter(|_| is_kept).unwrap_or_default()
+            })
+            .collect()
+    }
+
+    /// Joins the lines with an indentation that cannot start a block where the source has one.
+    fn join_indented_lines(&self, lines: &[PrintedLine]) -> String {
+        let indented = self.indentation_of(lines);
+        let texts: Vec<String> = lines
+            .iter()
+            .zip(indented)
+            .map(|(line, indented)| {
+                let indentation = if indented == Indentation::Full {
+                    "    "
+                } else {
+                    ""
+                };
+                format!("{indentation}{}", line.text)
+            })
+            .collect();
+        texts.join("\n")
+    }
+}
+
+fn set_all(flags: &mut [bool], indexes: &[usize], value: bool) {
+    for &index in indexes {
+        if let Some(flag) = flags.get_mut(index) {
+            *flag = value;
+        }
+    }
+}
+
+fn join_lines(lines: &[PrintedLine]) -> String {
+    let texts: Vec<&str> = lines.iter().map(|line| line.text.as_str()).collect();
+    texts.join("\n")
+}
+
+/// Returns `true` when `text` parses as one block of `kind` that contains every line, except for
+/// the underline of a setext heading.
+fn is_single_block(text: &str, kind: LeafKind) -> bool {
+    let index = LineIndex::new(text);
+    let structure = Structure::analyze(text, &index);
+    let lines: Vec<&str> = text.split('\n').collect();
+    let document = Document {
+        lines: &lines,
+        index: &index,
+        structure: &structure,
+    };
+    let underline = usize::from(kind == LeafKind::SetextHeading);
+    let last = lines.len().saturating_sub(1).saturating_sub(underline);
+    structure.leaf_at(0).is_some_and(|leaf| {
+        leaf.kind == kind
+            && leaf.last == last
+            && leaf.start == 0
+            && !structure.is_in_container(0)
+            && !lines
+                .iter()
+                .zip(lines.iter().skip(1))
+                .any(|(header, delimiter)| is_table_head(header, delimiter))
+            && (0..=last)
+                .all(|line| !structure.is_opaque(line) && document.try_format_table(line).is_none())
+    })
+}
+
+/// Returns `true` when `text` parses as one link reference definition that contains every line.
+fn is_single_definition(text: &str) -> bool {
+    // A definition on one line starts with `[` and cannot become another block.
+    let index = LineIndex::new(text);
+    index.line_count() == 1
+        || Structure::analyze(text, &index)
+            .definition_at(0)
+            .is_some_and(|block| block.last + 1 == index.line_count())
+}
+
+/// A body with its block structure.
+struct Document<'a> {
+    lines: &'a [&'a str],
+    index: &'a LineIndex,
+    structure: &'a Structure,
+}
+
+/// Content of consecutive lines, separated from their container prefixes and indentation.
+struct Content<'a> {
+    /// Lines joined with `\n`.
+    text: String,
+    /// Container prefix that each line is emitted with.
+    prefixes: Vec<&'a str>,
+    /// Indentation of each line, which is emitted only inside constructs copied as written.
+    indents: Vec<&'a str>,
+    /// Whether each line after the first is indented further than the content of its container.
+    indented: Vec<Indentation>,
+}
+
+impl Content<'_> {
+    /// Joins printed lines with the prefixes of the source lines they come from.
+    fn compose(&self, printed: Vec<PrintedLine>) -> Vec<String> {
+        printed
+            .into_iter()
+            .map(|line| {
+                let part = |parts: &[&str]| -> String {
+                    parts
+                        .get(line.source_line)
+                        .copied()
+                        .unwrap_or("")
+                        .to_owned()
+                };
+                let mut out = part(&self.prefixes);
+                if line.keeps_indent {
+                    out.push_str(&part(&self.indents));
+                }
+                out.push_str(&line.text);
+                out
+            })
+            .collect()
+    }
+}
+
+impl<'a> Document<'a> {
+    fn labels(&self) -> &'a Labels {
+        self.structure.labels()
+    }
+
+    /// Prepares a heading or a table cell for formatting.
+    fn single_line<'b>(&'b self, text: &'b str, context: InlineContext) -> InlineSource<'b> {
+        InlineSource {
+            text,
+            labels: self.labels(),
+            labels_as_text: self.structure.labels_as_text(),
+            context,
+            indented: &[],
+            keeps_indentation: false,
+        }
+    }
+
+    /// Returns `true` for a line of a block with inline content that a renderer that reads math and
+    /// Liquid blocks as text reads as a part of another block, such as the indented line after
+    /// `{{ a }}` and `===`. Such a line is copied.
+    fn is_different_as_text(&self, line_number: usize) -> bool {
+        self.structure.leaf_at(line_number).is_some_and(|leaf| {
+            !self
+                .structure
+                .is_same_as_text(leaf.kind, leaf.first, leaf.last)
+        })
+    }
+
+    /// Returns the trailing spaces that stay on a line that the reference reads as the end of a
+    /// block, for a renderer that reads math and Liquid blocks as text: two spaces of a hard line
+    /// break, or any that keep a backslash from becoming one.
+    fn line_end(&self, line_number: usize) -> &'a str {
+        let line = self.lines.get(line_number).copied().unwrap_or("");
+        let trimmed = trim_end_md_spaces(line);
+        let spaces = line.get(trimmed.len()..).unwrap_or("");
+        let backslashes = trimmed.len() - trimmed.trim_end_matches('\\').len();
+        if self.structure.has_hard_break_as_text(line_number) && !spaces.contains('\t') {
+            spaces.get(..2).unwrap_or("")
+        } else if !backslashes.is_multiple_of(2) && self.structure.continues_as_text(line_number) {
+            spaces
+        } else {
+            ""
+        }
+    }
+
+    /// Collects the content of the lines `first..=last`. `start` is the offset of the content in
+    /// the first line, when a block starts there.
+    fn content(&self, first: usize, last: usize, start: Option<usize>) -> Content<'a> {
+        let mut content = Content {
+            text: String::new(),
+            prefixes: Vec::new(),
+            indents: Vec::new(),
+            indented: Vec::new(),
+        };
+        for line_number in first..=last {
+            let line = self.lines.get(line_number).copied().unwrap_or("");
+            let line_start = self.index.line_start(line_number).unwrap_or(0);
+            let split = match start {
+                Some(start) if line_number == first => start.saturating_sub(line_start),
+                _ => self.structure.prefix_len(line, line_number),
+            };
+            let (before, text) = line.split_at_checked(split).unwrap_or(("", line));
+            let text_start = text.trim_start_matches([' ', '\t']);
+            let (prefix, indent) = if self.structure.is_in_container(line_number) {
+                (before, "")
+            } else {
+                ("", before)
+            };
+            if line_number > first {
+                content.text.push('\n');
+            }
+            content.text.push_str(text_start);
+            content.indented.push(if line_number > first {
+                self.structure.indentation(line, line_number)
+            } else {
+                Indentation::None
+            });
+            // Text after a definition or after a table inside a paragraph can start with an
+            // indented line that would become another block or a row without its indentation.
+            let keeps_indent =
+                line_number == first && self.structure.is_indented_code(line, line_number);
+            let prefix = if keeps_indent { before } else { prefix };
+            content.prefixes.push(prefix);
+            content.indents.push(indent);
+        }
+        content
+    }
+
+    /// Formats the link reference definition that starts on `line_number` and returns its lines and
+    /// its last source line.
+    fn format_definition(&self, line_number: usize) -> Option<(Vec<String>, usize)> {
+        let block = self.structure.definition_at(line_number)?;
+        let content = self.content(block.first, block.last, Some(block.start));
+        let (definition, _) = parse_definition(&content.text, 0)?;
+        let printed = print_definition(&definition);
+
+        let is_same = parse_definition(&printed, 0).is_some_and(|(reparsed, end)| {
+            end == printed.len()
+                && normalize_label(&reparsed.label) == normalize_label(&definition.label)
+                && same_resource(&reparsed.resource, &definition.resource)
+                && print_definition(&reparsed) == printed
+        });
+        let line_count = content.prefixes.len();
+        let lines = if is_same
+            && self.structure.is_definition_as_text(block.first)
+            && is_single_definition(&printed)
+            && !self.hides_next_title(&definition, block.last)
+            && !(block.first..=block.last).any(|line| self.is_before_delimiter_row(line))
+        {
+            // Only a title can span lines, and it ends on the last source line.
+            let count = printed.matches('\n').count();
+            printed
+                .split('\n')
+                .enumerate()
+                .map(|(index, text)| PrintedLine {
+                    text: text.to_owned(),
+                    source_line: if index == 0 {
+                        0
+                    } else {
+                        line_count.saturating_sub(1).saturating_sub(count - index)
+                    },
+                    keeps_indent: false,
+                })
+                .collect()
+        } else {
+            let text = trim_end_md_spaces(&content.text);
+            let text = format!("{text}{}", self.line_end(block.last));
+            text.split('\n')
+                .enumerate()
+                .map(|(source_line, text)| PrintedLine {
+                    text: text.to_owned(),
+                    source_line,
+                    keeps_indent: true,
+                })
+                .collect()
+        };
+        Some((content.compose(lines), block.last))
+    }
+
+    /// Returns `true` when GFM reads `line_number` as the header of a table.
+    fn is_before_delimiter_row(&self, line_number: usize) -> bool {
+        self.gfm_columns(line_number).is_some()
+    }
+
+    /// Returns `true` when the definition has an empty title, which is not printed, and the text on
+    /// the next line would become its title.
+    fn hides_next_title(&self, definition: &Definition, last: usize) -> bool {
+        let has_empty_title = definition
+            .resource
+            .title
+            .as_ref()
+            .is_some_and(|title| title.value.is_empty());
+        let next = last.saturating_add(1);
+        let line = self.lines.get(next).copied().unwrap_or("");
+        let content = line.get(self.structure.prefix_len(line, next)..);
+        has_empty_title && content.is_some_and(|content| content.starts_with(['"', '\'', '(']))
+    }
+
+    /// Formats an ATX heading: `# Heading` at the top level. Inside a container, only its inline
+    /// content changes.
+    fn format_atx_heading(&self, leaf: &Leaf) -> Option<String> {
+        let line = self.lines.get(leaf.first)?;
+        let line_start = self.index.line_start(leaf.first)?;
+        let (before, source) = line.split_at_checked(leaf.start.saturating_sub(line_start))?;
+        let heading = parse_atx_heading(source)?;
+        let source = self.single_line(heading.content, InlineContext::Heading);
+        let printed = join_lines(&source.format(&|output| {
+            let source = format!("# {output}");
+            is_single_block(&source, LeafKind::AtxHeading)
+                && parse_atx_heading(&source).is_some_and(|heading| heading.content == output)
+        }));
+
+        if self.structure.is_in_container(leaf.first) {
+            let AtxHeading {
+                opening, closing, ..
+            } = heading;
+            let out = format!("{before}{opening}{printed}{closing}");
+            return Some(trim_end_md_spaces(&out).to_owned());
+        }
+        let mut out = "#".repeat(heading.level);
+        if !printed.is_empty() {
+            out.push(' ');
+            out.push_str(&printed);
+        }
+        if parse_atx_heading(&out).is_none_or(|reparsed| reparsed.content != printed) {
+            // The content ends with a `#` run that reads as a closing sequence.
+            out.push_str(" #");
+        }
+        Some(out)
+    }
+
+    /// Formats the lines of `leaf` from `line_number` up to the end of the leaf or the next table,
+    /// and returns them with the last source line that they cover.
+    fn format_leaf(&self, leaf: &Leaf, line_number: usize) -> (Vec<String>, usize) {
+        if leaf.kind == LeafKind::Table {
+            let start = (line_number == leaf.first).then_some(leaf.start);
+            let content = self.content(line_number, line_number, start);
+            let row = self.format_row_in_place(&content.text, self.gfm_columns(leaf.first));
+            let prefix = content.prefixes.first().copied().unwrap_or("");
+            return (vec![format!("{prefix}{row}")], line_number);
+        }
+        let (content, printed, last) = self.format_text(leaf, line_number);
+        (content.compose(printed), last)
+    }
+
+    /// Formats the text of a paragraph or a setext heading like [`Self::format_leaf`], and returns the
+    /// source and the printed lines.
+    fn format_text(
+        &self,
+        leaf: &Leaf,
+        line_number: usize,
+    ) -> (Content<'a>, Vec<PrintedLine>, usize) {
+        let start = (line_number == leaf.first).then_some(leaf.start);
+        let mut last = line_number;
+        while last < leaf.last && self.try_format_table(last.saturating_add(1)).is_none() {
+            last = last.saturating_add(1);
+        }
+        let content = self.content(line_number, last, start);
+        let (marker_len, marker) = match leaf.kind {
+            LeafKind::Paragraph if leaf.starts_item && start.is_some() => {
+                split_task_marker(&content.text)
+            }
+            _ => (0, ""),
+        };
+        let source = InlineSource {
+            text: trim_end_md_spaces(content.text.get(marker_len..).unwrap_or("")),
+            labels: self.labels(),
+            labels_as_text: self.structure.labels_as_text(),
+            context: if leaf.kind == LeafKind::SetextHeading {
+                InlineContext::Heading
+            } else {
+                InlineContext::Paragraph
+            },
+            indented: &content.indented,
+            keeps_indentation: self.structure.is_in_container(line_number),
+        };
+        // Joined lines must not extend a delimiter row, or create the header of one on the next line.
+        let count_delimiter_rows = |text: &str| {
+            text.split('\n')
+                .filter(|line| is_delimiter_row(line))
+                .count()
+        };
+        let delimiter_rows = count_delimiter_rows(source.text);
+        let next = last.saturating_add(1);
+        let next_line = self.lines.get(next).copied().unwrap_or("");
+        // The dash of `- | -` is a list marker until the line above has as many cells.
+        let next_contents = [
+            next_line.get(self.structure.prefix_len(next_line, next)..),
+            Some(next_line.trim_start_matches([' ', '\t', '>'])),
+        ];
+        let is_header = |text: &str| {
+            let header = text.rsplit('\n').next().unwrap_or("");
+            next_contents
+                .iter()
+                .flatten()
+                .any(|delimiter| is_table_head(header, delimiter))
+        };
+        let mut printed = source.format(&|output| match leaf.kind {
+            _ if is_header(output) || count_delimiter_rows(output) < delimiter_rows => false,
+            LeafKind::SetextHeading => {
+                is_single_block(&format!("{output}\n==="), LeafKind::SetextHeading)
+            }
+            _ => {
+                let first = output.split('\n').next().unwrap_or("");
+                // Text after a table inside a paragraph must not become a row of it.
+                let is_row = line_number > leaf.first
+                    && first.contains('|')
+                    && !starts_non_table_block(first);
+                !is_row && is_single_block(&format!("{marker}{output}"), LeafKind::Paragraph)
+            }
+        });
+        if let Some(first) = printed.first_mut() {
+            first.text.insert_str(0, marker);
+        }
+        // The text can end before a table or a Liquid line in the middle of a paragraph.
+        if let Some(line) = printed.last_mut() {
+            line.text.push_str(self.line_end(last));
+        }
+        (content, printed, last)
+    }
+
+    /// Finds the paragraphs that a renderer that reads math and Liquid blocks as text reads
+    /// differently after formatting, and returns their lines. Their parts are formatted one by one,
+    /// but such a renderer pairs delimiters across the blocks between them.
+    fn unsafe_paragraphs(&self) -> Vec<bool> {
+        let mut is_unsafe = vec![false; self.lines.len()];
+        for paragraph in self.structure.split_paragraphs() {
+            let source = self.content(paragraph.first, paragraph.last, Some(paragraph.start));
+            let source_lines: Vec<&str> = source.text.split('\n').collect();
+            let mut output = String::new();
+            let mut line_number = paragraph.first;
+            while line_number <= paragraph.last {
+                if line_number > paragraph.first {
+                    output.push('\n');
+                }
+                let leaf = self.structure.leaf_at(line_number).filter(|leaf| {
+                    leaf.kind != LeafKind::Table && !self.is_different_as_text(line_number)
+                });
+                if let Some(leaf) = leaf {
+                    let (_, printed, last) = self.format_text(leaf, line_number);
+                    output.push_str(&join_lines(&printed));
+                    line_number = last;
+                } else {
+                    let offset = line_number.saturating_sub(paragraph.first);
+                    let line = source_lines.get(offset).copied().unwrap_or("");
+                    output.push_str(line);
+                }
+                line_number = line_number.saturating_add(1);
+            }
+            let labels = self.structure.labels_as_text();
+            let meaning_of =
+                |text: &str| meaning(text, &parse_inline(text, labels, Syntax::CommonMark));
+            // Spaces at the end of a paragraph are not rendered.
+            if meaning_of(trim_end_md_spaces(&output))
+                != meaning_of(trim_end_md_spaces(&source.text))
+                && let Some(flags) = is_unsafe.get_mut(paragraph.first..=paragraph.last)
+            {
+                flags.fill(true);
+            }
+        }
+        is_unsafe
+    }
+
+    /// Returns the content of a line after the container markers and the indentation.
+    fn line_content(&self, line_number: usize) -> &'a str {
+        let line = self.lines.get(line_number).copied().unwrap_or("");
+        line.get(self.structure.prefix_len(line, line_number)..)
+            .unwrap_or("")
+    }
+
+    /// Returns the number of columns when GFM reads a table whose header is on `header_line`.
+    fn gfm_columns(&self, header_line: usize) -> Option<usize> {
+        let header = self.line_content(header_line);
+        let delimiter = self.line_content(header_line.saturating_add(1));
+        is_table_head(header, delimiter).then(|| split_gfm_row(delimiter).len())
+    }
+
+    /// Formats the cells of a table row that the table layout does not apply to, and keeps the
+    /// spacing between them.
+    fn format_row_in_place(&self, row: &str, columns: Option<usize>) -> String {
+        let row = trim_md_spaces(row);
+        let cells = split_row(row, columns).0;
+        let mut out = String::with_capacity(row.len());
+        let mut end = 0usize;
+        for (cell, printed) in cells.iter().zip(self.format_row(row, columns)) {
+            out.push_str(row.get(end..cell.start).unwrap_or(""));
+            out.push_str(&printed);
+            end = cell.end;
+        }
+        out.push_str(row.get(end..).unwrap_or(""));
+        // A row that gets a separator for okfq would belong to the laid out table in the next run.
+        if has_separator(&out) == has_separator(row) {
+            out
+        } else {
+            row.to_owned()
+        }
+    }
+
+    /// Formats the cells of a table row, as [`split_row`] reads them for `columns`.
+    fn format_row(&self, row: &str, columns: Option<usize>) -> Vec<String> {
+        let (cells, is_gfm) = split_row(row, columns);
+        let cells: Vec<String> = texts_of(row, &cells)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let (printed, is_complete) = self.format_cells(&cells, columns, is_gfm);
+        // Cells that kept their spelling depend on the others, so another run could print them.
+        if is_complete || self.format_cells(&printed, columns, is_gfm).0 == printed {
+            printed
+        } else {
+            cells
+        }
+    }
+
+    /// Formats each cell of a row as far as the whole row is still read in the same way and has the
+    /// same content, also for GFM. Returns the cells, and whether all of them are formatted.
+    fn format_cells(
+        &self,
+        cells: &[String],
+        columns: Option<usize>,
+        is_gfm: bool,
+    ) -> (Vec<String>, bool) {
+        if !is_gfm && cells.len() > MAX_JOINED_CELLS {
+            return (cells.to_vec(), true);
+        }
+        let join = |cells: &[String]| format!("| {} |", cells.join(" | "));
+        let gfm_meanings = |cells: &[String]| -> Vec<[String; 2]> {
+            let row = join(cells);
+            texts_of(&row, &split_gfm_row(&row))
+                .into_iter()
+                .map(|cell| {
+                    self.single_line(cell, InlineContext::TableCell)
+                        .meanings(cell)
+                })
+                .collect()
+        };
+        // The cells of GFM keep their content one by one. Other cells contain pipes that end a cell
+        // for GFM, so their content is compared for the whole row.
+        let expected = (!is_gfm).then(|| gfm_meanings(cells));
+        let keeps_row = |row_cells: &[String]| {
+            let row = join(row_cells);
+            let (split, is_still_gfm) = split_row(&row, columns);
+            is_still_gfm == is_gfm
+                && texts_of(&row, &split) == row_cells
+                && expected
+                    .as_ref()
+                    .is_none_or(|expected| gfm_meanings(row_cells) == *expected)
+        };
+        let formatted: Vec<String> = cells
+            .iter()
+            .map(|cell| {
+                self.format_cell(cell, &|output| {
+                    !output.is_empty() && !(is_gfm && !find_gfm_pipes(output).is_empty())
+                })
+            })
+            .collect();
+        if keeps_row(&formatted) {
+            return (formatted, true);
+        }
+        let mut printed = cells.to_vec();
+        if cells.len() > MAX_JOINED_CELLS {
+            return (printed, false);
+        }
+        for (position, output) in formatted.into_iter().enumerate() {
+            if let Some(slot) = printed.get_mut(position) {
+                let source = core::mem::replace(slot, output);
+                if !keeps_row(&printed)
+                    && let Some(slot) = printed.get_mut(position)
+                {
+                    *slot = source;
+                }
+            }
+        }
+        (printed, false)
+    }
+
+    /// Formats the inline content of a table cell.
+    fn format_cell(&self, cell: &str, is_stable: &impl Fn(&str) -> bool) -> String {
+        let source = self.single_line(cell, InlineContext::TableCell);
+        join_lines(&source.format(is_stable))
+    }
+
+    /// Extracts the emitted line prefix and remaining row content for a candidate table line.
+    ///
+    /// Top-level tables allow `0..=3` leading spaces and normalize them to `""`. Tables inside
+    /// containers (lists, blockquotes, footnotes) preserve their leading container prefix.
+    fn split_table_line_prefix(&self, line_number: usize) -> Option<(&'a str, &'a str)> {
+        let line = trim_end_md_spaces(self.lines.get(line_number)?);
+        // A table row cannot be a lazy continuation line.
+        if self.structure.is_lazy(line_number) {
+            return None;
+        }
+        if self.structure.is_in_container(line_number) {
+            return line.split_at_checked(self.structure.prefix_len(line, line_number));
+        }
+        let without_spaces = line.trim_start_matches(' ');
+        let leading_spaces = line.len().saturating_sub(without_spaces.len());
+        (leading_spaces <= 3).then_some(("", without_spaces))
+    }
+
+    /// Attempts to format a GFM pipe table whose header is on `header_line`, and returns its lines
+    /// and its last line.
+    ///
+    /// The block structure owns the extent of a table: the table cannot leave the block that
+    /// contains its header. The Markdown parser reports most tables. It reads a table with an
+    /// unescaped pipe inside a code span as a paragraph, so tables are also looked for there.
+    fn try_format_table(&self, header_line: usize) -> Option<(Vec<String>, usize)> {
+        let delimiter_line = header_line.saturating_add(1);
+        let block = self.structure.leaf_at(header_line)?;
+        let can_start_here = match block.kind {
+            LeafKind::Table => block.first == header_line,
+            LeafKind::Paragraph => delimiter_line <= block.last,
+            LeafKind::SetextHeading | LeafKind::AtxHeading => false,
+        };
+        if !can_start_here {
+            return None;
+        }
+
+        let (prefix, header_body) = self.split_table_line_prefix(header_line)?;
+        let (delim_prefix, delimiter_body) = self.split_table_line_prefix(delimiter_line)?;
+
+        if !prefixes_compatible(prefix, delim_prefix) {
+            return None;
+        }
+
+        if is_blank_line(header_body)
+            || is_blank_line(delimiter_body)
+            || starts_non_table_block(header_body)
+        {
+            return None;
+        }
+
+        let columns = self.gfm_columns(header_line);
+        let delimiter = texts_of(delimiter_body, &split_gfm_row(delimiter_body));
+        if !has_separator(header_body)
+            || !delimiter_body.contains('|')
+            || split_row(header_body, columns).0.len() != delimiter.len()
+        {
+            return None;
+        }
+
+        let alignments: Vec<ColumnAlignment> = delimiter
+            .iter()
+            .map(|cell| ColumnAlignment::parse(cell))
+            .collect::<Option<Vec<_>>>()?;
+
+        let mut rows = vec![header_body];
+        let mut last_line = delimiter_line;
+        let mut next_line = delimiter_line.saturating_add(1);
+
+        while next_line <= block.last {
+            let Some((row_prefix, row_body)) = self.split_table_line_prefix(next_line) else {
+                break;
+            };
+
+            if !prefixes_compatible(prefix, row_prefix) {
+                break;
+            }
+
+            if is_blank_line(row_body) || starts_non_table_block(row_body) {
+                break;
+            }
+
+            if !has_separator(row_body) {
+                break;
+            }
+
+            rows.push(row_body);
+            last_line = next_line;
+            next_line = next_line.saturating_add(1);
+        }
+
+        let mut cells: Vec<Vec<String>> = rows
+            .iter()
+            .map(|row| self.format_row(row, columns))
+            .collect();
+        if columns.is_none() {
+            // For GFM, the rows are text of one paragraph, in which code spans can cross them.
+            let source: Vec<Vec<&str>> = rows
+                .iter()
+                .map(|row| texts_of(row, &split_row(row, None).0))
+                .collect();
+            let text_of = |rows: Vec<String>| rows.join("\n");
+            let source_text = text_of(source.iter().map(|row| row.join(" | ")).collect());
+            let printed_text = text_of(cells.iter().map(|row| row.join(" | ")).collect());
+            let whole = self.single_line(&source_text, InlineContext::Paragraph);
+            if whole.meanings(&printed_text) != whole.meanings(&source_text) {
+                cells = source
+                    .into_iter()
+                    .map(|row| row.into_iter().map(str::to_owned).collect())
+                    .collect();
+            }
+        }
+        let (header_cells, body_rows) = cells.split_first()?;
+        let formatted = render_table(prefix, header_cells, &alignments, body_rows);
+        Some((formatted, last_line))
+    }
+}
+
+/// Splits a task list marker (`[ ] ` or `[x] `) from the text of a list item and returns the length
+/// of its source and its normalized spacing.
+fn split_task_marker(text: &str) -> (usize, &'static str) {
+    for (source, printed) in [("[ ]", "[ ] "), ("[x]", "[x] "), ("[X]", "[X] ")] {
+        if let Some(rest) = text.strip_prefix(source) {
+            let content = trim_md_spaces(rest);
+            if rest.starts_with([' ', '\t']) && !content.is_empty() && !content.starts_with('\n') {
+                let content_start = rest.trim_start_matches([' ', '\t']);
+                return (text.len().saturating_sub(content_start.len()), printed);
+            }
+        }
+    }
+    (0, "")
 }
 
 /// Normalizes CRLF (`\r\n`) and lone CR (`\r`) line endings to LF (`\n`).
@@ -201,329 +1119,6 @@ fn trim_end_md_spaces(text: &str) -> &str {
     text.trim_end_matches([' ', '\t'])
 }
 
-/// Returns `true` when `line` contains only ASCII spaces and tabs (or is empty).
-fn is_blank_line(line: &str) -> bool {
-    line.bytes().all(|byte| matches!(byte, b' ' | b'\t'))
-}
-
-/// Byte-offset-to-line-number index for an LF-normalized document.
-#[derive(Debug)]
-struct LineIndex {
-    starts: Vec<usize>,
-}
-
-impl LineIndex {
-    fn new(source: &str) -> Self {
-        let mut starts = vec![0];
-        for (offset, byte) in source.bytes().enumerate() {
-            if byte == b'\n' {
-                starts.push(offset.saturating_add(1));
-            }
-        }
-        Self { starts }
-    }
-
-    fn line_count(&self) -> usize {
-        self.starts.len()
-    }
-
-    fn line_of(&self, offset: usize) -> usize {
-        self.starts
-            .partition_point(|&start| start <= offset)
-            .saturating_sub(1)
-    }
-
-    fn line_start(&self, line: usize) -> Option<usize> {
-        self.starts.get(line).copied()
-    }
-}
-
-/// CommonMark + GFM block classification for verbatim code/HTML protection, container nesting,
-/// and top-level ATX heading detection.
-#[derive(Debug)]
-struct Structure {
-    /// Lines inside fenced code blocks, indented code blocks, or HTML blocks.
-    verbatim: Vec<bool>,
-    /// Lines nested inside a container block (`List`, `BlockQuote`, or `FootnoteDefinition`).
-    in_container: Vec<bool>,
-    /// Parser byte-start offset of a top-level heading starting on each line.
-    top_level_headings: Vec<Option<usize>>,
-}
-
-impl Structure {
-    fn analyze(source: &str, index: &LineIndex) -> Self {
-        let line_count = index.line_count();
-        let mut verbatim = vec![false; line_count];
-        let mut in_container = vec![false; line_count];
-        let mut top_level_headings = vec![None; line_count];
-
-        let options = Options::ENABLE_TABLES | Options::ENABLE_FOOTNOTES;
-        let mut depth = 0usize;
-
-        for (event, range) in Parser::new_ext(source, options).into_offset_iter() {
-            match event {
-                Event::Start(tag) => {
-                    if !range.is_empty() {
-                        let first = index.line_of(range.start);
-                        let last = index.line_of(range.end.saturating_sub(1));
-                        match tag {
-                            Tag::CodeBlock(_) | Tag::HtmlBlock => {
-                                mark_lines(&mut verbatim, first, last);
-                            }
-                            Tag::List(_) | Tag::BlockQuote(_) | Tag::FootnoteDefinition(_) => {
-                                mark_lines(&mut in_container, first, last);
-                            }
-                            Tag::Heading { .. } if depth == 0 => {
-                                if let Some(slot) = top_level_headings.get_mut(first) {
-                                    *slot = Some(range.start);
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
-                    depth = depth.saturating_add(1);
-                }
-                Event::End(_) => {
-                    depth = depth.saturating_sub(1);
-                }
-                _ => {}
-            }
-        }
-
-        Self {
-            verbatim,
-            in_container,
-            top_level_headings,
-        }
-    }
-
-    fn is_verbatim(&self, line: usize) -> bool {
-        self.verbatim.get(line).copied().unwrap_or(false)
-    }
-
-    fn is_in_container(&self, line: usize) -> bool {
-        self.in_container.get(line).copied().unwrap_or(false)
-    }
-
-    /// Returns the normalized ATX heading string if `line_number` is a top-level ATX heading.
-    fn top_level_atx_heading(
-        &self,
-        line_number: usize,
-        raw_line: &str,
-        index: &LineIndex,
-    ) -> Option<String> {
-        let heading_start = self
-            .top_level_headings
-            .get(line_number)
-            .copied()
-            .flatten()?;
-        let trimmed_start = raw_line.trim_start_matches(' ');
-        let leading_spaces = raw_line.len().saturating_sub(trimmed_start.len());
-        if leading_spaces > 3 {
-            return None;
-        }
-        let line_start = index.line_start(line_number)?;
-        if line_start.saturating_add(leading_spaces) != heading_start {
-            return None;
-        }
-        normalize_atx_heading(trimmed_start)
-    }
-}
-
-fn mark_lines(flags: &mut [bool], first: usize, last: usize) {
-    for line in first..=last {
-        if let Some(flag) = flags.get_mut(line) {
-            *flag = true;
-        }
-    }
-}
-
-/// Normalizes a CommonMark Section 4.2 ATX heading (`1..=6` `#` followed by space/tab/EOL) to
-/// `# Heading` with a single space and without any optional closing `#` sequence.
-fn normalize_atx_heading(trimmed_start: &str) -> Option<String> {
-    let level = trimmed_start
-        .bytes()
-        .take_while(|&byte| byte == b'#')
-        .count();
-    if level == 0 || level > 6 {
-        return None;
-    }
-
-    let after_hashes = trimmed_start.get(level..)?;
-    if !after_hashes.is_empty() && !after_hashes.starts_with([' ', '\t']) {
-        return None;
-    }
-
-    let trimmed = trim_md_spaces(after_hashes);
-    let without_closing = trimmed.trim_end_matches('#');
-    let content = if without_closing.len() < trimmed.len() {
-        if without_closing.is_empty() {
-            ""
-        } else if without_closing.ends_with([' ', '\t']) {
-            trim_end_md_spaces(without_closing)
-        } else {
-            trimmed
-        }
-    } else {
-        trimmed
-    };
-
-    let mut out = String::with_capacity(level.saturating_add(content.len()).saturating_add(1));
-    out.extend(repeat_n('#', level));
-    if !content.is_empty() {
-        out.push(' ');
-        out.push_str(content);
-    }
-    Some(out)
-}
-
-/// A parsed GFM pipe table row split at unescaped pipes outside inline code spans.
-#[derive(Debug)]
-struct ParsedRow<'a> {
-    cells: Vec<&'a str>,
-    has_pipe: bool,
-}
-
-/// Attempts to parse and format a GFM pipe table starting at `header_line`.
-///
-/// Returns `Some((formatted_lines, last_line_inclusive))` when `header_line` and
-/// `header_line + 1` form a valid GFM pipe table header + delimiter pair.
-fn try_format_table(
-    lines: &[&str],
-    header_line: usize,
-    structure: &Structure,
-    index: &LineIndex,
-) -> Option<(Vec<String>, usize)> {
-    let delimiter_line = header_line.saturating_add(1);
-    let raw_header = *lines.get(header_line)?;
-    let raw_delimiter = *lines.get(delimiter_line)?;
-
-    if structure.is_verbatim(header_line) || structure.is_verbatim(delimiter_line) {
-        return None;
-    }
-
-    let in_container = structure.is_in_container(header_line);
-    let (prefix, header_body) = split_table_line_prefix(raw_header, in_container)?;
-    let (delim_prefix, delimiter_body) = split_table_line_prefix(raw_delimiter, in_container)?;
-
-    if in_container && !prefixes_compatible(prefix, delim_prefix) {
-        return None;
-    }
-
-    if is_blank_line(header_body)
-        || is_blank_line(delimiter_body)
-        || starts_non_table_block(header_body)
-    {
-        return None;
-    }
-
-    let header = split_table_row(header_body);
-    let delimiter = split_table_row(delimiter_body);
-
-    if !header.has_pipe
-        || !delimiter.has_pipe
-        || header.cells.is_empty()
-        || header.cells.len() != delimiter.cells.len()
-    {
-        return None;
-    }
-
-    let alignments: Vec<ColumnAlignment> = delimiter
-        .cells
-        .iter()
-        .map(|cell| ColumnAlignment::parse(cell))
-        .collect::<Option<Vec<_>>>()?;
-
-    let mut body_rows: Vec<Vec<&str>> = Vec::new();
-    let mut last_line = delimiter_line;
-    let mut next_line = delimiter_line.saturating_add(1);
-
-    while let Some(&raw_row) = lines.get(next_line) {
-        if structure.is_verbatim(next_line)
-            || structure
-                .top_level_atx_heading(next_line, raw_row, index)
-                .is_some()
-        {
-            break;
-        }
-
-        let Some((row_prefix, row_body)) = split_table_line_prefix(raw_row, in_container) else {
-            break;
-        };
-
-        if in_container && !prefixes_compatible(prefix, row_prefix) {
-            break;
-        }
-
-        if is_blank_line(row_body) || starts_non_table_block(row_body) {
-            break;
-        }
-
-        let parsed = split_table_row(row_body);
-        if !parsed.has_pipe {
-            break;
-        }
-
-        body_rows.push(parsed.cells);
-        last_line = next_line;
-        next_line = next_line.saturating_add(1);
-    }
-
-    let formatted = render_table(prefix, &header.cells, &alignments, &body_rows);
-    Some((formatted, last_line))
-}
-
-/// Extracts the emitted line prefix and remaining row content for a candidate table line.
-///
-/// Top-level tables allow `0..=3` leading spaces and normalize them to `""`. Tables inside
-/// containers (lists, blockquotes, footnotes) preserve their leading container prefix.
-fn split_table_line_prefix(line: &str, in_container: bool) -> Option<(&str, &str)> {
-    let trimmed_end = trim_end_md_spaces(line);
-    if !in_container {
-        let without_spaces = trimmed_end.trim_start_matches(' ');
-        let leading_spaces = trimmed_end.len().saturating_sub(without_spaces.len());
-        if leading_spaces > 3 {
-            return None;
-        }
-        return Some(("", without_spaces));
-    }
-
-    let prefix_len = container_prefix_len(trimmed_end);
-    let prefix = trimmed_end.get(..prefix_len)?;
-    let rest = trimmed_end.get(prefix_len..)?;
-    Some((prefix, rest))
-}
-
-/// Computes the byte length of leading blockquote markers (`>` with optional spaces) and
-/// indentation spaces/tabs on a line inside a container block.
-fn container_prefix_len(line: &str) -> usize {
-    let bytes = line.as_bytes();
-    let mut pos = 0usize;
-
-    loop {
-        let mut scan = pos;
-        let mut spaces = 0usize;
-        while spaces < 3 && bytes.get(scan) == Some(&b' ') {
-            scan = scan.saturating_add(1);
-            spaces = spaces.saturating_add(1);
-        }
-        if bytes.get(scan) == Some(&b'>') {
-            scan = scan.saturating_add(1);
-            if bytes.get(scan) == Some(&b' ') {
-                scan = scan.saturating_add(1);
-            }
-            pos = scan;
-        } else {
-            break;
-        }
-    }
-
-    while matches!(bytes.get(pos), Some(b' ' | b'\t')) {
-        pos = pos.saturating_add(1);
-    }
-    pos
-}
-
 /// Returns `true` when two container prefixes match at the same nesting level, allowing only the
 /// optional single space after a trailing `>` marker to vary within a blockquote.
 fn prefixes_compatible(header_prefix: &str, row_prefix: &str) -> bool {
@@ -556,7 +1151,7 @@ fn starts_non_table_block(line: &str) -> bool {
         return true;
     }
 
-    if normalize_atx_heading(trimmed).is_some() {
+    if parse_atx_heading(trimmed).is_some() {
         return true;
     }
 
@@ -627,131 +1222,12 @@ fn is_footnote_definition_start(trimmed: &str) -> bool {
             .any(|ch| ch.is_whitespace() || ch == '[' || ch == ']')
 }
 
-/// Splits a GFM pipe table row on unescaped `|` characters outside inline code spans (both single-
-/// and multi-backtick spans per CommonMark Section 6.1), stripping optional outer leading/trailing
-/// pipes and trimming ASCII horizontal whitespace from each cell.
-fn split_table_row(row: &str) -> ParsedRow<'_> {
-    let trimmed = trim_md_spaces(row);
-    let pipes = find_separator_pipes(trimmed);
-    if pipes.is_empty() {
-        return ParsedRow {
-            cells: Vec::new(),
-            has_pipe: false,
-        };
-    }
-
-    let has_leading_pipe = pipes.first() == Some(&0);
-    let last_index = trimmed.len().saturating_sub(1);
-    let has_trailing_pipe =
-        pipes.last() == Some(&last_index) && !(has_leading_pipe && pipes.len() == 1);
-
-    let slice_start = usize::from(has_leading_pipe);
-    let slice_end = if has_trailing_pipe {
-        last_index
-    } else {
-        trimmed.len()
-    };
-
-    let internal_start = usize::from(has_leading_pipe);
-    let internal_end = if has_trailing_pipe {
-        pipes.len().saturating_sub(1)
-    } else {
-        pipes.len()
-    };
-    let internal_pipes = pipes.get(internal_start..internal_end).unwrap_or(&[]);
-
-    let mut cells = Vec::with_capacity(internal_pipes.len().saturating_add(1));
-    let mut seg_start = slice_start;
-    for &pipe_pos in internal_pipes {
-        let cell = trimmed.get(seg_start..pipe_pos).unwrap_or("");
-        cells.push(trim_md_spaces(cell));
-        seg_start = pipe_pos.saturating_add(1);
-    }
-    let last_cell = trimmed.get(seg_start..slice_end).unwrap_or("");
-    cells.push(trim_md_spaces(last_cell));
-
-    ParsedRow {
-        cells,
-        has_pipe: true,
-    }
-}
-
-/// Finds byte offsets of all unescaped `|` characters outside matched backtick inline code spans.
-fn find_separator_pipes(line: &str) -> Vec<usize> {
-    let bytes = line.as_bytes();
-    let mut pipes = Vec::new();
-    let mut pos = 0usize;
-
-    while let Some(&byte) = bytes.get(pos) {
-        match byte {
-            b'\\' => {
-                // Outside inline code spans, a backslash escapes the following ASCII punctuation
-                // character (`|`, `` ` ``, `\`, etc.) per CommonMark Section 2.4.
-                if bytes
-                    .get(pos.saturating_add(1))
-                    .is_some_and(u8::is_ascii_punctuation)
-                {
-                    pos = pos.saturating_add(2);
-                } else {
-                    pos = pos.saturating_add(1);
-                }
-            }
-            b'`' => {
-                let tick_len = count_run(bytes, pos, b'`');
-                let after_open = pos.saturating_add(tick_len);
-                if let Some(close_end) = find_closing_backticks(bytes, after_open, tick_len) {
-                    pos = close_end;
-                } else {
-                    // Unclosed backtick run is literal text per CommonMark Section 6.1.
-                    pos = after_open;
-                }
-            }
-            b'|' => {
-                pipes.push(pos);
-                pos = pos.saturating_add(1);
-            }
-            _ => {
-                pos = pos.saturating_add(1);
-            }
-        }
-    }
-
-    pipes
-}
-
-fn count_run(bytes: &[u8], start: usize, target: u8) -> usize {
-    let mut len = 0usize;
-    while bytes.get(start.saturating_add(len)) == Some(&target) {
-        len = len.saturating_add(1);
-    }
-    len
-}
-
-/// Searches `bytes[from..]` for a run of exact length `tick_len` of `` ` `` characters, returning
-/// the byte offset immediately after that closing run. Backslashes are literal inside code spans.
-fn find_closing_backticks(bytes: &[u8], from: usize, tick_len: usize) -> Option<usize> {
-    let mut pos = from;
-    while let Some(&byte) = bytes.get(pos) {
-        if byte == b'`' {
-            let run = count_run(bytes, pos, b'`');
-            let end = pos.saturating_add(run);
-            if run == tick_len {
-                return Some(end);
-            }
-            pos = end;
-        } else {
-            pos = pos.saturating_add(1);
-        }
-    }
-    None
-}
-
 /// Formats a GFM table with UAX #11 display-width column alignment.
 fn render_table(
     prefix: &str,
-    header_cells: &[&str],
+    header_cells: &[String],
     alignments: &[ColumnAlignment],
-    body_rows: &[Vec<&str>],
+    body_rows: &[Vec<String>],
 ) -> Vec<String> {
     let header_cols = header_cells.len();
     let max_cols = body_rows
@@ -798,9 +1274,9 @@ fn render_table(
     out.push(render_row(prefix, &delimiter_cells, &widths, alignments));
 
     for row in body_rows {
-        let mut cells: Vec<&str> = row.clone();
+        let mut cells = row.clone();
         if cells.len() < header_cols {
-            cells.resize(header_cols, "");
+            cells.resize(header_cols, String::new());
         }
         out.push(render_row(prefix, &cells, &widths, alignments));
     }
@@ -1451,5 +1927,652 @@ Title | Subtitle
 | --- | --- |
 ";
         assert_eq!(assert_idempotent(non_tables), expected_non_tables);
+    }
+
+    #[test]
+    fn keeps_the_source_spelling_where_the_reference_changes_the_content() {
+        for unchanged in [
+            // Without its indentation, the second line would start another block.
+            "Text\n    ***\nmore text\n",
+            "Text\n    ```\n",
+            // The delimiters would pair differently, or not at all.
+            "*__a__*b\n",
+            "x \\*\u{3001}_](u)*.*![__\n",
+            // A definition would no longer match its shortcut reference.
+            "[foo\\!]: /u\n\n[foo\\!]\n",
+            "[a\u{3000}b]: /u\n\n[a\u{3000}b]\n",
+            "[^a\\*b]: note\n\n[^a\\*b]\n",
+            // An unescaped pipe would split the cell, and a closing bracket would end the text.
+            "| [a](x\\|y) |\n| --------- |\n",
+            "![a `c]` d](e)\n",
+            // Without the trailing space, the backslash would become a hard line break.
+            "Text \\ \nmore\n",
+            // Without the closing sequence, `#` would become one.
+            "# # #\n",
+        ] {
+            assert_eq!(assert_idempotent(unchanged), unchanged);
+        }
+
+        // Only the trailing spaces of such a paragraph are normalized.
+        assert_eq!(
+            assert_idempotent("*__a__*b    \nx \nz\\\nw `c \nd` \n"),
+            "*__a__*b  \nx\nz\\\nw `c \nd`\n"
+        );
+    }
+
+    #[test]
+    fn formats_inline_content_inside_containers_and_keeps_their_prefixes() {
+        for (input, expected) in [
+            (
+                "-   *a*   b\n    *c*  \n    d\n",
+                "-   _a_ b\n    _c_  \n    d\n",
+            ),
+            ("+ \\*a*  b\n", "+ \\*a* b\n"),
+            // Joined, the last two markers would start a list.
+            (
+                "- \u{8a9e}\n    +\n      +  \n  b\n",
+                "- \u{8a9e}\n    +\n      +  \n  b\n",
+            ),
+            ("- [ ]   *a*\n", "- [ ] _a_\n"),
+            // The tab stop after the quote marker makes the first line of the item code.
+            (
+                "> - \tcode\n>   > *a*\n>   > *b*\n",
+                "> - \tcode\n>   > _a_\n>   > _b_\n",
+            ),
+            (
+                "1.  > *a*\n    > *b*\n    lazy  *c*\n",
+                "1.  > _a_\n    > _b_\n    lazy _c_\n",
+            ),
+            (">  ##  *a*   b  ##\n", ">  ##  _a_ b  ##\n"),
+            (
+                "> [a]:  /u\n>   'b'\n> [c]:   /v\n",
+                "> [a]: /u \"b\"\n> [c]: /v\n",
+            ),
+            ("> `a\n>   b`   *c*\n", "> `a\n>   b` _c_\n"),
+            // The text of the lazy line starts with `>`, so it does not become a quote.
+            ("> a\n    > b\n", "> a > b\n"),
+            // Rows that the table layout does not cover.
+            (
+                "- | *a*  b | c |\n  |---|---|\n",
+                "- | _a_ b | c |\n  |---|---|\n",
+            ),
+            ("| a |\n| --- |\n*b*   c\n", "| a   |\n| --- |\n_b_ c\n"),
+        ] {
+            assert_eq!(assert_idempotent(input), expected);
+        }
+    }
+
+    #[test]
+    fn keeps_the_edges_of_a_code_span_that_are_indented_lines() {
+        // The padding of a code span is removed, unless the indentation of a line is part of it.
+        for (input, expected) in [
+            ("a `\nb\n` c\n", "a `b` c\n"),
+            ("a `\n b\n` c\n", "a `\n b\n` c\n"),
+            ("a `\nb\n ` c\n", "a `\nb\n ` c\n"),
+            ("> a `\n> b\n> ` c\n", "> a `b` c\n"),
+            ("> a `\n>  b\n> ` c\n", "> a `\n>  b\n> ` c\n"),
+            ("- a `\n  b\n  ` c\n", "- a `b` c\n"),
+            (
+                "- >\n[a]: /u\nb `\n  c ` d\n",
+                "- >\n[a]: /u\nb `\n  c ` d\n",
+            ),
+        ] {
+            assert_eq!(assert_idempotent(input), expected);
+        }
+    }
+
+    #[test]
+    fn copies_math_and_liquid_blocks_without_reading_them_as_markdown() {
+        let input = "\
+Text
+$$
+a  *b*
+
+# c
+$$
+*d*
+{% raw
+  *e*
+
+%}
+{{ f  *g* }}
+- $$
+  *h*
+  $$
+- *i*
+- $$ *j*
+";
+        let expected = "\
+Text
+$$
+a  *b*
+
+# c
+$$
+_d_
+{% raw
+  *e*
+
+%}
+{{ f  *g* }}
+- $$
+  *h*
+  $$
+- _i_
+- $$ *j*
+";
+        assert_eq!(assert_idempotent(input), expected);
+
+        // On a line without the marker, the block lies outside the quote and contains the fence.
+        // Without math blocks, the fence starts code that reaches up to the end of the body.
+        let after_quote = "> q\n$$ m\n*x*\n~~~\n\n\n";
+        assert_eq!(assert_idempotent(after_quote), after_quote);
+    }
+
+    #[test]
+    fn keeps_blocks_directly_after_a_table_out_of_the_table() {
+        let table = "| a   | b   |\n| --- | --- |\n| 1   | 2   |\n";
+        for (after, expected) in [
+            (
+                "> | c | d |\n> | - | - |\n> | 3 | 4 |\n",
+                "> | c   | d   |\n> | --- | --- |\n> | 3   | 4   |\n",
+            ),
+            (
+                "> \u{6ce8} | \u{88dc}\u{8db3}\u{3067}\u{3059}\n",
+                "> \u{6ce8} | \u{88dc}\u{8db3}\u{3067}\u{3059}\n",
+            ),
+            ("- c | d\n", "- c | d\n"),
+            ("1. c | d\n", "1. c | d\n"),
+            ("[^1]: c | d\n", "[^1]: c | d\n"),
+            ("***\n", "***\n"),
+            ("```\n| c | d |\n```\n", "```\n| c | d |\n```\n"),
+            ("<div>| c | d |</div>\n", "<div>| c | d |</div>\n"),
+            // Indented code, which is no row.
+            ("    c  | d\n", "    c  | d\n"),
+            ("\tc  | d\n", "\tc  | d\n"),
+            ("    c  | d\n*e*\n", "    c  | d\n_e_\n"),
+        ] {
+            assert_eq!(
+                assert_idempotent(&format!("{table}{after}")),
+                format!("{table}{expected}")
+            );
+        }
+        assert_eq!(
+            assert_idempotent("x | y\n> | - | - |\n"),
+            "x | y\n> | - | - |\n"
+        );
+        assert_eq!(
+            assert_idempotent("- | a | b |\n  | - | - |\n      c  | d\n"),
+            "- | a | b |\n  | - | - |\n      c  | d\n"
+        );
+        assert_eq!(
+            assert_idempotent("> | a | b |\n> | - | - |\n>     c  | d\n"),
+            "> | a   | b   |\n> | --- | --- |\n>     c  | d\n"
+        );
+    }
+
+    #[test]
+    fn reads_the_extent_of_a_table_the_same_way_in_every_run() {
+        for (input, expected) in [
+            // The second line of `- | -` starts a list item inside a paragraph.
+            (
+                "p\nx | y\n- | -\ncont  \na\n",
+                "p\nx | y\n- | -\ncont  \na\n",
+            ),
+            // A table whose header starts without a pipe ends the paragraph before it.
+            (
+                "p  \nx | y\n--- | ---\n1 | 2\n2) *b*\n",
+                "p\n| x   | y   |\n| --- | --- |\n| 1   | 2   |\n2) _b_\n",
+            ),
+            // The lines of a lazy paragraph are no table.
+            ("> p\nx | y\n--- | ---\n", "> p\nx | y\n--- | ---\n"),
+            // A line of one pipe is an empty row, and the lines after it are rows.
+            (
+                "a | b\n--- | ---\n|\nc | d\n2) *b*\n",
+                "| a   | b   |\n| --- | --- |\n|     |     |\n| c   | d   |\n2) _b_\n",
+            ),
+            // Without its indentation, the second line would be a delimiter row.
+            ("x\n    -|\n", "x\n    -|\n"),
+            // The list ends before the definition, which starts a new paragraph at the top level.
+            (
+                "1.\n\n   [a]: /u\n   c  \n     - *d*\n",
+                "1.\n\n   [a]: /u\nc  \n     - _d_\n",
+            ),
+            // The text after a table inside a paragraph does not become a row.
+            (
+                "| `a|b` |\n| --- |\n    c | d\n",
+                "| `a|b` |\n| ----- |\n    c | d\n",
+            ),
+        ] {
+            assert_eq!(assert_idempotent(input), expected);
+        }
+    }
+
+    #[test]
+    fn keeps_definitions_whose_printed_form_would_change_the_lines_after_them() {
+        for unchanged in [
+            // Without the empty title, the paragraph would become the title.
+            "[a]: /u \"\"\n\"Quoted paragraph\"\n",
+            "[a]: /u ''\n(quoted)\n",
+            // The reference removes the backslash that keeps a title line from starting a block.
+            "[a]: /u \"x\n\\# y\"\n\n[a]\n",
+            "[a]: /u \"x\n\\> y\"\n\n[a]\n",
+            "[a]: /u \"x\n\\- y\"\n\n[a]\n",
+            "[a]: /u \"x\n1\\. y\"\n\n[a]\n",
+            // Without its indentation, the text after the definition would become another block.
+            "[a]: /u\n    ---\n    text\n",
+            // For a renderer without Liquid tags, the definition is text of the paragraph.
+            "{{ a }}\n[a]: /u   'b'\n",
+        ] {
+            assert_eq!(assert_idempotent(unchanged), unchanged);
+        }
+        assert_eq!(assert_idempotent("[a]: /u ''\ntext\n"), "[a]: /u\ntext\n");
+        assert_eq!(
+            assert_idempotent("- a\n\n  [b]: /u   'x\n  y'\n"),
+            "- a\n\n  [b]: /u \"x\n  y\"\n"
+        );
+    }
+
+    #[test]
+    fn keeps_hard_line_breaks_next_to_liquid_lines() {
+        for (input, expected) in [
+            (
+                "{{ site.name }}  \n{{ site.street }}  \n{{ site.city }}\n",
+                "{{ site.name }}  \n{{ site.street }}  \n{{ site.city }}\n",
+            ),
+            (
+                "*a*    \n{{ b }}   \n*c*  \n\n{{ d }}  \n",
+                "_a_  \n{{ b }}  \n_c_\n\n{{ d }}\n",
+            ),
+            (
+                "a\\\n{{ b }}\nc \\ \n{{ d }}\n",
+                "a\\\n{{ b }}\nc \\ \n{{ d }}\n",
+            ),
+            ("- {{ a }}   \n  *b*\n", "- {{ a }}  \n  _b_\n"),
+            ("x {{ a   \n  b }} *c*\n", "x {{ a  \n  b }} _c_\n"),
+            // The last line belongs to the list item, because the Liquid line continues its text.
+            ("- a\n{{ b }}\n\n   c  *d*\n", "- a\n{{ b }}\n\n   c  *d*\n"),
+            // The code span reaches over the Liquid line.
+            ("a ` *b*\n{{ c }}\nd ` *e*\n", "a ` *b*\n{{ c }}\nd ` *e*\n"),
+        ] {
+            assert_eq!(assert_idempotent(input), expected);
+        }
+    }
+
+    #[test]
+    fn keeps_only_the_unsafe_part_of_a_paragraph() {
+        for (input, expected) in [
+            (
+                "*a*  b *__c__*d and *e*   f\n",
+                "_a_ b *__c__*d and _e_ f\n",
+            ),
+            (
+                "Text\n    ***\nmore\n``code`` and   *text*\n",
+                "Text\n    ***\nmore\n`code` and _text_\n",
+            ),
+            (
+                "| *a* [b](x\\|y) __c__ |\n| --- |\n",
+                "| _a_ [b](x\\|y) **c** |\n| ------------------- |\n",
+            ),
+            ("*a* ![b `c]` d](e) __f__\n", "_a_ ![b `c]` d](e) **f**\n"),
+        ] {
+            assert_eq!(assert_idempotent(input), expected);
+        }
+    }
+
+    #[test]
+    fn keeps_the_cells_and_the_content_of_table_rows_with_backticks() {
+        for (input, expected) in [
+            // GFM ends a cell at the pipe, whatever the backticks around it would pair with.
+            (
+                "| a | b |\n| - | - |\n| it` | use `x` now |\n",
+                "| a   | b           |\n| --- | ----------- |\n| it` | use `x` now |\n",
+            ),
+            (
+                "| a | b |\n| - | - |\n| it` | use ``x`` now |\n",
+                "| a   | b           |\n| --- | ----------- |\n| it` | use `x` now |\n",
+            ),
+            (
+                "| a` | ``b`` |\n| - | - |\n",
+                "| a`  | `b` |\n| --- | --- |\n",
+            ),
+            (
+                "- p\n\n  | a | b |\n  | - | - |\n  | ` | ``x`` *y* |\n",
+                "- p\n\n  | a   | b       |\n  | --- | ------- |\n  | `   | `x` _y_ |\n",
+            ),
+            (
+                "- | a | b |\n  | - | - |\n  | ` | ``x``  *y* |\n",
+                "- | a | b |\n  | - | - |\n  | ` | `x` _y_ |\n",
+            ),
+            // A pipe inside a code span adds a column for GFM. The text that GFM shows stays.
+            (
+                "| x |\n| - |\n| ``a|b`` |\n",
+                "| x       |\n| ------- |\n| ``a|b`` |\n",
+            ),
+            (
+                "| x | y |\n| - | - |\n| ``a|b`` | *c* |\n",
+                "| x       | y   |\n| ------- | --- |\n| ``a|b`` | _c_ |\n",
+            ),
+            // More cells than columns: shorter delimiters would pair with the stray backtick.
+            (
+                "| a | b |\n| - | - |\n| \\` ` | ``x`` | c |\n",
+                "| a    | b     |\n| ---- | ----- |\n| \\` ` | ``x`` | c   |\n",
+            ),
+            // Without the backticks of the last cell, the others would read as a code span.
+            (
+                "| a | b | c |\n| - | - | - |\n| ` *e* | \\` b`` | w ``x`` |\n",
+                "| a     | b      | c       |\n| ----- | ------ | ------- |\n| ` _e_ | \\` b`` | w ``x`` |\n",
+            ),
+            // For GFM, this is no table but a paragraph with code spans across its lines.
+            (
+                "| `a|b` |\n| --- |\n| ` |\n| ``c`` |\n",
+                "| `a|b` |\n| ----- |\n| `     |\n| ``c`` |\n",
+            ),
+        ] {
+            assert_eq!(assert_idempotent(input), expected);
+        }
+    }
+
+    #[test]
+    fn keeps_definitions_and_text_of_a_list_item_after_a_liquid_line() {
+        for (input, expected) in [
+            (
+                "- p\n{{ x }}\n  # h\n  [a]: /u\n\n  *e* q\n",
+                "- p\n{{ x }}\n  # h\n  [a]: /u\n\n  *e* q\n",
+            ),
+            (
+                "- p\n{{ x }}\n  ---\n  [a]: /u\n\n  *e* q\n",
+                "- p\n{{ x }}\n  ---\n  [a]: /u\n\n  *e* q\n",
+            ),
+            (
+                "- {{ x }}\nz\n  # h\n  [a]: /u\n\n  *e* q\n",
+                "- {{ x }}\nz\n  # h\n  [a]: /u\n\n  *e* q\n",
+            ),
+            (
+                "- {% if %}\nz\n  [a]: /u\n\n  *e* q\n",
+                "- {% if %}\nz\n  [a]: /u\n\n  *e* q\n",
+            ),
+            (
+                "- p\n{{ x }}\n  # h\n\n      code  \n",
+                "- p\n{{ x }}\n  # h\n\n      code  \n",
+            ),
+        ] {
+            assert_eq!(assert_idempotent(input), expected);
+        }
+    }
+
+    #[test]
+    fn keeps_lines_that_would_become_the_header_of_a_table() {
+        for unchanged in [
+            "p | q\n10. c\n- | -\n",
+            "p | q\n+\n- | -\n",
+            "> p | q\n> 2) c\n> - | -\n",
+            "--- | ---\n+\n- | -\n",
+            "a | b\n\tc\n  | - |\n",
+        ] {
+            assert_eq!(assert_idempotent(unchanged), unchanged);
+        }
+    }
+
+    #[test]
+    fn copies_tables_that_only_gfm_reads() {
+        for unchanged in [
+            "Name\n| --- |\n2. x\n",
+            "Name\n| --- |\n+\n",
+            "Name\n| --- |\none\n+ two\n",
+            "*a*\n:-:\n*x\ny*\n",
+            "[d]: /u 't'\n| - |\n",
+            "[d]: /u 't'\n| - |\n2. x\n",
+            "> Name\n> | --- |\n> 2. x\n",
+            "p | q\n| - |\n+\n",
+        ] {
+            assert_eq!(assert_idempotent(unchanged), unchanged);
+        }
+        assert_eq!(
+            assert_idempotent("Name\n| --- |\n2. x\n\n*a*  b\n"),
+            "Name\n| --- |\n2. x\n\n_a_ b\n"
+        );
+        // The paragraph before the header ends on a lazy line of the list item.
+        assert_eq!(
+            assert_idempotent("1. a\nb\n   x | y\n   --- | ---\n"),
+            "1. a\nb\n   | x   | y   |\n   | --- | --- |\n"
+        );
+    }
+
+    #[test]
+    fn reads_the_cells_below_a_delimiter_row_with_list_markers_the_same_way_in_every_run() {
+        let header = "| Option | Type   |\n| ------ | ------ |\n| `x`    | string |\n";
+        for note in [
+            "`a|b` is also accepted",
+            "Use \\| to separate them.",
+            "`git log | tail`",
+        ] {
+            let input = format!("Option | Type\n- | -\n`x` | string\n{note}\n");
+            assert_eq!(assert_idempotent(&input), format!("{header}{note}\n"));
+            let quote = |text: &str| text.replace('\n', "\n> ");
+            assert_eq!(
+                assert_idempotent(&format!("> {}", quote(input.trim_end()))),
+                format!("> {}\n", quote(&format!("{header}{note}")))
+            );
+        }
+        for (row, expected) in [
+            (
+                "it` | use ``x`` now",
+                "| a   | b           |\n| --- | ----------- |\n| it` | use `x` now |\n",
+            ),
+            (
+                "` | the *backtick*",
+                "| a   | b              |\n| --- | -------------- |\n| `   | the _backtick_ |\n",
+            ),
+            (
+                "' | the *quote*, as in `x`",
+                "| a   | b                      |\n| --- | ---------------------- |\n| '   | the _quote_, as in `x` |\n",
+            ),
+        ] {
+            let input = format!("a | b\n- | -\n{row}\n");
+            assert_eq!(assert_idempotent(&input), expected);
+        }
+    }
+
+    #[test]
+    fn reads_rows_that_the_parser_misreads_the_same_way_in_every_run() {
+        for (input, expected) in [
+            (
+                "a | C:\\\n--- | ---\n`a\\|b`  *c*\n",
+                "| a   | C:\\ |\n| --- | --- |\n`a\\|b` _c_\n",
+            ),
+            (
+                "a | C:\\\n--- | ---\n3. `x`  y\n",
+                "| a   | C:\\ |\n| --- | --- |\n3. `x` y\n",
+            ),
+            (
+                "| a | b | c |\n| - | - | - |\n5`  ``a|b``  ``a|b``  x\n",
+                "| a   | b   | c   |\n| --- | --- | --- |\n5`  ``a|b``  ``a|b``  x\n",
+            ),
+        ] {
+            assert_eq!(assert_idempotent(input), expected);
+        }
+        // The cells that okfq reads do not match, so the delimiter row stays a list item.
+        for list in [
+            "the | don`t | `a`\n- | - | -\n",
+            "the | don`t | `a`\n- | - | -\n| `a` b | `x` c |\n",
+        ] {
+            assert_eq!(assert_idempotent(list), list);
+        }
+    }
+
+    #[test]
+    fn finds_no_table_where_the_only_pipe_of_the_header_is_inside_a_code_span() {
+        for unchanged in [
+            "Use `a|b`\n| --- |\n| x |\n",
+            "> Use `a|b`\n> | --- |\n> | x |\n",
+        ] {
+            assert_eq!(assert_idempotent(unchanged), unchanged);
+        }
+    }
+
+    #[test]
+    fn formats_what_follows_lines_that_only_look_like_a_delimiter_row() {
+        let rest = "# Next #\n| x | yyyy |\n| - | - |\n| 1 | *2* |\n";
+        let formatted = "\n# Next\n\n| x   | yyyy |\n| --- | ---- |\n| 1   | _2_  |\n";
+        for block in [
+            "```md\n| a | b |\n| - | - |\n```\n",
+            "```\nid | name\n---|---\n```\n",
+            "<!--\n| a | b |\n| - | - |\n-->\n",
+        ] {
+            assert_eq!(
+                assert_idempotent(&format!("{block}{rest}")),
+                format!("{block}{formatted}")
+            );
+        }
+        for (input, expected) in [
+            (
+                "- item\n| a | b |\n|---|---|\n- *item2*  x\n",
+                "- item\n| a | b |\n|---|---|\n- _item2_ x\n",
+            ),
+            (
+                "text *a*\n| a | b |\n|---|---|---|\n",
+                "text _a_\n| a | b |\n|---|---|---|\n",
+            ),
+        ] {
+            assert_eq!(assert_idempotent(input), expected);
+        }
+    }
+
+    #[test]
+    fn normalizes_indented_headings_and_text_after_a_container() {
+        for container in ["- a", "1. a", "> a", "[^1]: a"] {
+            assert_eq!(
+                assert_idempotent(&format!("{container}\n\n ## Notes ##\nText here.\n")),
+                format!("{container}\n\n## Notes\n\nText here.\n")
+            );
+        }
+        assert_eq!(
+            assert_idempotent("> a\n\n *b*\n\n  *c*\n"),
+            "> a\n\n_b_\n\n_c_\n"
+        );
+    }
+
+    #[test]
+    fn escapes_a_lazy_heading_underline_and_formats_its_paragraph() {
+        for (input, expected) in [
+            (
+                "- Fix *a*\n- Fix *b*\nVersion 0.9\n===========\n- Old *c*\n",
+                "- Fix _a_\n- Fix _b_\nVersion 0.9\n\\===========\n- Old _c_\n",
+            ),
+            ("> *a*\n===\n", "> _a_\n\\===\n"),
+        ] {
+            assert_eq!(assert_idempotent(input), expected);
+        }
+    }
+
+    /// Describes what a body renders, without the spelling of its text. Comparing the input with the
+    /// output of the formatter shows content that moved into another block or was lost.
+    fn rendered_events(body: &str) -> Vec<String> {
+        use pulldown_cmark::{Event, Options, Parser};
+        let mut events: Vec<String> = Vec::new();
+        let options = Options::ENABLE_TABLES | Options::ENABLE_FOOTNOTES;
+        for event in Parser::new_ext(body, options) {
+            let text = match &event {
+                Event::Text(text) => Some(text.as_ref()),
+                Event::SoftBreak => Some(" "),
+                _ => None,
+            };
+            match (text, events.last_mut()) {
+                (Some(text), Some(last)) if last.starts_with("text ") => last.push_str(text),
+                (Some(text), _) => events.push(format!("text {text}")),
+                (None, _) => events.push(format!("{event:?}")),
+            }
+        }
+        events
+            .iter()
+            .map(|event| event.split_whitespace().collect::<Vec<_>>().join(" "))
+            .filter(|event| event != "text")
+            .collect()
+    }
+
+    /// Every kind of block directly before and after every kind of table, at the top level and in
+    /// every kind of container: the blocks stay the same, and a second run changes nothing.
+    #[test]
+    fn keeps_every_block_next_to_a_table_in_every_container() {
+        let tables = [
+            "| a | b |\n| - | - |\n| 1 | *2*  x |",
+            "| a | b |\n| - | - |",
+            "| `a\\|b` | c |\n| :- | -: |\n| 1 | 2 | 3 |\n| 4 |",
+        ];
+        let blocks = [
+            "",
+            "text  *t*",
+            "text  \nmore  ",
+            "text | t",
+            "| x | y |",
+            "> q  *q*",
+            "> q | r",
+            "> | c | d |\n> | - | - |\n> | 3 | 4 |",
+            "> > q",
+            "- i  *i*",
+            "- i | j",
+            "1. o",
+            "2. o",
+            "2) o | p",
+            "- [ ] t",
+            "# h  *h*",
+            "# h | i",
+            "s\n===",
+            "***",
+            "    c  | d",
+            "\tc  | d",
+            "```\n| c | d |\n```",
+            "~~~\nc",
+            "<div>\n| c | d |",
+            "<!-- c | d -->",
+            "[r]: /u  't'",
+            "[r]: /u ''",
+            "\"q\"",
+            "[^1]: n  *n*",
+            "[^1]: n | m",
+            "{{ l }}  ",
+            "{% l %} | m",
+            "$$\na  *b*\n$$",
+            "text\n\n| x | y |\n| - | - |",
+        ];
+        let containers: [(&str, &str); 6] = [
+            ("", ""),
+            ("> ", "> "),
+            ("- ", "  "),
+            ("1. ", "   "),
+            ("- > ", "  > "),
+            ("[^2]: ", "    "),
+        ];
+        for table in tables {
+            for before in blocks {
+                for after in blocks {
+                    for (first, rest) in containers {
+                        // Blocks on both sides are combined at the top level and in a quote only.
+                        let is_deep = !matches!(first, "" | "> ");
+                        if is_deep && !before.is_empty() && !after.is_empty() {
+                            continue;
+                        }
+                        let content = [before, table, after].join("\n");
+                        // The first line of the container is a paragraph of its own.
+                        let lines: Vec<String> = ["p", "", content.as_str(), ""]
+                            .join("\n")
+                            .split('\n')
+                            .enumerate()
+                            .map(|(index, line)| {
+                                format!("{}{line}", if index == 0 { first } else { rest })
+                            })
+                            .collect();
+                        let input = lines.join("\n");
+                        let output = assert_idempotent(&input);
+                        assert_eq!(
+                            rendered_events(&output),
+                            rendered_events(&input),
+                            "input:\n{input}\noutput:\n{output}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }
