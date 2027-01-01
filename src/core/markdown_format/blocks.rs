@@ -964,10 +964,12 @@ impl Structure {
     /// Returns how `line` is indented further than the content of its container.
     pub(super) fn indentation(&self, line: &str, line_number: usize) -> Indentation {
         let markers = self.marker_lens.get(line_number).copied().unwrap_or(0);
-        if self.prefix_len(line, line_number) > markers {
+        if self.is_indented_code(line, line_number) {
             Indentation::Full
-        } else if self.shares_indentation.get(line_number) == Some(&true) {
-            Indentation::Shared
+        } else if self.prefix_len(line, line_number) > markers
+            || self.shares_indentation.get(line_number) == Some(&true)
+        {
+            Indentation::Some
         } else {
             Indentation::None
         }

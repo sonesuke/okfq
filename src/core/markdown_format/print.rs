@@ -22,9 +22,10 @@ pub(super) enum InlineContext {
 pub(super) enum Indentation {
     #[default]
     None,
-    /// Spaces that are also a part of the prefix: a tab reaches over the end of the prefix, or the
-    /// container can have ended before the line.
-    Shared,
+    /// Less than four columns, or spaces that are also a part of the prefix: a tab reaches over the
+    /// end of the prefix, or the container can have ended before the line.
+    Some,
+    /// At least four columns, so that the line cannot start a block inside a paragraph.
     Full,
 }
 

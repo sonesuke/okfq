@@ -1995,6 +1995,11 @@ Title | Subtitle
                 "-   _a_ b\n    _c_  \n    d\n",
             ),
             ("+ \\*a*  b\n", "+ \\*a* b\n"),
+            // Joined, the last two markers would start a list.
+            (
+                "- \u{8a9e}\n    +\n      +  \n  b\n",
+                "- \u{8a9e}\n    +\n      +  \n  b\n",
+            ),
             ("- [ ]   *a*\n", "- [ ] _a_\n"),
             // The tab stop after the quote marker makes the first line of the item code.
             (
@@ -2158,7 +2163,7 @@ _d_
             // The list ends before the definition, but the indentation could belong to it.
             (
                 "1.\n\n   [a]: /u\n   c  \n     - *d*\n",
-                "1.\n\n   [a]: /u\n   c  \n     - _d_\n",
+                "1.\n\n   [a]: /u\n   c  \n     - *d*\n",
             ),
             // The text after a table inside a paragraph does not become a row.
             (
