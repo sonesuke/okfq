@@ -26,18 +26,21 @@ mod chars;
 mod inline;
 mod link;
 mod print;
+mod rows;
 
 use core::iter::repeat_n;
+use core::ops::Range;
 
 use unicode_width::UnicodeWidthStr;
 
 use blocks::{
-    AtxHeading, Leaf, LeafKind, LineIndex, Structure, is_blank_line, is_table_head,
-    parse_atx_heading,
+    AtxHeading, Leaf, LeafKind, LineIndex, Structure, is_blank_line, is_delimiter_row,
+    is_table_head, parse_atx_heading,
 };
 use inline::{Labels, Syntax, parse_inline};
 use link::{Definition, normalize_label, parse_definition, print_definition, same_resource};
 use print::{InlineContext, PrintedLine, meaning, outer_events, print_inline};
+use rows::{find_gfm_pipes, has_separator, split_gfm_row, split_row};
 
 /// Minimum number of `-` characters emitted in any formatted GFM table delimiter cell.
 const MIN_DELIMITER_DASHES: usize = 3;
@@ -157,7 +160,8 @@ pub fn format_markdown_body(body: &str) -> String {
         structure: &structure,
     };
 
-    let is_unsafe = document.unsafe_paragraphs();
+    let mut is_unsafe = document.unsafe_paragraphs();
+    document.mark_missed_tables(&mut is_unsafe);
     let mut emitter = Emitter::default();
     let mut line_number = 0usize;
 
@@ -173,6 +177,7 @@ pub fn format_markdown_body(body: &str) -> String {
         }
 
         if structure.is_copied(line_number)
+            || structure.is_verbatim_as_text(line_number)
             || document.is_different_as_text(line_number)
             || is_unsafe.get(line_number) == Some(&true)
         {
@@ -232,19 +237,30 @@ pub fn format_markdown_body(body: &str) -> String {
 /// Returns `true` when two table lines hold the same cells, so that they differ only in the table
 /// layout. Empty cells at the end are ignored, because the layout pads short rows with them.
 pub(crate) fn have_same_cells(left: &str, right: &str) -> bool {
-    let cells = |line| {
-        let mut cells = split_table_row(line).cells;
-        while cells.last().is_some_and(|cell| cell.is_empty()) {
-            cells.pop();
-        }
-        cells
+    let have_same = |split: fn(&str) -> Vec<Range<usize>>| {
+        let cells = |line| {
+            let mut cells = texts_of(line, &split(line));
+            while cells.last().is_some_and(|cell| cell.is_empty()) {
+                cells.pop();
+            }
+            cells
+        };
+        let (left, right) = (cells(left), cells(right));
+        left.len() == right.len()
+            && left.iter().zip(&right).all(|(left, right)| {
+                let alignment = ColumnAlignment::parse(left);
+                left == right || (alignment.is_some() && alignment == ColumnAlignment::parse(right))
+            })
     };
-    let (left, right) = (cells(left), cells(right));
-    left.len() == right.len()
-        && left.iter().zip(&right).all(|(left, right)| {
-            let alignment = ColumnAlignment::parse(left);
-            left == right || (alignment.is_some() && alignment == ColumnAlignment::parse(right))
-        })
+    have_same(split_gfm_row) || have_same(|line| split_row(line, None).0)
+}
+
+/// Returns the texts of `cells` in `row`.
+fn texts_of<'b>(row: &'b str, cells: &[Range<usize>]) -> Vec<&'b str> {
+    cells
+        .iter()
+        .map(|cell| row.get(cell.clone()).unwrap_or(""))
+        .collect()
 }
 
 /// Returns `true` when two lines are ATX headings with the same content, so that they differ only
@@ -272,6 +288,10 @@ struct InlineSource<'a> {
     keeps_indentation: bool,
 }
 
+/// Largest row whose cells are formatted when a cell contains a pipe that ends a cell for GFM. Each
+/// cell is checked together with the whole row.
+const MAX_JOINED_CELLS: usize = 16;
+
 /// Number of attempts to format parts of a content whose complete output is not faithful.
 const MAX_PARTIAL_ATTEMPTS: usize = 64;
 
@@ -294,7 +314,9 @@ impl InlineSource<'_> {
             indented: &indented,
             ..*self
         };
-        if join_lines(&again.format_once(is_stable).0) == output {
+        let printed_again = again.format_once(is_stable).0;
+        if join_lines(&printed_again) == output && again.indentation_of(&printed_again) == indented
+        {
             return printed;
         }
         let events = parse_inline(self.text, self.labels, Syntax::Reference);
@@ -556,6 +578,11 @@ impl<'a> Document<'a> {
             let keeps_indent = line_number == first
                 && self.structure.is_indented_code(line, line_number)
                 && (start.is_none()
+                    || first < last
+                        && self
+                            .lines
+                            .get(first.saturating_add(1))
+                            .is_some_and(|next| is_delimiter_row(next))
                     || !is_single_block(trim_end_md_spaces(text_start), LeafKind::Paragraph));
             let prefix = if keeps_indent { before } else { prefix };
             content.prefixes.push(prefix);
@@ -583,6 +610,7 @@ impl<'a> Document<'a> {
             && self.structure.is_definition_as_text(block.first)
             && is_single_definition(&printed)
             && !self.hides_next_title(&definition, block.last)
+            && !self.is_before_delimiter_row(block.last)
         {
             // Only a title can span lines, and it ends on the last source line.
             let count = printed.matches('\n').count();
@@ -612,6 +640,11 @@ impl<'a> Document<'a> {
                 .collect()
         };
         Some((content.compose(lines), block.last))
+    }
+
+    /// Returns `true` when GFM reads `line_number` as the header of a table.
+    fn is_before_delimiter_row(&self, line_number: usize) -> bool {
+        self.gfm_columns(line_number).is_some()
     }
 
     /// Returns `true` when the definition has an empty title, which is not printed, and the text on
@@ -667,7 +700,7 @@ impl<'a> Document<'a> {
         if leaf.kind == LeafKind::Table {
             let start = (line_number == leaf.first).then_some(leaf.start);
             let content = self.content(line_number, line_number, start);
-            let row = self.format_row_in_place(trim_md_spaces(&content.text));
+            let row = self.format_row_in_place(&content.text, self.gfm_columns(leaf.first));
             let prefix = content.prefixes.first().copied().unwrap_or("");
             return (vec![format!("{prefix}{row}")], line_number);
         }
@@ -706,7 +739,29 @@ impl<'a> Document<'a> {
             indented: &content.indented,
             keeps_indentation: self.structure.is_in_container(line_number),
         };
+        // GFM can read a table where the Markdown parser reads a paragraph, for example when the
+        // header lacks a pipe. A paragraph with a delimiter row keeps its lines, because the lines
+        // after that row are no text, and a longer row could become a header.
+        let has_table = source.text.split('\n').any(is_delimiter_row);
+        let next = last.saturating_add(1);
+        let next_line = self.lines.get(next).copied().unwrap_or("");
+        // The dash of `- | -` is a list marker until the line above has as many cells.
+        let next_contents = [
+            next_line.get(self.structure.prefix_len(next_line, next)..),
+            Some(next_line.trim_start_matches([' ', '\t', '>'])),
+        ];
+        // An indented line is no header.
+        let ends_indented = content.indented.last() == Some(&true);
+        let becomes_header = |output: &str| {
+            let last_line = |text: &str| text.rsplit('\n').next().unwrap_or("").to_owned();
+            let (header, source_header) = (last_line(output), last_line(source.text));
+            next_contents.iter().flatten().any(|delimiter| {
+                is_table_head(&header, delimiter)
+                    && (ends_indented || !is_table_head(&source_header, delimiter))
+            })
+        };
         let mut printed = source.format(&|output| match leaf.kind {
+            _ if has_table || becomes_header(output) => false,
             LeafKind::SetextHeading => {
                 is_single_block(&format!("{output}\n==="), LeafKind::SetextHeading)
             }
@@ -714,7 +769,7 @@ impl<'a> Document<'a> {
                 let first = output.split('\n').next().unwrap_or("");
                 // Text after a table inside a paragraph must not become a row of it.
                 let is_row = line_number > leaf.first
-                    && split_table_row(first).has_pipe
+                    && first.contains('|')
                     && !starts_non_table_block(first);
                 !is_row && is_single_block(&format!("{marker}{output}"), LeafKind::Paragraph)
             }
@@ -771,33 +826,139 @@ impl<'a> Document<'a> {
         is_unsafe
     }
 
+    /// Returns the content of a line after the container markers and the indentation.
+    fn line_content(&self, line_number: usize) -> &'a str {
+        let line = self.lines.get(line_number).copied().unwrap_or("");
+        line.get(self.structure.prefix_len(line, line_number)..)
+            .unwrap_or("")
+    }
+
+    /// Returns the number of columns when GFM reads a table whose header is on `header_line`.
+    fn gfm_columns(&self, header_line: usize) -> Option<usize> {
+        let header = self.line_content(header_line);
+        let delimiter = self.line_content(header_line.saturating_add(1));
+        is_table_head(header, delimiter).then(|| split_gfm_row(delimiter).len())
+    }
+
+    /// Marks the lines of the tables that only GFM reads, from the header up to the next blank line,
+    /// for example those with one column and no pipe in the header. They are copied. The same holds
+    /// for a table that only the Markdown parser reads, because its delimiter row starts a list
+    /// item, unless the table layout applies to it.
+    fn mark_missed_tables(&self, is_copied: &mut [bool]) {
+        let mut is_in_table = false;
+        for line_number in 0..self.lines.len() {
+            let table = self
+                .structure
+                .leaf_at(line_number)
+                .filter(|leaf| leaf.kind == LeafKind::Table);
+            let starts_table = match table {
+                Some(table) => {
+                    let delimiter = self.line_content(line_number.saturating_add(1));
+                    table.first == line_number
+                        && is_list_item_start(delimiter)
+                        && self.try_format_table(line_number).is_none()
+                }
+                None => self.gfm_columns(line_number).is_some(),
+            };
+            is_in_table =
+                !is_blank_line(self.line_content(line_number)) && (is_in_table || starts_table);
+            if is_in_table && let Some(flag) = is_copied.get_mut(line_number) {
+                *flag = true;
+            }
+        }
+    }
+
     /// Formats the cells of a table row that the table layout does not apply to, and keeps the
     /// spacing between them.
-    fn format_row_in_place(&self, row: &str) -> String {
+    fn format_row_in_place(&self, row: &str, columns: Option<usize>) -> String {
+        let row = trim_md_spaces(row);
+        let cells = split_row(row, columns).0;
         let mut out = String::with_capacity(row.len());
-        let mut start = 0usize;
-        for end in find_separator_pipes(row).into_iter().chain([row.len()]) {
-            let source = row.get(start..end).unwrap_or("");
-            let cell = trim_md_spaces(source);
-            if start > 0 {
-                out.push('|');
-            }
-            if cell.is_empty() {
-                out.push_str(source);
-            } else {
-                out.push_str(&source.replacen(cell, &self.format_cell(cell), 1));
-            }
-            start = end.saturating_add(1);
+        let mut end = 0usize;
+        for (cell, printed) in cells.iter().zip(self.format_row(row, columns)) {
+            out.push_str(row.get(end..cell.start).unwrap_or(""));
+            out.push_str(&printed);
+            end = cell.end;
         }
+        out.push_str(row.get(end..).unwrap_or(""));
         out
     }
 
-    /// Formats the inline content of a table cell and keeps it one cell.
-    fn format_cell(&self, cell: &str) -> String {
+    /// Formats the cells of a table row, as [`split_row`] reads them for `columns`.
+    fn format_row(&self, row: &str, columns: Option<usize>) -> Vec<String> {
+        let (cells, is_gfm) = split_row(row, columns);
+        let cells: Vec<String> = texts_of(row, &cells)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        if is_gfm {
+            // Every renderer reads each cell alone, and the same pipes end the cells of the output.
+            return cells
+                .iter()
+                .map(|cell| {
+                    self.format_cell(cell, &|output| {
+                        !output.is_empty() && find_gfm_pipes(output).is_empty()
+                    })
+                })
+                .collect();
+        }
+        let printed = self.format_joined_cells(&cells, columns);
+        // The cells depend on each other, so another run could read the printed row differently.
+        if self.format_joined_cells(&printed, columns) == printed {
+            printed
+        } else {
+            cells
+        }
+    }
+
+    /// Formats cells of which at least one contains a pipe that ends a cell for GFM. Each cell is
+    /// printed only as far as the whole row keeps its cells, and keeps its content for GFM.
+    fn format_joined_cells(&self, cells: &[String], columns: Option<usize>) -> Vec<String> {
+        let join = |cells: &[String]| format!("| {} |", cells.join(" | "));
+        let gfm_meanings = |cells: &[String]| -> Vec<[String; 2]> {
+            let row = join(cells);
+            texts_of(&row, &split_gfm_row(&row))
+                .into_iter()
+                .map(|cell| {
+                    self.single_line(cell, InlineContext::TableCell)
+                        .meanings(cell)
+                })
+                .collect()
+        };
+        let mut printed = cells.to_vec();
+        if cells.len() > MAX_JOINED_CELLS {
+            return printed;
+        }
+        let expected = gfm_meanings(cells);
+        let keeps_row = |row_cells: &[String]| {
+            let row = join(row_cells);
+            texts_of(&row, &split_row(&row, columns).0) == row_cells
+                && gfm_meanings(row_cells) == expected
+        };
+        let formatted: Vec<String> = cells
+            .iter()
+            .map(|cell| self.format_cell(cell, &|output| !output.is_empty()))
+            .collect();
+        if keeps_row(&formatted) {
+            return formatted;
+        }
+        for (position, output) in formatted.into_iter().enumerate() {
+            if let Some(slot) = printed.get_mut(position) {
+                let source = core::mem::replace(slot, output);
+                if !keeps_row(&printed)
+                    && let Some(slot) = printed.get_mut(position)
+                {
+                    *slot = source;
+                }
+            }
+        }
+        printed
+    }
+
+    /// Formats the inline content of a table cell.
+    fn format_cell(&self, cell: &str, is_stable: &impl Fn(&str) -> bool) -> String {
         let source = self.single_line(cell, InlineContext::TableCell);
-        join_lines(
-            &source.format(&|output| split_table_row(&format!("| {output} |")).cells == [output]),
-        )
+        join_lines(&source.format(is_stable))
     }
 
     /// Extracts the emitted line prefix and remaining row content for a candidate table line.
@@ -850,24 +1011,21 @@ impl<'a> Document<'a> {
             return None;
         }
 
-        let header = split_table_row(header_body);
-        let delimiter = split_table_row(delimiter_body);
-
-        if !header.has_pipe
-            || !delimiter.has_pipe
-            || header.cells.is_empty()
-            || header.cells.len() != delimiter.cells.len()
+        let columns = self.gfm_columns(header_line);
+        let delimiter = texts_of(delimiter_body, &split_gfm_row(delimiter_body));
+        if !header_body.contains('|')
+            || !delimiter_body.contains('|')
+            || split_row(header_body, columns).0.len() != delimiter.len()
         {
             return None;
         }
 
         let alignments: Vec<ColumnAlignment> = delimiter
-            .cells
             .iter()
             .map(|cell| ColumnAlignment::parse(cell))
             .collect::<Option<Vec<_>>>()?;
 
-        let mut body_rows: Vec<Vec<&str>> = Vec::new();
+        let mut rows = vec![header_body];
         let mut last_line = delimiter_line;
         let mut next_line = delimiter_line.saturating_add(1);
 
@@ -884,22 +1042,38 @@ impl<'a> Document<'a> {
                 break;
             }
 
-            let parsed = split_table_row(row_body);
-            if !parsed.has_pipe {
+            if !(has_separator(row_body) || columns.is_some() && row_body.contains('|')) {
                 break;
             }
 
-            body_rows.push(parsed.cells);
+            rows.push(row_body);
             last_line = next_line;
             next_line = next_line.saturating_add(1);
         }
 
-        let format_cells = |cells: &[&str]| -> Vec<String> {
-            cells.iter().map(|cell| self.format_cell(cell)).collect()
-        };
-        let header_cells = format_cells(&header.cells);
-        let body_rows: Vec<Vec<String>> = body_rows.iter().map(|row| format_cells(row)).collect();
-        let formatted = render_table(prefix, &header_cells, &alignments, &body_rows);
+        let mut cells: Vec<Vec<String>> = rows
+            .iter()
+            .map(|row| self.format_row(row, columns))
+            .collect();
+        if columns.is_none() {
+            // For GFM, the rows are text of one paragraph, in which code spans can cross them.
+            let source: Vec<Vec<&str>> = rows
+                .iter()
+                .map(|row| texts_of(row, &split_row(row, None).0))
+                .collect();
+            let text_of = |rows: Vec<String>| rows.join("\n");
+            let source_text = text_of(source.iter().map(|row| row.join(" | ")).collect());
+            let printed_text = text_of(cells.iter().map(|row| row.join(" | ")).collect());
+            let whole = self.single_line(&source_text, InlineContext::Paragraph);
+            if whole.meanings(&printed_text) != whole.meanings(&source_text) {
+                cells = source
+                    .into_iter()
+                    .map(|row| row.into_iter().map(str::to_owned).collect())
+                    .collect();
+            }
+        }
+        let (header_cells, body_rows) = cells.split_first()?;
+        let formatted = render_table(prefix, header_cells, &alignments, body_rows);
         Some((formatted, last_line))
     }
 }
@@ -949,13 +1123,6 @@ fn trim_md_spaces(text: &str) -> &str {
 /// Trims trailing CommonMark horizontal whitespace (`' '` and `'\t'`) without stripping U+3000.
 fn trim_end_md_spaces(text: &str) -> &str {
     text.trim_end_matches([' ', '\t'])
-}
-
-/// A parsed GFM pipe table row split at unescaped pipes outside inline code spans.
-#[derive(Debug)]
-struct ParsedRow<'a> {
-    cells: Vec<&'a str>,
-    has_pipe: bool,
 }
 
 /// Returns `true` when two container prefixes match at the same nesting level, allowing only the
@@ -1059,125 +1226,6 @@ fn is_footnote_definition_start(trimmed: &str) -> bool {
         && !label
             .chars()
             .any(|ch| ch.is_whitespace() || ch == '[' || ch == ']')
-}
-
-/// Splits a GFM pipe table row on unescaped `|` characters outside inline code spans (both single-
-/// and multi-backtick spans per CommonMark Section 6.1), stripping optional outer leading/trailing
-/// pipes and trimming ASCII horizontal whitespace from each cell.
-fn split_table_row(row: &str) -> ParsedRow<'_> {
-    let trimmed = trim_md_spaces(row);
-    let pipes = find_separator_pipes(trimmed);
-    if pipes.is_empty() {
-        return ParsedRow {
-            cells: Vec::new(),
-            has_pipe: false,
-        };
-    }
-
-    let has_leading_pipe = pipes.first() == Some(&0);
-    let last_index = trimmed.len().saturating_sub(1);
-    let has_trailing_pipe =
-        pipes.last() == Some(&last_index) && !(has_leading_pipe && pipes.len() == 1);
-
-    let slice_start = usize::from(has_leading_pipe);
-    let slice_end = if has_trailing_pipe {
-        last_index
-    } else {
-        trimmed.len()
-    };
-
-    let internal_start = usize::from(has_leading_pipe);
-    let internal_end = if has_trailing_pipe {
-        pipes.len().saturating_sub(1)
-    } else {
-        pipes.len()
-    };
-    let internal_pipes = pipes.get(internal_start..internal_end).unwrap_or(&[]);
-
-    let mut cells = Vec::with_capacity(internal_pipes.len().saturating_add(1));
-    let mut seg_start = slice_start;
-    for &pipe_pos in internal_pipes {
-        let cell = trimmed.get(seg_start..pipe_pos).unwrap_or("");
-        cells.push(trim_md_spaces(cell));
-        seg_start = pipe_pos.saturating_add(1);
-    }
-    let last_cell = trimmed.get(seg_start..slice_end).unwrap_or("");
-    cells.push(trim_md_spaces(last_cell));
-
-    ParsedRow {
-        cells,
-        has_pipe: true,
-    }
-}
-
-/// Finds byte offsets of all unescaped `|` characters outside matched backtick inline code spans.
-fn find_separator_pipes(line: &str) -> Vec<usize> {
-    let bytes = line.as_bytes();
-    let mut pipes = Vec::new();
-    let mut pos = 0usize;
-
-    while let Some(&byte) = bytes.get(pos) {
-        match byte {
-            b'\\' => {
-                // Outside inline code spans, a backslash escapes the following ASCII punctuation
-                // character (`|`, `` ` ``, `\`, etc.) per CommonMark Section 2.4.
-                if bytes
-                    .get(pos.saturating_add(1))
-                    .is_some_and(u8::is_ascii_punctuation)
-                {
-                    pos = pos.saturating_add(2);
-                } else {
-                    pos = pos.saturating_add(1);
-                }
-            }
-            b'`' => {
-                let tick_len = count_run(bytes, pos, b'`');
-                let after_open = pos.saturating_add(tick_len);
-                if let Some(close_end) = find_closing_backticks(bytes, after_open, tick_len) {
-                    pos = close_end;
-                } else {
-                    // Unclosed backtick run is literal text per CommonMark Section 6.1.
-                    pos = after_open;
-                }
-            }
-            b'|' => {
-                pipes.push(pos);
-                pos = pos.saturating_add(1);
-            }
-            _ => {
-                pos = pos.saturating_add(1);
-            }
-        }
-    }
-
-    pipes
-}
-
-fn count_run(bytes: &[u8], start: usize, target: u8) -> usize {
-    let mut len = 0usize;
-    while bytes.get(start.saturating_add(len)) == Some(&target) {
-        len = len.saturating_add(1);
-    }
-    len
-}
-
-/// Searches `bytes[from..]` for a run of exact length `tick_len` of `` ` `` characters, returning
-/// the byte offset immediately after that closing run. Backslashes are literal inside code spans.
-fn find_closing_backticks(bytes: &[u8], from: usize, tick_len: usize) -> Option<usize> {
-    let mut pos = from;
-    while let Some(&byte) = bytes.get(pos) {
-        if byte == b'`' {
-            let run = count_run(bytes, pos, b'`');
-            let end = pos.saturating_add(run);
-            if run == tick_len {
-                return Some(end);
-            }
-            pos = end;
-        } else {
-            pos = pos.saturating_add(1);
-        }
-    }
-    None
 }
 
 /// Formats a GFM table with UAX #11 display-width column alignment.
@@ -2008,11 +2056,9 @@ _d_
         assert_eq!(assert_idempotent(input), expected);
 
         // On a line without the marker, the block lies outside the quote and contains the fence.
-        let after_quote = "> q\n$$ m\n*x*\n~~~\n";
-        assert_eq!(
-            assert_idempotent(&format!("{after_quote}\n\n")),
-            after_quote
-        );
+        // Without math blocks, the fence starts code that reaches up to the end of the body.
+        let after_quote = "> q\n$$ m\n*x*\n~~~\n\n\n";
+        assert_eq!(assert_idempotent(after_quote), after_quote);
     }
 
     #[test]
@@ -2162,6 +2208,105 @@ _d_
         ] {
             assert_eq!(assert_idempotent(input), expected);
         }
+    }
+
+    #[test]
+    fn keeps_the_cells_and_the_content_of_table_rows_with_backticks() {
+        for (input, expected) in [
+            // GFM ends a cell at the pipe, whatever the backticks around it would pair with.
+            (
+                "| a | b |\n| - | - |\n| it` | use `x` now |\n",
+                "| a   | b           |\n| --- | ----------- |\n| it` | use `x` now |\n",
+            ),
+            (
+                "| a | b |\n| - | - |\n| it` | use ``x`` now |\n",
+                "| a   | b           |\n| --- | ----------- |\n| it` | use `x` now |\n",
+            ),
+            (
+                "| a` | ``b`` |\n| - | - |\n",
+                "| a`  | `b` |\n| --- | --- |\n",
+            ),
+            (
+                "- p\n\n  | a | b |\n  | - | - |\n  | ` | ``x`` *y* |\n",
+                "- p\n\n  | a   | b       |\n  | --- | ------- |\n  | `   | `x` _y_ |\n",
+            ),
+            (
+                "- | a | b |\n  | - | - |\n  | ` | ``x``  *y* |\n",
+                "- | a | b |\n  | - | - |\n  | ` | `x` _y_ |\n",
+            ),
+            // A pipe inside a code span adds a column for GFM. The text that GFM shows stays.
+            (
+                "| x |\n| - |\n| ``a|b`` |\n",
+                "| x       |\n| ------- |\n| ``a|b`` |\n",
+            ),
+            (
+                "| x | y |\n| - | - |\n| ``a|b`` | *c* |\n",
+                "| x       | y   |\n| ------- | --- |\n| ``a|b`` | _c_ |\n",
+            ),
+            // More cells than columns: shorter delimiters would pair with the stray backtick.
+            (
+                "| a | b |\n| - | - |\n| \\` ` | ``x`` | c |\n",
+                "| a    | b     |\n| ---- | ----- |\n| \\` ` | ``x`` | c   |\n",
+            ),
+            // For GFM, this is no table but a paragraph with code spans across its lines.
+            (
+                "| `a|b` |\n| --- |\n| ` |\n| ``c`` |\n",
+                "| `a|b` |\n| ----- |\n| `     |\n| ``c`` |\n",
+            ),
+        ] {
+            assert_eq!(assert_idempotent(input), expected);
+        }
+    }
+
+    #[test]
+    fn keeps_definitions_and_text_of_a_list_item_after_a_liquid_line() {
+        for unchanged in [
+            "- p\n{{ x }}\n  # h\n  [a]: /u\n\n  *e* q\n",
+            "- p\n{{ x }}\n  ---\n  [a]: /u\n\n  *e* q\n",
+            "- {{ x }}\nz\n  # h\n  [a]: /u\n\n  *e* q\n",
+            "- {% if %}\nz\n  [a]: /u\n\n  *e* q\n",
+            "- p\n{{ x }}\n  # h\n\n      code  \n",
+        ] {
+            assert_eq!(assert_idempotent(unchanged), unchanged);
+        }
+    }
+
+    #[test]
+    fn keeps_lines_that_would_become_the_header_of_a_table() {
+        for unchanged in [
+            "p | q\n10. c\n- | -\n",
+            "p | q\n+\n- | -\n",
+            "> p | q\n> 2) c\n> - | -\n",
+            "--- | ---\n+\n- | -\n",
+            "a | b\n\tc\n  | - |\n",
+        ] {
+            assert_eq!(assert_idempotent(unchanged), unchanged);
+        }
+    }
+
+    #[test]
+    fn copies_tables_that_only_gfm_reads() {
+        for unchanged in [
+            "Name\n| --- |\n2. x\n",
+            "Name\n| --- |\n+\n",
+            "Name\n| --- |\none\n+ two\n",
+            "*a*\n:-:\n*x\ny*\n",
+            "[d]: /u 't'\n| - |\n",
+            "[d]: /u 't'\n| - |\n2. x\n",
+            "> Name\n> | --- |\n> 2. x\n",
+            "Name\n| --- |\n{{ x }}\np | q\n2. x\n",
+            "p | q\n| - |\n+\n",
+            "- | a | b |\n  - | -\nb\n+\n",
+        ] {
+            assert_eq!(assert_idempotent(unchanged), unchanged);
+        }
+        assert_eq!(
+            assert_idempotent("Name\n| --- |\n2. x\n\n*a*  b\n"),
+            "Name\n| --- |\n2. x\n\n_a_ b\n"
+        );
+        // The paragraph before the header is on a lazy line of the list item.
+        let lazy = "1. a\nb\n   x | y\n   --- | ---\n";
+        assert_eq!(assert_idempotent(lazy), lazy);
     }
 
     /// Describes what a body renders, without the spelling of its text. Comparing the input with the

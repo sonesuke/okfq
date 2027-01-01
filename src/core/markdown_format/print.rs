@@ -428,6 +428,7 @@ impl<'a> Printer<'a> {
                 }
                 TokenKind::Word(_) => {
                     if is_setext_underline(token.text)
+                        && self.is_line_indented(start + token.offset)
                         && previous.is_some_and(Token::is_newline)
                         && next.is_none_or(Token::is_newline)
                     {

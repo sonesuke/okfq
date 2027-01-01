@@ -5,6 +5,7 @@ use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
 use super::inline::{Labels, scan_liquid};
 use super::link::{normalize_label, parse_definition, parse_label, run_length};
+use super::rows::{find_gfm_pipes, split_cells};
 
 /// Byte-offset-to-line-number index for an LF-normalized document.
 #[derive(Debug)]
@@ -340,7 +341,26 @@ impl Structure {
             }
         }
         structure.leaves.extend(tight.take());
+        structure.correct_tables(source, index);
         structure
+    }
+
+    /// Reads each table of the parser as a paragraph whose header and delimiter row have different
+    /// numbers of cells for GFM. The parser does not see that the pipe in `\\\\|` ends a cell.
+    fn correct_tables(&mut self, source: &str, index: &LineIndex) {
+        for leaf_index in 0..self.leaves.len() {
+            let is_wrong = self.leaves.get(leaf_index).is_some_and(|leaf| {
+                let content = |line: usize| {
+                    let text = index.line(source, line);
+                    text.get(self.prefix_len(text, line)..).unwrap_or("")
+                };
+                leaf.kind == LeafKind::Table
+                    && !is_table_head(content(leaf.first), content(leaf.first.saturating_add(1)))
+            });
+            if is_wrong && let Some(leaf) = self.leaves.get_mut(leaf_index) {
+                leaf.kind = LeafKind::Paragraph;
+            }
+        }
     }
 
     fn push_leaf(&mut self, leaf: Leaf) {
@@ -447,28 +467,56 @@ impl Structure {
         index: &LineIndex,
         finds_opaque_blocks: bool,
     ) -> Vec<HiddenBlock> {
-        let mut blocks = Vec::new();
+        let mut blocks: Vec<HiddenBlock> = Vec::new();
         let mut next = 0usize;
         for leaf in &self.leaves {
             let mut line = next.max(leaf.first);
+            // The first line of the text at the end of the leaf, which is looked for only once.
+            let mut text_start = None;
+            let mut is_split_table = false;
             while line <= leaf.last {
                 next = line.saturating_add(1);
-                if let Some((block, is_isolated)) =
+                if is_split_table && !self.is_certainly_text(source, index, line, &['|', '{', '$'])
+                {
+                    return blocks;
+                }
+                if let Some(block) =
                     self.find_hidden_block(source, index, leaf, line, finds_opaque_blocks)
                 {
-                    if let HiddenKind::Text(_) = block.kind {
-                        // A block hidden in the same paragraph moves the start of the text.
-                        if blocks
-                            .last()
-                            .is_some_and(|previous: &HiddenBlock| previous.last >= block.first)
-                        {
-                            return blocks;
-                        }
+                    let mut is_text_after = |line: usize| {
+                        line >= *text_start
+                            .get_or_insert_with(|| self.find_text_start(source, index, leaf))
+                    };
+                    let is_isolated = match block.kind {
                         // The rest of the paragraph consists of table rows.
-                        next = leaf.last.saturating_add(1);
-                    } else {
-                        next = block.last.saturating_add(1);
-                    }
+                        HiddenKind::Text(_) => {
+                            // A block hidden in the same paragraph moves the start of the text.
+                            if blocks
+                                .last()
+                                .is_some_and(|previous| previous.last >= block.first)
+                            {
+                                return blocks;
+                            }
+                            next = leaf.last.saturating_add(1);
+                            leaf.kind == LeafKind::Paragraph
+                                && is_text_after(line.saturating_add(3))
+                        }
+                        HiddenKind::Code => {
+                            next = block.last.saturating_add(1);
+                            !is_split_table && is_text_after(next)
+                        }
+                        // The rows after the block are text or another table. Either way, the
+                        // blocks to hide among them are the same.
+                        HiddenKind::Opaque if leaf.kind == LeafKind::Table => {
+                            next = block.last.saturating_add(1);
+                            is_split_table = true;
+                            block.last <= leaf.last
+                        }
+                        HiddenKind::Opaque => {
+                            next = block.last.saturating_add(1);
+                            self.is_isolated(source, index, block.first, block.last)
+                        }
+                    };
                     blocks.push(block);
                     if !is_isolated {
                         return blocks;
@@ -476,12 +524,19 @@ impl Structure {
                 }
                 line = next;
             }
+            let after = leaf.last.saturating_add(1);
+            if is_split_table
+                && after < index.line_count()
+                && !is_blank_line(index.line(source, after))
+            {
+                // A block that ends a table does not always end a paragraph.
+                return blocks;
+            }
         }
         blocks
     }
 
-    /// Returns the block to hide that is found on `line` of `leaf`, and whether hiding it leaves the
-    /// structure of the lines after it unchanged.
+    /// Returns the block to hide that is found on `line` of `leaf`.
     fn find_hidden_block(
         &self,
         source: &str,
@@ -489,7 +544,7 @@ impl Structure {
         leaf: &Leaf,
         line: usize,
         finds_opaque_blocks: bool,
-    ) -> Option<(HiddenBlock, bool)> {
+    ) -> Option<HiddenBlock> {
         if leaf.kind == LeafKind::AtxHeading {
             return None;
         }
@@ -497,51 +552,58 @@ impl Structure {
             && line > leaf.first.saturating_add(1)
             && self.is_indented_code(index.line(source, line), line)
         {
-            let block = HiddenBlock {
+            return Some(HiddenBlock {
                 first: line,
                 last: line,
                 kind: HiddenKind::Code,
-            };
-            let is_isolated = self.is_text_after(source, index, line, leaf.last);
-            return Some((block, is_isolated));
+            });
         }
         if finds_opaque_blocks
             && let Some(last) = self.find_opaque_block_end(source, index, leaf, line)
         {
-            let block = HiddenBlock {
+            return Some(HiddenBlock {
                 first: line,
                 last,
                 kind: HiddenKind::Opaque,
-            };
-            return Some((block, self.is_isolated(source, index, line, last)));
+            });
         }
+        // The parser can read the delimiter row as the header of a table after the paragraph.
+        let after = leaf.last.saturating_add(1);
+        let is_before_table = self
+            .leaf_at(after)
+            .is_some_and(|next| next.kind == LeafKind::Table);
+        let limit = if is_before_table { after } else { leaf.last };
         if matches!(leaf.kind, LeafKind::Paragraph | LeafKind::SetextHeading)
             && line < leaf.last
-            && self.is_table_start(source, index, line.saturating_add(1), leaf.last)
+            && self.is_table_start(source, index, line.saturating_add(1), limit)
+            && !self.is_table_start(source, index, line, limit)
+            // An empty heading on a lazy line would end its container.
+            && !(leaf.first..=line).any(|line| self.is_lazy(line))
         {
-            let is_isolated = leaf.kind == LeafKind::Paragraph
-                && self.is_text_after(source, index, line.saturating_add(2), leaf.last);
             let mut text = leaf.clone();
             text.kind = LeafKind::Paragraph;
             text.last = line;
-            let block = HiddenBlock {
+            return Some(HiddenBlock {
                 first: leaf.first,
                 last: line,
                 kind: HiddenKind::Text(text),
-            };
-            return Some((block, is_isolated));
+            });
         }
         None
     }
 
-    /// Returns `true` when the lines after `line` up to `last` are paragraphs or table rows whichever
-    /// block is before them, except for indented code.
-    fn is_text_after(&self, source: &str, index: &LineIndex, line: usize, last: usize) -> bool {
-        (line.saturating_add(1)..=last).all(|line| {
-            self.is_indented_code(index.line(source, line), line)
-                || (self.is_certainly_text(source, index, line, &['|'])
-                    && !self.is_table_start(source, index, line, last))
-        })
+    /// Returns the first line from which on the lines of `leaf` are paragraphs or table rows
+    /// whichever block is before them, except for indented code.
+    fn find_text_start(&self, source: &str, index: &LineIndex, leaf: &Leaf) -> usize {
+        (leaf.first..=leaf.last)
+            .rev()
+            .take_while(|&line| {
+                self.is_indented_code(index.line(source, line), line)
+                    || (self.is_certainly_text(source, index, line, &['|'])
+                        && !self.is_table_start(source, index, line, leaf.last))
+            })
+            .last()
+            .unwrap_or_else(|| leaf.last.saturating_add(1))
     }
 
     /// Returns `true` when a table header is on `line` and its delimiter row on the next line.
@@ -814,12 +876,13 @@ impl Structure {
             .is_some_and(|structure| structure.is_verbatim(line))
     }
 
-    /// Returns `true` when a definition starts on `line` also for a renderer that reads math and
-    /// Liquid blocks as text.
+    /// Returns `true` when a definition starts on `line` in the same container also for a renderer
+    /// that reads math and Liquid blocks as text.
     pub(super) fn is_definition_as_text(&self, line: usize) -> bool {
-        self.as_text
-            .as_ref()
-            .is_none_or(|structure| structure.definition_at(line).is_some())
+        self.as_text.as_ref().is_none_or(|structure| {
+            structure.definition_at(line).is_some()
+                && structure.marker_lens.get(line) == self.marker_lens.get(line)
+        })
     }
 
     /// Labels for a renderer that reads math and Liquid blocks as text.
@@ -850,7 +913,12 @@ impl Structure {
 
     /// Returns `true` when `line` is indented further than the content of its container.
     pub(super) fn is_indented(&self, line: &str, line_number: usize) -> bool {
-        self.prefix_len(line, line_number) > self.marker_lens.get(line_number).copied().unwrap_or(0)
+        let prefix_len = self.prefix_len(line, line_number);
+        // A tab can reach over the end of the container indentation.
+        prefix_len > self.marker_lens.get(line_number).copied().unwrap_or(0)
+            || line
+                .get(..prefix_len)
+                .is_some_and(|prefix| prefix.contains('\t'))
     }
 
     /// Returns the block with inline content that contains `line`.
@@ -922,8 +990,7 @@ fn mask_lone_pipes(source: &str, index: &LineIndex) -> String {
             .is_some_and(|before| before.chars().all(|ch| " \t>".contains(ch)));
         let next = index.line(source, line.saturating_add(1));
         if is_lone_pipe
-            && !next.contains("|-")
-            && !next.contains("-|")
+            && !is_delimiter_row(next.trim_start_matches([' ', '\t', '>']))
             && let Some(offset) = text.find('|')
             && let Some(start) = index.line_start(line)
         {
@@ -937,34 +1004,18 @@ fn mask_lone_pipes(source: &str, index: &LineIndex) -> String {
 /// Returns `true` when GFM reads two lines without indentation as the header and the delimiter row
 /// of a table. One of them can lack a pipe when the table has one column.
 pub(super) fn is_table_head(header: &str, delimiter: &str) -> bool {
-    delimiter.contains(['|', ':'])
-        && delimiter.contains('-')
-        && delimiter.bytes().all(|b| b" \t|:-".contains(&b))
-        && count_gfm_cells(header) == count_gfm_cells(delimiter)
+    is_delimiter_row(delimiter) && count_gfm_cells(header) == count_gfm_cells(delimiter)
+}
+
+/// Returns `true` for a line that could be the delimiter row of a table, unless it is a thematic break
+/// or the underline of a heading.
+pub(super) fn is_delimiter_row(line: &str) -> bool {
+    line.contains(['|', ':']) && line.contains('-') && line.bytes().all(|b| b" \t|:-".contains(&b))
 }
 
 /// Counts the cells of a table row as GFM does: also a pipe inside a code span ends a cell.
 fn count_gfm_cells(row: &str) -> usize {
-    let row = row.trim_matches([' ', '\t']);
-    let mut pipes = Vec::new();
-    let mut is_escaped = false;
-    for (offset, byte) in row.bytes().enumerate() {
-        if byte == b'|' && !is_escaped {
-            pipes.push(offset);
-        }
-        is_escaped = byte == b'\\' && !is_escaped;
-    }
-    if pipes.is_empty() {
-        return 1;
-    }
-    let is_leading = pipes.first() == Some(&0);
-    let is_trailing = pipes.len() > 1 && pipes.last() == row.len().checked_sub(1).as_ref()
-        || !is_leading && pipes.last() == row.len().checked_sub(1).as_ref();
-    pipes
-        .len()
-        .saturating_add(1)
-        .saturating_sub(usize::from(is_leading))
-        .saturating_sub(usize::from(is_trailing))
+    split_cells(row, &find_gfm_pipes(row)).len()
 }
 
 /// Returns the last line of the `$$` math block whose opening fence starts at `start`.
