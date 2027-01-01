@@ -863,7 +863,12 @@ impl<'a> Document<'a> {
             end = cell.end;
         }
         out.push_str(row.get(end..).unwrap_or(""));
-        out
+        // A row that gets a separator for okfq would belong to the laid out table in the next run.
+        if has_separator(&out) == has_separator(row) {
+            out
+        } else {
+            row.to_owned()
+        }
     }
 
     /// Formats the cells of a table row, as [`split_row`] reads them for `columns`.
@@ -2370,7 +2375,7 @@ _d_
     }
 
     #[test]
-    fn reads_a_header_that_ends_with_a_backslash_the_same_way_in_every_run() {
+    fn reads_rows_that_the_parser_misreads_the_same_way_in_every_run() {
         for (input, expected) in [
             (
                 "a | C:\\\n--- | ---\n`a\\|b`  *c*\n",
@@ -2379,6 +2384,10 @@ _d_
             (
                 "a | C:\\\n--- | ---\n3. `x`  y\n",
                 "| a   | C:\\ |\n| --- | --- |\n3. `x` y\n",
+            ),
+            (
+                "| a | b | c |\n| - | - | - |\n5`  ``a|b``  ``a|b``  x\n",
+                "| a   | b   | c   |\n| --- | --- | --- |\n5`  ``a|b``  ``a|b``  x\n",
             ),
         ] {
             assert_eq!(assert_idempotent(input), expected);
