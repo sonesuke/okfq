@@ -607,7 +607,12 @@ impl Structure {
                 .line_start(line)?
                 .saturating_add(self.prefix_len(text, line))
         };
-        let limit = self.container_ends.get(line).copied()?;
+        let limit = if self.is_lazy(line) && self.marker_lens.get(line) == Some(&0) {
+            // A block on a line without any container marker lies outside the containers.
+            index.line_count().saturating_sub(1)
+        } else {
+            self.container_ends.get(line).copied()?
+        };
         find_math_end(self, source, index, line, start, limit).or_else(|| {
             (start < self.last_liquid_close)
                 .then(|| find_liquid_end(source, index, start, limit))

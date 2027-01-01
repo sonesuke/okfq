@@ -1999,6 +1999,13 @@ _d_
 - $$ *j*
 ";
         assert_eq!(assert_idempotent(input), expected);
+
+        // On a line without the marker, the block lies outside the quote and contains the fence.
+        let after_quote = "> q\n$$ m\n*x*\n~~~\n";
+        assert_eq!(
+            assert_idempotent(&format!("{after_quote}\n\n")),
+            after_quote
+        );
     }
 
     #[test]
