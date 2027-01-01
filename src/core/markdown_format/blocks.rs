@@ -5,6 +5,7 @@ use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
 use super::inline::{Labels, scan_liquid};
 use super::link::{normalize_label, parse_definition, parse_label, run_length};
+use super::print::Indentation;
 use super::rows::{find_gfm_pipes, split_cells};
 
 /// Byte-offset-to-line-number index for an LF-normalized document.
@@ -115,8 +116,8 @@ pub(super) struct Structure {
     in_block: Vec<bool>,
     /// Byte length of the container markers and the container indentation at the start of each line.
     marker_lens: Vec<usize>,
-    /// Lines on which a tab reaches over the end of the indentation of a container.
-    has_partial_tab: Vec<bool>,
+    /// Lines with spaces that belong to the prefix of a container and can also belong to its content.
+    shares_indentation: Vec<bool>,
     /// Paragraph continuation lines without the markers or the indentation of a container.
     lazy: Vec<bool>,
     /// Innermost container block of each line, as its last line.
@@ -209,7 +210,7 @@ impl Structure {
             in_block: vec![false; line_count],
             marker_lens: vec![0; line_count],
             lazy: vec![false; line_count],
-            has_partial_tab: vec![false; line_count],
+            shares_indentation: vec![false; line_count],
             container_ends: vec![line_count.saturating_sub(1); line_count],
             container_ids: vec![0; line_count],
             hard_breaks: vec![false; line_count],
@@ -454,7 +455,7 @@ impl Structure {
         });
         let end = self.marker_lens.get(line).copied().unwrap_or(0);
         if columns(text, end) > target {
-            mark_lines(&mut self.has_partial_tab, line, line);
+            mark_lines(&mut self.shares_indentation, line, line);
         }
     }
 
@@ -782,6 +783,7 @@ impl Structure {
                 };
                 let indentation = self.prefix_len(text, line).min(limit);
                 mark_lines(&mut self.in_container, line, line);
+                mark_lines(&mut self.shares_indentation, line, line);
                 if let Some(marker_len) = self.marker_lens.get_mut(line) {
                     *marker_len = indentation;
                 }
@@ -959,11 +961,16 @@ impl Structure {
             .saturating_sub(rest.trim_start_matches([' ', '\t']).len())
     }
 
-    /// Returns `true` when `line` is indented further than the content of its container.
-    pub(super) fn is_indented(&self, line: &str, line_number: usize) -> bool {
-        self.has_partial_tab.get(line_number) == Some(&true)
-            || self.prefix_len(line, line_number)
-                > self.marker_lens.get(line_number).copied().unwrap_or(0)
+    /// Returns how `line` is indented further than the content of its container.
+    pub(super) fn indentation(&self, line: &str, line_number: usize) -> Indentation {
+        let markers = self.marker_lens.get(line_number).copied().unwrap_or(0);
+        if self.prefix_len(line, line_number) > markers {
+            Indentation::Full
+        } else if self.shares_indentation.get(line_number) == Some(&true) {
+            Indentation::Shared
+        } else {
+            Indentation::None
+        }
     }
 
     /// Returns the block with inline content that contains `line`.

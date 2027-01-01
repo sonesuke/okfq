@@ -39,7 +39,7 @@ use blocks::{
 };
 use inline::{Labels, Syntax, parse_inline};
 use link::{Definition, normalize_label, parse_definition, print_definition, same_resource};
-use print::{InlineContext, PrintedLine, meaning, outer_events, print_inline};
+use print::{Indentation, InlineContext, PrintedLine, meaning, outer_events, print_inline};
 use rows::{find_gfm_pipes, has_separator, split_gfm_row, split_row};
 
 /// Minimum number of `-` characters emitted in any formatted GFM table delimiter cell.
@@ -282,7 +282,7 @@ struct InlineSource<'a> {
     labels_as_text: &'a Labels,
     context: InlineContext,
     /// Whether the source indents each line further than the block.
-    indented: &'a [bool],
+    indented: &'a [Indentation],
     /// Whether the lines are emitted with their indentation in any case, as part of a container
     /// prefix.
     keeps_indentation: bool,
@@ -328,7 +328,7 @@ impl InlineSource<'_> {
     fn format_once(&self, is_stable: &impl Fn(&str) -> bool) -> (Vec<PrintedLine>, bool) {
         let printed = self.print(&[]);
         let output = join_lines(&printed);
-        if output == self.text && !self.indented.contains(&true) {
+        if output == self.text && !self.has_indentation() {
             return (printed, true);
         }
         let expected = self.meanings(self.text);
@@ -385,12 +385,19 @@ impl InlineSource<'_> {
         .map(|(syntax, labels)| meaning(text, &parse_inline(text, labels, syntax)))
     }
 
-    fn indentation_of(&self, lines: &[PrintedLine]) -> Vec<bool> {
+    fn has_indentation(&self) -> bool {
+        self.indented
+            .iter()
+            .any(|&indentation| indentation != Indentation::None)
+    }
+
+    fn indentation_of(&self, lines: &[PrintedLine]) -> Vec<Indentation> {
         lines
             .iter()
             .map(|line| {
-                (line.keeps_indent || self.keeps_indentation)
-                    && self.indented.get(line.source_line) == Some(&true)
+                let is_kept = line.keeps_indent || self.keeps_indentation;
+                let indentation = self.indented.get(line.source_line).copied();
+                indentation.filter(|_| is_kept).unwrap_or_default()
             })
             .collect()
     }
@@ -401,7 +408,14 @@ impl InlineSource<'_> {
         let texts: Vec<String> = lines
             .iter()
             .zip(indented)
-            .map(|(line, indented)| format!("{}{}", if indented { "    " } else { "" }, line.text))
+            .map(|(line, indented)| {
+                let indentation = if indented == Indentation::Full {
+                    "    "
+                } else {
+                    ""
+                };
+                format!("{indentation}{}", line.text)
+            })
             .collect();
         texts.join("\n")
     }
@@ -473,7 +487,7 @@ struct Content<'a> {
     /// Indentation of each line, which is emitted only inside constructs copied as written.
     indents: Vec<&'a str>,
     /// Whether each line after the first is indented further than the content of its container.
-    indented: Vec<bool>,
+    indented: Vec<Indentation>,
 }
 
 impl Content<'_> {
@@ -572,19 +586,15 @@ impl<'a> Document<'a> {
                 content.text.push('\n');
             }
             content.text.push_str(text_start);
-            let is_indented = self.structure.is_indented(line, line_number);
-            content.indented.push(line_number > first && is_indented);
+            content.indented.push(if line_number > first {
+                self.structure.indentation(line, line_number)
+            } else {
+                Indentation::None
+            });
             // Text after a definition or after a table inside a paragraph can start with an
             // indented line that would become another block or a row without its indentation.
-            let keeps_indent = line_number == first
-                && self.structure.is_indented_code(line, line_number)
-                && (start.is_none()
-                    || first < last
-                        && self
-                            .lines
-                            .get(first.saturating_add(1))
-                            .is_some_and(|next| is_delimiter_row(next))
-                    || !is_single_block(trim_end_md_spaces(text_start), LeafKind::Paragraph));
+            let keeps_indent =
+                line_number == first && self.structure.is_indented_code(line, line_number);
             let prefix = if keeps_indent { before } else { prefix };
             content.prefixes.push(prefix);
             content.indents.push(indent);
@@ -751,18 +761,16 @@ impl<'a> Document<'a> {
             next_line.get(self.structure.prefix_len(next_line, next)..),
             Some(next_line.trim_start_matches([' ', '\t', '>'])),
         ];
-        // An indented line is no header.
-        let ends_indented = content.indented.last() == Some(&true);
-        let becomes_header = |output: &str| {
-            let last_line = |text: &str| text.rsplit('\n').next().unwrap_or("").to_owned();
-            let (header, source_header) = (last_line(output), last_line(source.text));
-            next_contents.iter().flatten().any(|delimiter| {
-                is_table_head(&header, delimiter)
-                    && (ends_indented || !is_table_head(&source_header, delimiter))
-            })
+        let is_header = |text: &str| {
+            let header = text.rsplit('\n').next().unwrap_or("");
+            next_contents
+                .iter()
+                .flatten()
+                .any(|delimiter| is_table_head(header, delimiter))
         };
+        let keeps_lines = has_table || is_header(source.text);
         let mut printed = source.format(&|output| match leaf.kind {
-            _ if has_table || becomes_header(output) => false,
+            _ if keeps_lines || is_header(output) => false,
             LeafKind::SetextHeading => {
                 is_single_block(&format!("{output}\n==="), LeafKind::SetextHeading)
             }
@@ -2026,6 +2034,10 @@ Title | Subtitle
             ("> a `\n> b\n> ` c\n", "> a `b` c\n"),
             ("> a `\n>  b\n> ` c\n", "> a `\n>  b\n> ` c\n"),
             ("- a `\n  b\n  ` c\n", "- a `b` c\n"),
+            (
+                "- >\n[a]: /u\nb `\n  c ` d\n",
+                "- >\n[a]: /u\nb `\n  c ` d\n",
+            ),
         ] {
             assert_eq!(assert_idempotent(input), expected);
         }
@@ -2169,6 +2181,8 @@ _d_
             "[a]: /u \"x\n\\> y\"\n\n[a]\n",
             "[a]: /u \"x\n\\- y\"\n\n[a]\n",
             "[a]: /u \"x\n1\\. y\"\n\n[a]\n",
+            // Without its indentation, the text after the definition would become another block.
+            "[a]: /u\n    ---\n    text\n",
             // For a renderer without Liquid tags, the definition is text of the paragraph.
             "{{ a }}\n[a]: /u   'b'\n",
         ] {
@@ -2317,6 +2331,7 @@ _d_
             "> p | q\n> 2) c\n> - | -\n",
             "--- | ---\n+\n- | -\n",
             "a | b\n\tc\n  | - |\n",
+            "| a | b |\n2. x\n| - |\n| --- |\nc\n",
         ] {
             assert_eq!(assert_idempotent(unchanged), unchanged);
         }

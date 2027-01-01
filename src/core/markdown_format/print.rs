@@ -17,6 +17,17 @@ pub(super) enum InlineContext {
     TableCell,
 }
 
+/// Spaces and tabs at the start of a source line after the prefix of its container.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Indentation {
+    #[default]
+    None,
+    /// Spaces that are also a part of the prefix: a tab reaches over the end of the prefix, or the
+    /// container can have ended before the line.
+    Shared,
+    Full,
+}
+
 /// One printed line.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct PrintedLine {
@@ -45,7 +56,7 @@ pub(super) fn print_inline(
     text: &str,
     events: &[InlineEvent],
     context: InlineContext,
-    indented: &[bool],
+    indented: &[Indentation],
     kept: &[bool],
 ) -> Vec<PrintedLine> {
     let printer = Printer {
@@ -121,7 +132,7 @@ struct Printer<'a> {
     kept: &'a [bool],
     partners: Vec<usize>,
     context: InlineContext,
-    indented: &'a [bool],
+    indented: &'a [Indentation],
     is_verbatim_text: bool,
     /// Offsets of the line endings in `text`.
     line_ends: Vec<usize>,
@@ -274,10 +285,10 @@ impl<'a> Printer<'a> {
         });
     }
 
-    /// Returns `true` when the source indents the line that contains `offset`.
-    fn is_line_indented(&self, offset: usize) -> bool {
+    /// Returns the indentation of the source line that contains `offset`.
+    fn indentation_at(&self, offset: usize) -> Indentation {
         let line = self.line_ends.partition_point(|&end| end < offset);
-        self.indented.get(line) == Some(&true)
+        self.indented.get(line).copied().unwrap_or_default()
     }
 
     /// Copies a source range, including the indentation of its continuation lines.
@@ -428,7 +439,7 @@ impl<'a> Printer<'a> {
                 }
                 TokenKind::Word(_) => {
                     if is_setext_underline(token.text)
-                        && self.is_line_indented(start + token.offset)
+                        && self.indentation_at(start + token.offset) == Indentation::Full
                         && previous.is_some_and(Token::is_newline)
                         && next.is_none_or(Token::is_newline)
                     {
@@ -466,8 +477,9 @@ impl<'a> Printer<'a> {
             && raw.contains(|ch| !is_edge(ch));
         // The indentation of a line belongs to the code. Where it would become an edge of the code,
         // the padding stays, so that the edge does not move.
-        let is_edge_indented = (raw.starts_with('\n') && self.is_line_indented(content.start + 1))
-            || (raw.ends_with('\n') && self.is_line_indented(content.end));
+        let is_edge_indented = (raw.starts_with('\n')
+            && self.indentation_at(content.start + 1) != Indentation::None)
+            || (raw.ends_with('\n') && self.indentation_at(content.end) != Indentation::None);
         if is_padded && is_edge_indented {
             self.push_source(range, LineEnding::Exact);
             return;
