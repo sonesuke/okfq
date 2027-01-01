@@ -31,7 +31,10 @@ use core::iter::repeat_n;
 
 use unicode_width::UnicodeWidthStr;
 
-use blocks::{AtxHeading, Leaf, LeafKind, LineIndex, Structure, is_blank_line, parse_atx_heading};
+use blocks::{
+    AtxHeading, Leaf, LeafKind, LineIndex, Structure, is_blank_line, is_table_head,
+    parse_atx_heading,
+};
 use inline::{Labels, Syntax, parse_inline};
 use link::{Definition, normalize_label, parse_definition, print_definition, same_resource};
 use print::{InlineContext, PrintedLine, meaning, outer_events, print_inline};
@@ -412,6 +415,10 @@ fn is_single_block(text: &str, kind: LeafKind) -> bool {
             && leaf.last == last
             && leaf.start == 0
             && !structure.is_in_container(0)
+            && !lines
+                .iter()
+                .zip(lines.iter().skip(1))
+                .any(|(header, delimiter)| is_table_head(header, delimiter))
             && (0..=last)
                 .all(|line| !structure.is_opaque(line) && document.try_format_table(line).is_none())
     })
@@ -2070,6 +2077,13 @@ _d_
                 "a | b\n--- | ---\n|\nc | d\n2) *b*\n",
                 "| a   | b   |\n| --- | --- |\n|     |     |\n| c   | d   |\n2) _b_\n",
             ),
+            // Without its indentation, the second line would be a delimiter row.
+            ("x\n    -|\n", "x\n    -|\n"),
+            // The list ends before the definition, which starts a new paragraph at the top level.
+            (
+                "1.\n\n   [a]: /u\n   c  \n     - *d*\n",
+                "1.\n\n   [a]: /u\nc  \n     - _d_\n",
+            ),
             // The text after a table inside a paragraph does not become a row.
             (
                 "| `a|b` |\n| --- |\n    c | d\n",
@@ -2120,6 +2134,8 @@ _d_
             ),
             ("- {{ a }}   \n  *b*\n", "- {{ a }}  \n  _b_\n"),
             ("x {{ a   \n  b }} *c*\n", "x {{ a  \n  b }} _c_\n"),
+            // The last line belongs to the list item, because the Liquid line continues its text.
+            ("- a\n{{ b }}\n\n   c  *d*\n", "- a\n{{ b }}\n\n   c  *d*\n"),
             // The code span reaches over the Liquid line.
             ("a ` *b*\n{{ c }}\nd ` *e*\n", "a ` *b*\n{{ c }}\nd ` *e*\n"),
         ] {
@@ -2145,6 +2161,116 @@ _d_
             ("*a* ![b `c]` d](e) __f__\n", "_a_ ![b `c]` d](e) **f**\n"),
         ] {
             assert_eq!(assert_idempotent(input), expected);
+        }
+    }
+
+    /// Describes what a body renders, without the spelling of its text. Comparing the input with the
+    /// output of the formatter shows content that moved into another block or was lost.
+    fn rendered_events(body: &str) -> Vec<String> {
+        use pulldown_cmark::{Event, Options, Parser};
+        let mut events: Vec<String> = Vec::new();
+        let options = Options::ENABLE_TABLES | Options::ENABLE_FOOTNOTES;
+        for event in Parser::new_ext(body, options) {
+            let text = match &event {
+                Event::Text(text) => Some(text.as_ref()),
+                Event::SoftBreak => Some(" "),
+                _ => None,
+            };
+            match (text, events.last_mut()) {
+                (Some(text), Some(last)) if last.starts_with("text ") => last.push_str(text),
+                (Some(text), _) => events.push(format!("text {text}")),
+                (None, _) => events.push(format!("{event:?}")),
+            }
+        }
+        events
+            .iter()
+            .map(|event| event.split_whitespace().collect::<Vec<_>>().join(" "))
+            .filter(|event| event != "text")
+            .collect()
+    }
+
+    /// Every kind of block directly before and after every kind of table, at the top level and in
+    /// every kind of container: the blocks stay the same, and a second run changes nothing.
+    #[test]
+    fn keeps_every_block_next_to_a_table_in_every_container() {
+        let tables = [
+            "| a | b |\n| - | - |\n| 1 | *2*  x |",
+            "| a | b |\n| - | - |",
+            "| `a\\|b` | c |\n| :- | -: |\n| 1 | 2 | 3 |\n| 4 |",
+        ];
+        let blocks = [
+            "",
+            "text  *t*",
+            "text  \nmore  ",
+            "text | t",
+            "| x | y |",
+            "> q  *q*",
+            "> q | r",
+            "> | c | d |\n> | - | - |\n> | 3 | 4 |",
+            "> > q",
+            "- i  *i*",
+            "- i | j",
+            "1. o",
+            "2. o",
+            "2) o | p",
+            "- [ ] t",
+            "# h  *h*",
+            "# h | i",
+            "s\n===",
+            "***",
+            "    c  | d",
+            "\tc  | d",
+            "```\n| c | d |\n```",
+            "~~~\nc",
+            "<div>\n| c | d |",
+            "<!-- c | d -->",
+            "[r]: /u  't'",
+            "[r]: /u ''",
+            "\"q\"",
+            "[^1]: n  *n*",
+            "[^1]: n | m",
+            "{{ l }}  ",
+            "{% l %} | m",
+            "$$\na  *b*\n$$",
+            "text\n\n| x | y |\n| - | - |",
+        ];
+        let containers: [(&str, &str); 6] = [
+            ("", ""),
+            ("> ", "> "),
+            ("- ", "  "),
+            ("1. ", "   "),
+            ("- > ", "  > "),
+            ("[^2]: ", "    "),
+        ];
+        for table in tables {
+            for before in blocks {
+                for after in blocks {
+                    for (first, rest) in containers {
+                        // Blocks on both sides are combined at the top level and in a quote only.
+                        let is_deep = !matches!(first, "" | "> ");
+                        if is_deep && !before.is_empty() && !after.is_empty() {
+                            continue;
+                        }
+                        let content = [before, table, after].join("\n");
+                        // The first line of the container is a paragraph of its own.
+                        let lines: Vec<String> = ["p", "", content.as_str(), ""]
+                            .join("\n")
+                            .split('\n')
+                            .enumerate()
+                            .map(|(index, line)| {
+                                format!("{}{line}", if index == 0 { first } else { rest })
+                            })
+                            .collect();
+                        let input = lines.join("\n");
+                        let output = assert_idempotent(&input);
+                        assert_eq!(
+                            rendered_events(&output),
+                            rendered_events(&input),
+                            "input:\n{input}\noutput:\n{output}"
+                        );
+                    }
+                }
+            }
         }
     }
 }

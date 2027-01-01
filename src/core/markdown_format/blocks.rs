@@ -235,7 +235,15 @@ impl Structure {
             }
 
             let first = index.line_of(range.start);
-            let last = index.line_of(range.end.saturating_sub(1).max(range.start));
+            let mut last = index.line_of(range.end.saturating_sub(1).max(range.start));
+            // The range of a list can end inside the indentation of the line after it.
+            let last_start = index.line_start(last).unwrap_or(0);
+            if last > first
+                && range.end < last_start.saturating_add(index.line(source, last).len())
+                && source.get(last_start..range.end).is_some_and(is_blank_line)
+            {
+                last = last.saturating_sub(1);
+            }
             let mut leaf = |kind, last| Leaf {
                 kind,
                 first,
@@ -550,11 +558,8 @@ impl Structure {
             let text = index.line(source, line);
             text.get(self.prefix_len(text, line)..).unwrap_or("")
         };
-        let delimiter = content(next);
-        delimiter.contains('|')
-            && delimiter.contains('-')
-            && delimiter.bytes().all(|b| b" \t|:-".contains(&b))
-            && count_gfm_cells(content(line)) == count_gfm_cells(delimiter)
+        // The Markdown parser needs a pipe in both rows.
+        content(line).contains('|') && is_table_head(content(line), content(next))
     }
 
     /// Returns `true` for a line that continues a paragraph and would also start one: it starts with
@@ -771,16 +776,21 @@ impl Structure {
     /// `first..=last` of a block with inline content as a part of one block of that kind.
     pub(super) fn is_same_as_text(&self, kind: LeafKind, first: usize, last: usize) -> bool {
         self.as_text.as_ref().is_none_or(|structure| {
-            structure.leaf_at(first).is_some_and(|leaf| {
-                let is_text = |kind| matches!(kind, LeafKind::Paragraph | LeafKind::SetextHeading);
-                match kind {
-                    LeafKind::Table => leaf.kind == kind && leaf.first == first,
-                    LeafKind::AtxHeading => leaf.kind == kind,
-                    LeafKind::Paragraph | LeafKind::SetextHeading => {
-                        is_text(leaf.kind) && last <= leaf.last
+            // The reference ends a container before a math or Liquid block without its marker.
+            let is_same_container = (first..=last)
+                .all(|line| structure.marker_lens.get(line) == self.marker_lens.get(line));
+            is_same_container
+                && structure.leaf_at(first).is_some_and(|leaf| {
+                    let is_text =
+                        |kind| matches!(kind, LeafKind::Paragraph | LeafKind::SetextHeading);
+                    match kind {
+                        LeafKind::Table => leaf.kind == kind && leaf.first == first,
+                        LeafKind::AtxHeading => leaf.kind == kind,
+                        LeafKind::Paragraph | LeafKind::SetextHeading => {
+                            is_text(leaf.kind) && last <= leaf.last
+                        }
                     }
-                }
-            })
+                })
         })
     }
 
@@ -924,8 +934,16 @@ fn mask_lone_pipes(source: &str, index: &LineIndex) -> String {
     masked
 }
 
-/// Counts the cells of a table row as GFM does: also a pipe inside a code span ends a cell. Returns
-/// zero for a line without a pipe.
+/// Returns `true` when GFM reads two lines without indentation as the header and the delimiter row
+/// of a table. One of them can lack a pipe when the table has one column.
+pub(super) fn is_table_head(header: &str, delimiter: &str) -> bool {
+    delimiter.contains(['|', ':'])
+        && delimiter.contains('-')
+        && delimiter.bytes().all(|b| b" \t|:-".contains(&b))
+        && count_gfm_cells(header) == count_gfm_cells(delimiter)
+}
+
+/// Counts the cells of a table row as GFM does: also a pipe inside a code span ends a cell.
 fn count_gfm_cells(row: &str) -> usize {
     let row = row.trim_matches([' ', '\t']);
     let mut pipes = Vec::new();
@@ -937,7 +955,7 @@ fn count_gfm_cells(row: &str) -> usize {
         is_escaped = byte == b'\\' && !is_escaped;
     }
     if pipes.is_empty() {
-        return 0;
+        return 1;
     }
     let is_leading = pipes.first() == Some(&0);
     let is_trailing = pipes.len() > 1 && pipes.last() == row.len().checked_sub(1).as_ref()
