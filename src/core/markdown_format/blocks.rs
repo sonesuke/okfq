@@ -6,7 +6,7 @@ use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use super::inline::{Labels, scan_liquid};
 use super::link::{normalize_label, parse_definition, parse_label, run_length};
 use super::print::Indentation;
-use super::rows::{find_gfm_pipes, split_cells};
+use super::rows::{find_gfm_pipes, split_cells, split_row};
 
 /// Byte-offset-to-line-number index for an LF-normalized document.
 #[derive(Debug)]
@@ -160,7 +160,7 @@ impl Structure {
     fn analyze_with(source: &str, index: &LineIndex, finds_opaque_blocks: bool) -> Self {
         // An empty heading on each line of a hidden block ends the block before it, starts a new
         // one after it, and does not move the rest of the body.
-        let mut masked = mask_lone_pipes(source, index);
+        let mut masked = mask_table_lines(source, index);
         let mut structure = Self::parse(&masked, index);
         // A hidden line has no hard line break, so the breaks of every round are collected.
         let mut hard_breaks = structure.hard_breaks.clone();
@@ -352,8 +352,8 @@ impl Structure {
         structure
     }
 
-    /// Reads each table of the parser as a paragraph whose header and delimiter row have different
-    /// numbers of cells for GFM. The parser does not see that the pipe in `\\\\|` ends a cell.
+    /// Reads each table of the parser as a paragraph whose header and delimiter row do not match for
+    /// [`is_table_head`]. The parser does not see that the pipe in `\\\\|` ends a cell.
     fn correct_tables(&mut self, source: &str, index: &LineIndex) {
         for leaf_index in 0..self.leaves.len() {
             let is_wrong = self.leaves.get(leaf_index).is_some_and(|leaf| {
@@ -1014,20 +1014,36 @@ fn advance(column: usize, text: &str) -> usize {
     })
 }
 
-/// Replaces the pipe of each line that holds only one pipe. GFM reads such a line as an empty table row, but the Markdown parser ends the table there. With a letter,
-/// the line is a row in a table and text elsewhere.
-fn mask_lone_pipes(source: &str, index: &LineIndex) -> String {
-    let mut masked = source.to_owned();
-    for line in 1..index.line_count() {
+/// Replaces a character with a letter on lines that the Markdown parser reads differently:
+///
+/// - the pipe of a line that holds only one pipe, which is an empty row for GFM,
+/// - the backslash at the end of a header row, which escapes nothing,
+/// - the last pipe of a delimiter row such as `- | -` that starts a list item.
+fn mask_table_lines(source: &str, index: &LineIndex) -> String {
+    let content = |line: usize| {
         let text = index.line(source, line);
-        let is_lone_pipe = text
+        text.trim_start_matches([' ', '\t', '>'])
             .trim_end_matches([' ', '\t'])
-            .strip_suffix('|')
-            .is_some_and(|before| before.chars().all(|ch| " \t>".contains(ch)));
-        let next = index.line(source, line.saturating_add(1));
-        if is_lone_pipe
-            && !is_delimiter_row(next.trim_start_matches([' ', '\t', '>']))
-            && let Some(offset) = text.find('|')
+    };
+    let mut masked = source.to_owned();
+    for line in 0..index.line_count() {
+        let text = content(line);
+        let next = content(line.saturating_add(1));
+        let previous = line.checked_sub(1).map_or("", content);
+        let is_row = line > 0 && text == "|" && !is_delimiter_row(next);
+        let is_header = text.ends_with('\\') && is_table_head(text, next);
+        let is_list_item = text.starts_with("- ")
+            && is_delimiter_row(text)
+            && count_gfm_cells(previous) == count_gfm_cells(text)
+            && !is_table_head(previous, text);
+        let offset = if is_row || is_list_item {
+            index.line(source, line).rfind('|')
+        } else if is_header {
+            index.line(source, line).rfind('\\')
+        } else {
+            None
+        };
+        if let Some(offset) = offset
             && let Some(start) = index.line_start(line)
         {
             let start = start.saturating_add(offset);
@@ -1039,8 +1055,14 @@ fn mask_lone_pipes(source: &str, index: &LineIndex) -> String {
 
 /// Returns `true` when GFM reads two lines without indentation as the header and the delimiter row
 /// of a table. One of them can lack a pipe when the table has one column.
+///
+/// A delimiter row such as `- | -` starts a list item for GFM. It makes a table only for okfq, so the
+/// cells that okfq reads in the header have to match too.
 pub(super) fn is_table_head(header: &str, delimiter: &str) -> bool {
-    is_delimiter_row(delimiter) && count_gfm_cells(header) == count_gfm_cells(delimiter)
+    let columns = count_gfm_cells(delimiter);
+    is_delimiter_row(delimiter)
+        && count_gfm_cells(header) == columns
+        && (!delimiter.starts_with("- ") || split_row(header, None).0.len() == columns)
 }
 
 /// Returns `true` for a line that could be the delimiter row of a table, unless it is a thematic break

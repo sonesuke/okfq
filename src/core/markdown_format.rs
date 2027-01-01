@@ -2370,6 +2370,29 @@ _d_
     }
 
     #[test]
+    fn reads_a_header_that_ends_with_a_backslash_the_same_way_in_every_run() {
+        for (input, expected) in [
+            (
+                "a | C:\\\n--- | ---\n`a\\|b`  *c*\n",
+                "| a   | C:\\ |\n| --- | --- |\n`a\\|b` _c_\n",
+            ),
+            (
+                "a | C:\\\n--- | ---\n3. `x`  y\n",
+                "| a   | C:\\ |\n| --- | --- |\n3. `x` y\n",
+            ),
+        ] {
+            assert_eq!(assert_idempotent(input), expected);
+        }
+        // The cells that okfq reads do not match, so the delimiter row stays a list item.
+        for list in [
+            "the | don`t | `a`\n- | - | -\n",
+            "the | don`t | `a`\n- | - | -\n| `a` b | `x` c |\n",
+        ] {
+            assert_eq!(assert_idempotent(list), list);
+        }
+    }
+
+    #[test]
     fn finds_no_table_where_the_only_pipe_of_the_header_is_inside_a_code_span() {
         for unchanged in [
             "Use `a|b`\n| --- |\n| x |\n",
