@@ -399,16 +399,22 @@ impl Structure {
 
     /// Consumes the marker of a list item, and its indentation on the lines after it.
     fn enter_item(&mut self, source: &str, index: &LineIndex, first: usize, last: usize) {
+        let text = index.line(source, first);
+        let start = self.marker_lens.get(first).copied().unwrap_or(0);
+        // Tab stops count from the start of the line.
+        let width_of = |rest: &str| {
+            let end = text.len().saturating_sub(rest.len());
+            columns(text, end).saturating_sub(columns(text, start))
+        };
         let mut width = 0;
         self.consume(source, index, first, |rest| {
             let marker = rest.trim_start_matches([' ', '\t']);
             let after_digits = marker.trim_start_matches(|ch: char| ch.is_ascii_digit());
             let after_marker = after_digits.strip_prefix(['-', '+', '*', '.', ')'])?;
-            let marker_width = columns(rest, rest.len() - after_marker.len());
-            let text = after_marker.trim_start_matches([' ', '\t']);
-            let text_width = columns(rest, rest.len() - text.len());
+            let marker_width = width_of(after_marker);
+            let content = after_marker.trim_start_matches([' ', '\t']);
             // More than four columns belong to indented code, and an empty item needs one column.
-            if text.is_empty() || text_width > marker_width + 4 {
+            if content.is_empty() || width_of(content) > marker_width + 4 {
                 width = marker_width + 1;
                 return Some(
                     after_marker
@@ -416,8 +422,8 @@ impl Structure {
                         .unwrap_or(after_marker),
                 );
             }
-            width = text_width;
-            Some(text)
+            width = width_of(content);
+            Some(content)
         });
         for line in first.saturating_add(1)..=last {
             self.consume_indentation(source, index, line, width);
@@ -439,9 +445,15 @@ impl Structure {
     fn consume_indentation(&mut self, source: &str, index: &LineIndex, line: usize, width: usize) {
         let text = index.line(source, line);
         let start = self.marker_lens.get(line).copied().unwrap_or(0);
-        self.consume(source, index, line, |rest| strip_columns(rest, width));
+        let target = columns(text, start).saturating_add(width);
+        self.consume(source, index, line, |rest| {
+            let len =
+                (0..=rest.len()).find(|&len| columns(text, start.saturating_add(len)) >= target)?;
+            let (indentation, rest) = rest.split_at_checked(len)?;
+            is_blank_line(indentation).then_some(rest)
+        });
         let end = self.marker_lens.get(line).copied().unwrap_or(0);
-        if columns(text, end) > columns(text, start).saturating_add(width) {
+        if columns(text, end) > target {
             mark_lines(&mut self.has_partial_tab, line, line);
         }
     }
@@ -1002,13 +1014,6 @@ fn columns(line: &str, len: usize) -> usize {
         b'\t' => column - column % 4 + 4,
         _ => column + 1,
     })
-}
-
-/// Removes `width` columns of spaces and tabs, or returns `None` when the text starts earlier.
-fn strip_columns(line: &str, width: usize) -> Option<&str> {
-    let len = (0..=line.len()).find(|&len| columns(line, len) >= width)?;
-    let (indentation, rest) = line.split_at_checked(len)?;
-    is_blank_line(indentation).then_some(rest)
 }
 
 /// Replaces the pipe of each line that holds only one pipe. GFM reads such a line as an empty table row, but the Markdown parser ends the table there. With a letter,

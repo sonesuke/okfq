@@ -1988,6 +1988,11 @@ Title | Subtitle
             ),
             ("+ \\*a*  b\n", "+ \\*a* b\n"),
             ("- [ ]   *a*\n", "- [ ] _a_\n"),
+            // The tab stop after the quote marker makes the first line of the item code.
+            (
+                "> - \tcode\n>   > *a*\n>   > *b*\n",
+                "> - \tcode\n>   > _a_\n>   > _b_\n",
+            ),
             (
                 "1.  > *a*\n    > *b*\n    lazy  *c*\n",
                 "1.  > _a_\n    > _b_\n    lazy _c_\n",
