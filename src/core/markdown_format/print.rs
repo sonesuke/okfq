@@ -39,16 +39,19 @@ enum LineEnding {
 }
 
 /// Prints `events`, which were parsed from `text`. `indented` tells for each line of `text` whether
-/// the source indents it.
+/// the source indents it. The constructs whose event `kept` marks keep their source spelling, and
+/// only the trailing spaces of their lines are normalized.
 pub(super) fn print_inline(
     text: &str,
     events: &[InlineEvent],
     context: InlineContext,
     indented: &[bool],
+    kept: &[bool],
 ) -> Vec<PrintedLine> {
     let printer = Printer {
         text,
         events,
+        kept,
         partners: match_spans(events),
         context,
         indented,
@@ -59,14 +62,26 @@ pub(super) fn print_inline(
     printer.print()
 }
 
+/// Returns the indexes of the events that lie outside every span.
+pub(super) fn outer_events(events: &[InlineEvent]) -> Vec<usize> {
+    let partners = match_spans(events);
+    let mut outer = Vec::new();
+    let mut index = 0;
+    while index < events.len() {
+        outer.push(index);
+        index = partners.get(index).map_or(index, |&end| end.max(index)) + 1;
+    }
+    outer
+}
+
 /// Returns the index of the other end of each span, for the indexes of `Start` and `End` events.
 fn match_spans(events: &[InlineEvent]) -> Vec<usize> {
     let mut partners: Vec<usize> = (0..events.len()).collect();
     let mut open = Vec::new();
     for (index, event) in events.iter().enumerate() {
         match event {
-            InlineEvent::Start(_) => open.push(index),
-            InlineEvent::End => {
+            InlineEvent::Start(..) => open.push(index),
+            InlineEvent::End(_) => {
                 let start = open.pop().unwrap_or(index);
                 for (slot, partner) in [(start, index), (index, start)] {
                     if let Some(slot) = partners.get_mut(slot) {
@@ -103,6 +118,7 @@ fn slice<'a>(text: &'a str, range: &Range<usize>) -> &'a str {
 struct Printer<'a> {
     text: &'a str,
     events: &'a [InlineEvent],
+    kept: &'a [bool],
     partners: Vec<usize>,
     context: InlineContext,
     indented: &'a [bool],
@@ -150,6 +166,13 @@ impl<'a> Printer<'a> {
             if index < skipped {
                 continue;
             }
+            if frames.is_empty() && self.kept.get(index) == Some(&true) {
+                skipped = self.partner(index) + 1;
+                for event in events.iter().take(skipped).skip(index) {
+                    self.print_kept(event);
+                }
+                continue;
+            }
             match event {
                 InlineEvent::Text(range) => self.print_text(index, range, &frames),
                 InlineEvent::Break(range) => {
@@ -170,7 +193,7 @@ impl<'a> Printer<'a> {
                     self.push_source(range, ending);
                 }
                 InlineEvent::Image { alt, target, .. } => self.print_image(alt, target),
-                InlineEvent::Start(span) => {
+                InlineEvent::Start(span, _) => {
                     if let Span::Link {
                         text,
                         target: Target::Reference(Reference::Collapsed | Reference::Shortcut),
@@ -186,7 +209,7 @@ impl<'a> Printer<'a> {
                     let close = self.print_start(index, span, &frames);
                     frames.push(Frame::new(span, index, close, frames.last()));
                 }
-                InlineEvent::End => {
+                InlineEvent::End(_) => {
                     if let Some(frame) = frames.pop() {
                         self.print_end(&frame);
                     }
@@ -194,6 +217,40 @@ impl<'a> Printer<'a> {
             }
         }
         self.lines
+    }
+
+    /// Prints an event as the source spells it: no trailing spaces in text, two in a hard line
+    /// break, and any other construct unchanged.
+    fn print_kept(&mut self, event: &InlineEvent) {
+        let range = event.range();
+        let InlineEvent::Text(_) = event else {
+            let source = slice(self.text, range);
+            if let InlineEvent::Break(_) = event {
+                self.push(if source.starts_with('\\') { "\\" } else { "  " });
+                self.push_line_ending(range.end - 1, LineEnding::Exact, true);
+            } else {
+                self.push_source(range, LineEnding::Exact);
+            }
+            return;
+        };
+        let mut offset = range.start;
+        for (index, part) in slice(self.text, range).split('\n').enumerate() {
+            if index > 0 {
+                // Without the space after it, a backslash would become a hard line break.
+                let ends_with_backslash = self.lines.last().is_some_and(|line| {
+                    let text = line.text.trim_end_matches([' ', '\t']);
+                    !(text.len() - text.trim_end_matches('\\').len()).is_multiple_of(2)
+                });
+                let ending = if ends_with_backslash {
+                    LineEnding::Exact
+                } else {
+                    LineEnding::Trimmed
+                };
+                self.push_line_ending(offset - 1, ending, true);
+            }
+            self.push(part);
+            offset += part.len() + 1;
+        }
     }
 
     fn push(&mut self, text: &str) {
@@ -228,7 +285,19 @@ impl<'a> Printer<'a> {
         let mut offset = range.start;
         for (index, part) in slice(self.text, range).split('\n').enumerate() {
             if index > 0 {
+                let is_break = self.lines.last().is_some_and(|line| {
+                    let text = line.text.trim_end_matches([' ', '\t']);
+                    let space = line.text.get(text.len()..).unwrap_or("");
+                    space.len() >= 2 && !space.contains('\t')
+                });
                 self.push_line_ending(offset - 1, ending, true);
+                // A renderer that does not know the construct reads a hard line break here.
+                if is_break
+                    && ending == LineEnding::Trimmed
+                    && let Some(line) = self.lines.iter_mut().rev().nth(1)
+                {
+                    line.text.push_str("  ");
+                }
             }
             self.push(part);
             offset += part.len() + 1;
@@ -330,7 +399,7 @@ impl<'a> Printer<'a> {
             .is_some_and(|frame| matches!(frame.span, Span::Emphasis { .. } | Span::Strong))
             && matches!(
                 index.checked_sub(1).and_then(|i| self.events.get(i)),
-                Some(InlineEvent::Start(_))
+                Some(InlineEvent::Start(..))
             );
 
         let tokens = split_words(raw);
@@ -761,7 +830,7 @@ pub(super) fn meaning(text: &str, events: &[InlineEvent]) -> String {
                 let alt = collapse_whitespace(alt);
                 out.push_str(&format!("\u{1}image {alt}\u{1}{target}\u{2}"));
             }
-            InlineEvent::Start(span) => {
+            InlineEvent::Start(span, _) => {
                 let (name, target) = match span {
                     Span::Emphasis { .. } => ("em", String::new()),
                     Span::Strong => ("strong", String::new()),
@@ -774,7 +843,7 @@ pub(super) fn meaning(text: &str, events: &[InlineEvent]) -> String {
                 targets.push(target);
                 out.push_str(&format!("\u{1}{name}\u{2}"));
             }
-            InlineEvent::End => {
+            InlineEvent::End(_) => {
                 let target = targets.pop().unwrap_or_default();
                 out.push_str(&format!("\u{1}end {target}\u{2}"));
             }

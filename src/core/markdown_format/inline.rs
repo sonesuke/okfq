@@ -87,19 +87,47 @@ pub(super) enum InlineEvent {
         alt: Range<usize>,
         target: Target,
     },
-    Start(Span),
-    End,
+    /// Start of a span, with the range of its opening delimiter.
+    Start(Span, Range<usize>),
+    /// End of a span, with the range of its closing delimiter and the target after it.
+    End(Range<usize>),
+}
+
+impl InlineEvent {
+    pub(super) fn range(&self) -> &Range<usize> {
+        match self {
+            Self::Text(range)
+            | Self::Break(range)
+            | Self::Code(range, _)
+            | Self::Opaque(range, _)
+            | Self::Image { span: range, .. }
+            | Self::Start(_, range)
+            | Self::End(range) => range,
+        }
+    }
+}
+
+/// Constructs that the parser recognizes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Syntax {
+    /// The constructs of the reference.
+    Reference,
+    /// CommonMark with GFM footnote references, as most renderers read a body.
+    CommonMark,
 }
 
 /// Parses `text`, whose lines carry no container prefix and no indentation.
-pub(super) fn parse_inline(text: &str, labels: &Labels) -> Vec<InlineEvent> {
+pub(super) fn parse_inline(text: &str, labels: &Labels, syntax: Syntax) -> Vec<InlineEvent> {
     let mut scanner = Scanner {
         text,
         labels,
+        syntax,
         items: Vec::new(),
         brackets: Vec::new(),
         text_start: 0,
         strikethrough_first: None,
+        next_wiki_link_end: 0,
+        unclosed_liquid: (false, false),
     };
     scanner.scan();
     let order = if scanner.strikethrough_first == Some(true) {
@@ -130,10 +158,10 @@ struct Delimiter {
     can_close: bool,
     /// `false` once a surrounding span has closed around the run.
     active: bool,
-    /// Number of spans that end at this run.
-    ends: usize,
+    /// Markers that end a span, innermost span first.
+    ends: Vec<Range<usize>>,
     /// Spans that start at this run, innermost first.
-    starts: Vec<Span>,
+    starts: Vec<(Span, Range<usize>)>,
 }
 
 #[derive(Debug)]
@@ -157,11 +185,16 @@ struct Bracket {
 struct Scanner<'a> {
     text: &'a str,
     labels: &'a Labels,
+    syntax: Syntax,
     items: Vec<Item>,
     brackets: Vec<Bracket>,
     /// Start of the text that is not emitted yet.
     text_start: usize,
     strikethrough_first: Option<bool>,
+    /// First `]` or line ending after the last position that could have started a wiki link.
+    next_wiki_link_end: usize,
+    /// Whether no `}}` and no `%}` follow, so that they are not searched for again.
+    unclosed_liquid: (bool, bool),
 }
 
 impl Scanner<'_> {
@@ -182,6 +215,7 @@ impl Scanner<'_> {
                 _ => pos + 1,
             },
             '\n' => self.scan_line_ending(pos),
+            '$' if self.syntax == Syntax::CommonMark => pos + 1,
             '`' | '$' => self.scan_fenced(pos, ch),
             '*' | '_' | '~' => self.scan_delimiter(pos, ch),
             '<' => {
@@ -193,7 +227,7 @@ impl Scanner<'_> {
                     pos + 1
                 }
             }
-            '{' => match scan_liquid(self.text, pos) {
+            '{' if self.syntax == Syntax::Reference => match self.scan_liquid(pos) {
                 Some(end) => self.push_opaque(pos..end, Opaque::Liquid),
                 None => pos + 1,
             },
@@ -286,7 +320,7 @@ impl Scanner<'_> {
         }
         let byte = u8::try_from(marker).unwrap_or(b'*');
         let end = pos + run_length(self.text, pos, byte);
-        if marker == '~' && end - pos != 2 {
+        if marker == '~' && (end - pos != 2 || self.syntax == Syntax::CommonMark) {
             return end;
         }
 
@@ -301,8 +335,10 @@ impl Scanner<'_> {
         let kind = if marker == '~' {
             DelimiterKind::Strikethrough
         } else {
-            open |= next == Some('~');
-            close |= previous == Some('~');
+            if self.syntax == Syntax::Reference {
+                open |= next == Some('~');
+                close |= previous == Some('~');
+            }
             DelimiterKind::Attention
         };
         let (can_open, can_close) = if marker == '_' {
@@ -324,7 +360,7 @@ impl Scanner<'_> {
             can_open,
             can_close,
             active: true,
-            ends: 0,
+            ends: Vec::new(),
             starts: Vec::new(),
         }));
         self.text_start = end;
@@ -332,7 +368,7 @@ impl Scanner<'_> {
     }
 
     fn scan_open_bracket(&mut self, pos: usize) -> usize {
-        if let Some(end) = scan_wiki_link(self.text, pos) {
+        if let Some(end) = self.scan_wiki_link(pos) {
             return self.push_opaque(pos..end, Opaque::WikiLink);
         }
         if let Some(end) = self.scan_footnote_reference(pos) {
@@ -340,6 +376,36 @@ impl Scanner<'_> {
         }
         self.open_bracket(pos, false);
         pos + 1
+    }
+
+    /// `[[target]]` on one line, with at least one character that is not a space.
+    fn scan_wiki_link(&mut self, pos: usize) -> Option<usize> {
+        let start = pos + 2;
+        if self.syntax == Syntax::CommonMark || !self.text.get(pos..)?.starts_with("[[") {
+            return None;
+        }
+        if self.next_wiki_link_end < start {
+            let offset = self.text.get(start..)?.find([']', '\n']);
+            self.next_wiki_link_end = offset.map_or(self.text.len(), |offset| start + offset);
+        }
+        let end = self.next_wiki_link_end;
+        let target = self.text.get(start..end)?;
+        let is_closed = self.text.get(end..)?.starts_with("]]");
+        (is_closed && !target.trim_matches([' ', '\t']).is_empty()).then_some(end + 2)
+    }
+
+    fn scan_liquid(&mut self, pos: usize) -> Option<usize> {
+        let unclosed = match byte_at(self.text, pos + 1)? {
+            b'{' => &mut self.unclosed_liquid.0,
+            b'%' => &mut self.unclosed_liquid.1,
+            _ => return None,
+        };
+        if *unclosed {
+            return None;
+        }
+        let end = scan_liquid(self.text, pos);
+        *unclosed = end.is_none();
+        end
     }
 
     fn open_bracket(&mut self, start: usize, image: bool) {
@@ -408,9 +474,12 @@ impl Scanner<'_> {
                 );
             }
             if let Some(slot) = self.items.get_mut(bracket.item) {
-                *slot = Item::Event(InlineEvent::Start(Span::Link { text, target }));
+                *slot = Item::Event(InlineEvent::Start(
+                    Span::Link { text, target },
+                    bracket.start..bracket.content,
+                ));
             }
-            self.items.push(Item::Event(InlineEvent::End));
+            self.items.push(Item::Event(InlineEvent::End(pos..end)));
         }
         self.text_start = end;
         end
@@ -457,7 +526,7 @@ impl Scanner<'_> {
 
     /// GFM autolink literal at `pos`. None starts inside an unclosed bracket.
     fn scan_autolink_literal(&mut self, pos: usize, ch: char) -> Option<usize> {
-        if !is_email_char(ch) || !self.brackets.is_empty() {
+        if self.syntax == Syntax::CommonMark || !is_email_char(ch) || !self.brackets.is_empty() {
             return None;
         }
         let previous = self.char_before(pos);
@@ -591,12 +660,14 @@ fn pair(items: &mut [Item], opener: usize, closer: usize) -> bool {
         },
     };
     if let Some(close) = delimiter_mut(items, closer) {
+        let start = close.unused.start;
         close.unused.start += used;
-        close.ends += 1;
+        close.ends.push(start..close.unused.start);
     }
     delimiter_mut(items, opener).is_none_or(|open| {
+        let end = open.unused.end;
         open.unused.end -= used;
-        open.starts.push(span);
+        open.starts.push((span, open.unused.end..end));
         open.unused.is_empty()
     })
 }
@@ -609,10 +680,10 @@ fn flatten(items: Vec<Item>) -> Vec<InlineEvent> {
             Item::Event(InlineEvent::Text(range)) => push_text(&mut events, range),
             Item::Event(event) => events.push(event),
             Item::Delimiter(delimiter) => {
-                events.extend(core::iter::repeat_n(InlineEvent::End, delimiter.ends));
+                events.extend(delimiter.ends.into_iter().map(InlineEvent::End));
                 push_text(&mut events, delimiter.unused);
                 let starts = delimiter.starts.into_iter().rev();
-                events.extend(starts.map(InlineEvent::Start));
+                events.extend(starts.map(|(span, range)| InlineEvent::Start(span, range)));
             }
         }
     }
@@ -630,15 +701,6 @@ fn push_text(events: &mut Vec<InlineEvent>, range: Range<usize>) {
     } else {
         events.push(InlineEvent::Text(range));
     }
-}
-
-/// `[[target]]` on one line, with at least one character that is not a space.
-fn scan_wiki_link(text: &str, pos: usize) -> Option<usize> {
-    let rest = text.get(pos..)?.strip_prefix("[[")?;
-    let end = rest.find([']', '\n'])?;
-    let target = rest.get(..end)?;
-    let is_closed = rest.get(end..)?.starts_with("]]");
-    (is_closed && !target.trim_matches([' ', '\t']).is_empty()).then_some(pos + end + 4)
 }
 
 /// `{{ ... }}` or `{% ... %}`, which may span lines.
